@@ -788,11 +788,32 @@ discovery succeeds. Branch on `config.result`:
 | `failed` | `failed` | 1 | Something else stopped the save, such as a held lock or a write error. |
 
 - `values` is the whole scope: a setting left out is removed from this file and
-  inherits again. The exceptions are `workflows`, `arena`,
-  `backup_retention_days` and `backup_storage_warning`, which this interface does
-  not edit (backup settings are changed with `timber setup`). They are carried
-  over from the saved file; a draft may omit them or repeat them unchanged, and a
-  draft that changes them is `invalid`. Comments in a hand-written file are not kept, as with setup.
+  inherits again. The exceptions are `arena`, `backup_retention_days` and
+  `backup_storage_warning`, which this interface does not edit (backup settings
+  are changed with `timber setup`). They are carried over from the saved file; a
+  draft may omit them or repeat them unchanged, and a draft that changes them is
+  `invalid`. Comments in a hand-written file are not kept, as with setup.
+- `workflows` can be edited for both scopes, and is validated exactly as the
+  TOML is ([named workflows](cli-contract.md#named-worktree-workflows-tim-25)).
+  A draft that sets it replaces this scope's workflows whole. A draft that
+  omits it keeps the saved workflows unchanged, so app builds that do not know
+  workflows never drop them; this is the one editable key where leaving it out
+  does not remove it. To remove the last workflow, send `workflows: {}`, which
+  saves an empty `[workflows]` table that stays in the file; an app that drops
+  empty objects when it serializes the draft would delete nothing. In the
+  repository scope, `<name>: false` hides one inherited workflow and `workflows: false` hides all
+  of them; both read back as written, and the global scope accepts them as its
+  TOML does. A rejected workflow names its field, such as
+  `workflows.review.agent.command is invalid`,
+  `workflows.review.post_create.1 is invalid`, or the literal
+  `workflows.<name> is invalid` when a name does not match
+  `^[a-z][a-z0-9_-]*$`; the name itself is never repeated, so the app checks
+  its own names against that pattern to mark the row. Editing a workflow's
+  `agent` or `post_create` changes the `workflowDigest` of the bots that name
+  it, and removing one makes those bots fail, as described for bots below.
+  Timber releases before this change answer a draft that changes
+  `workflows` with `invalid` and `workflows cannot be changed here`, and save
+  nothing, so an app can fall back to asking the user to edit the TOML.
 - `invalidFields` and `diagnostic` name fields and never repeat a value. With
   any result other than `saved`, the settings file, the Git exclusion file and
   the credential stores are as they were, unless `diagnostic` reports an

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { readBitbucketCredentialStore, withBitbucketCredentialSave } from "../bitbucket/credentials";
 import type { BitbucketCredentialStore } from "../bitbucket/credentials";
-import { configFileSchema, configIssueFields, effectiveConfigValues } from "../config";
+import { configFileSchema, configIssueFields, effectiveConfigValues, workflowNamePattern } from "../config";
 import type { ConfigFile, ConfigScopes } from "../config";
 import { discoverRepository } from "../git/repository";
 import { readCredentialStore, withCredentialSave } from "../jira/credentials";
@@ -59,7 +59,7 @@ export function createAppConfigReport(scope: AppConfigScope): AppConfigReport {
 
 /** Settings this interface never edits: an apply carries them over from the saved file. */
 // Backup settings are edited only by setup; an app that does not know them must never drop them.
-const preserved = ["workflows", "arena", "backup_retention_days", "backup_storage_warning"] as const;
+const preserved = ["arena", "backup_retention_days", "backup_storage_warning"] as const;
 
 function revisionOf(source: string | null): string | null {
   return source === null ? null : createHash("sha256").update(source, "utf8").digest("hex");
@@ -101,16 +101,28 @@ export async function readAppConfig(scope: AppConfigScope, cwd: string, env: Nod
   };
 }
 
-/** Validates a draft for one scope and carries over the settings this interface does not edit. */
+/**
+ * Validates a draft for one scope and carries over the settings this interface does
+ * not edit. A draft that omits `workflows` keeps the saved ones, so app builds that
+ * predate workflow editing never drop them; one that sets it replaces them whole.
+ */
 export function draftConfig(values: Record<string, unknown>, saved: ConfigFile): ConfigFile {
+  // A workflow name is free text from the app, so a bad one is reported without repeating it.
+  // JSON makes "__proto__" an own key, which the schema would silently drop instead of rejecting.
+  const workflows = values.workflows;
+  if (typeof workflows === "object" && workflows !== null && !Array.isArray(workflows)
+    && Object.keys(workflows).some(name => name === "__proto__" || !workflowNamePattern.test(name))) {
+    throw new AppConfigInvalid(["workflows.<name> is invalid"]);
+  }
   const parsed = configFileSchema.safeParse(values);
   if (!parsed.success) throw new AppConfigInvalid(configIssueFields(parsed.error.issues));
   const file: ConfigFile = { ...parsed.data };
   const changed = preserved.filter(key => key in file && !isDeepStrictEqual(file[key], saved[key]));
   if (changed.length) throw new AppConfigInvalid(changed.map(key => `${key} cannot be changed here`));
+  const carried = [...preserved, ...(file.workflows === undefined ? ["workflows" as const] : [])];
   // Reparse for the canonical key order, so the rendered file does not depend on the draft's.
   return configFileSchema.parse({ ...file,
-    ...Object.fromEntries(preserved.flatMap(key => saved[key] === undefined ? [] : [[key, saved[key]]])) });
+    ...Object.fromEntries(carried.flatMap(key => saved[key] === undefined ? [] : [[key, saved[key]]])) });
 }
 
 /** The scopes as they would be once the draft replaced this scope's file. */
