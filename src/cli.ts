@@ -420,6 +420,11 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
       onExitCode(await (await import("./commands/app-arena")).runAppArena(action, name, options, context));
     });
 
+  program.command("__app-bot <action> [operands...]", { hidden: true })
+    .action(async (action: string, operands: string[]) => {
+      onExitCode(await (await import("./commands/app-bot")).runAppBot(action, operands, context));
+    });
+
   program.command("__app-reviewers <worktree>", { hidden: true })
     .action(async (worktree: string) => { onExitCode(await (await import("./commands/app-reviewers")).runAppReviewers(worktree, context)); });
 

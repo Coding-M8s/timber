@@ -41,6 +41,8 @@ timber __app-backup delete --id '<id>' --record-sha256 '<digest>' --result-file 
 timber __app-arena tools
 timber __app-arena list
 timber __app-arena launch '<arena>' --attempt '<label>'
+timber __app-bot list
+timber __app-bot new -- '<template>' '<name>'
 timber arena new '<name>' --prompt-file /private/temp/task.txt --tool codex --runs 2 --no-editor --no-agent --result-file /private/temp/arena.json
 timber arena pick '<arena>' --inspect --json
 timber arena pick '<arena>' --winner '<label>' --result-file /private/temp/pick.json
@@ -1757,3 +1759,110 @@ type ArenaPickReport = {
   saying so. `--result-file` cannot be combined with `--inspect`.
 
 Read `__app-arena list` again after every create and pick.
+
+## Bots for app consumers (experimental v1)
+
+An app can read a repository's [bot files](bots.md) and write new ones from
+Timber's templates. Timber owns the file format, the parser, and every rule in
+it; repeat none of them. Every record has `schemaVersion: 1`; reject other
+versions and ignore unknown fields. Run each command in any worktree of the
+repository with stdin closed. Bot files are always those in the primary
+checkout's working tree, `<primaryWorktreeRoot>/.timber/bots/<name>.md`, since
+that is the text a person approves. Neither command prompts, takes a lock,
+changes a ref, or contacts a tracker, and neither shows the first-use hint.
+
+### Listing bots
+
+`timber __app-bot list` prints one `BotListRecord` plus newline to stdout. It
+exits 0 when the bots folder could be read, including when some bot files are
+invalid, and 1 only when the outcome is `failed`; the record is printed in both
+cases. It writes nothing.
+
+```ts
+type BotListRecord = {
+  schemaVersion: 1;
+  outcome: "found" | "failed"; // failed: no repository, or .timber/bots could not be read
+  bots: BotEntry[];            // sorted by name; empty when failed or when there is no folder
+  diagnostic: string | null;   // terminal-safe text, not a stable code; non-null only when failed
+};
+
+type BotEntry =
+  | { name: string; path: string; digest: string; settings: BotSettings; error: null }
+  | { name: string; path: string; digest: string; settings: null; error: string };
+
+type BotSettings = {
+  name: string;                            // the file name without .md
+  level: "notify" | "stage" | "start" | "pr";
+  trigger: {
+    label: string | null;
+    status: string | null;                 // the file's trigger.column
+    personField: { name: string } | null;  // the file's trigger.field; its value is always me
+  };                                       // label or status, or both, is non-null
+  claim: { kind: "assignee" } | { kind: "label"; label: string } | { kind: "field"; field: string } | { kind: "none" };
+  agent: string | null;                    // null: the default agent rule
+  workflow: string | null;
+  cap: number;                             // 1 to 10, default 2
+  everyMs: number;                         // 60000 to 86400000, default 300000
+  draft: boolean;                          // default true
+  tracker: "github" | "jira" | "linear" | null; // null: the repository's default
+  events: Record<"claimed" | "pr" | "done", {
+    status: string | null;                 // the file's columns.<event>
+    fields: Record<string, string>;        // the file's fields.<event>; {} when none
+    comment: string | null;                // the file's comment.<event>
+  }>;                                      // all three events are always present
+  instructions: string;                    // the body, without leading blank lines or trailing white space
+};
+```
+
+- `path` is absolute. `digest` is the lowercase hex SHA-256 of the file's exact
+  bytes, the same bytes `settings` came from; it is `""` when the file could
+  not be read (too large, a symbolic link, an invalid name). The approval
+  digest adds the workflow's agent command to it app-side.
+- An entry with `error` is invalid and must never run; show the error. It is
+  terminal-safe text, not a stable code, and never quotes the file's YAML, but
+  it may name a key, field, or placeholder from it, cut short. `name` of an
+  invalid entry is the file name made terminal-safe and may not be a valid bot
+  name; when the name itself is invalid, `path` is built from that cleaned
+  name and may not exist. Two files whose names differ only in case are both
+  listed as invalid.
+- Comment and field value text keeps its placeholders. Fill them with the
+  pattern `/\{[^{}\n]*\}/gu`: each match is one of `{bot}`, `{issue.key}`,
+  `{worktree.branch}`, `{pr.url}`, and `{machine}`, and an unset value becomes
+  `""`. Instructions are sent as they are, as a prompt chop's text is.
+- Text in `settings` passes the chop text rules: one-line values hold no
+  control or invisible characters, and instructions, comments, and field values
+  hold only line breaks and tabs besides visible characters. `agent` is already
+  a clean session name.
+- A repository holds at most 100 bot files and each file at most 64 KiB, so a
+  record stays under 16 MiB; a typical bot is a few KiB.
+
+### Creating a bot from a template
+
+`timber __app-bot new <template> <name>` writes `.timber/bots/<name>.md` in the
+primary checkout from one of `bug-fixer`, `security-fixer`, `dependency-bump`,
+`docs-fixer`, `planner`, `review-watcher`, and `column-picker`, creating the
+folder when needed. It never overwrites a file and refuses a name another bot
+has, ignoring case. It prints one `BotNewRecord` plus newline to stdout and
+exits 1 only when the outcome is `failed`.
+
+```ts
+type BotNewRecord = {
+  schemaVersion: 1;
+  outcome: "created" | "failed";
+  template: string;           // as given, made terminal-safe
+  name: string;               // as given, made terminal-safe
+  path: string | null;        // absolute path of the new file; null when failed
+  diagnostic: string | null;  // terminal-safe text, not a stable code; non-null only when failed
+};
+```
+
+It fails for an unknown template, an invalid name, an existing bot, a folder
+that already holds 100 bot files, or a `.timber` or `.timber/bots` that is not
+a real folder (a symbolic link is never followed). Read `__app-bot list` again
+after a create; every template is a valid bot.
+
+As for `__app-arena`, a usage error (an unknown action, a wrong number of
+operands, or an operand Commander reads as an option, such as a name starting
+with `-`) prints a message to stderr and exits 1 with no record. Pass the
+template and name after `--` to be safe:
+`timber __app-bot new -- '<template>' '<name>'`.

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Command } from "commander";
 import { execa } from "execa";
 import { parse } from "smol-toml";
+import { parseDocument } from "yaml";
 import { z } from "zod";
 
 test("pinned Commander parses under Bun", () => {
@@ -24,4 +25,10 @@ test("pinned TOML parser and Zod validate configuration together under Bun", () 
   expect(schema.parse(parse('base_branch = "main"\n[editor]\ncommand = "zed"\nargs = ["--wait"]')))
     .toEqual({ base_branch: "main", editor: { command: "zed", args: ["--wait"] } });
   expect(schema.safeParse(parse("base_branch = 7")).success).toBe(false);
+});
+
+test("pinned YAML parser reads front matter and reports duplicate keys under Bun", () => {
+  expect(parseDocument("level: start\ntrigger: { label: bot:bug }", { schema: "core" }).toJS())
+    .toEqual({ level: "start", trigger: { label: "bot:bug" } });
+  expect(parseDocument("a: 1\na: 2", { uniqueKeys: true }).errors.map(error => error.code)).toEqual(["DUPLICATE_KEY"]);
 });
