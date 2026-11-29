@@ -56,7 +56,9 @@ function validatesWithoutModel(preset: Parameters<typeof validateParticipant>[0]
   try { validateParticipant(rest); return true; } catch { return false; }
 }
 const arenaPresetNameSchema = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/u).refine(name => name !== "manual" && name !== "configured");
-const workflowNameSchema = z.string().regex(/^[a-z][a-z0-9_-]*$/u);
+/** Valid names under `[workflows]`. */
+export const workflowNamePattern = /^[a-z][a-z0-9_-]*$/u;
+const workflowNameSchema = z.string().regex(workflowNamePattern);
 
 export const jiraSiteSchema = z.string().refine(value => {
   if (value !== value.trim() || /[\u0000-\u0020\u007f\\]/u.test(value)) return false;

@@ -611,7 +611,8 @@ command arguments do not merge. Set `review = false` inside a repository
 `[workflows]` table to remove an inherited name, or root `workflows = false`
 to remove all inherited names. Both config scopes are validated even when one
 overrides the other. `timber setup` preserves existing workflow values and shows
-the effective count; edit workflow definitions directly in TOML.
+the effective count; edit workflow definitions in TOML, or in an app that saves
+them through `timber __app-config apply`.
 
 Outside an enabled editor integration, on creation Timber runs ordinary setup scripts,
 then workflow setup scripts, opens the selected editor, then starts its optional

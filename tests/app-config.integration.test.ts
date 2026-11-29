@@ -164,7 +164,17 @@ test.each([
   ["a wrong type", { ...draft, editor: { command: 7 } }, "editor.command is invalid"],
   ["an unsupported key", { ...draft, colour: "PRIVATE-VALUE" }, "colour is not supported"],
   ["a non-Atlassian Jira site", { ...draft, jira: { site_url: "https://PRIVATE-VALUE.example.com" } }, "jira.site_url is invalid"],
-  ["an edited workflow", { ...draft, workflows: { review: { post_create: ["PRIVATE-VALUE"] } } }, "workflows cannot be changed here"],
+  ["an incomplete workflow agent", { ...draft, workflows: { review: { agent: { command: "", args: ["PRIVATE-VALUE"] } } } }, "workflows.review.agent.command is invalid"],
+  ["an enabled key on a workflow agent", { ...draft, workflows: { review: { agent: { command: "PRIVATE-VALUE", enabled: true } } } }, "workflows.review.agent.enabled is not supported"],
+  ["an unsupported workflow key", { ...draft, workflows: { review: { description: "PRIVATE-VALUE", colour: "PRIVATE-VALUE" } } }, "workflows.review.colour is not supported"],
+  ["a blank workflow hook", { ...draft, workflows: { review: { post_create: ["PRIVATE-VALUE", " "] } } }, "workflows.review.post_create.1 is invalid"],
+  ["an invalid workflow name", { ...draft, workflows: { review: {}, "PRIVATE-VALUE\u001b\n": { colour: 1 } } }, "workflows.<name> is invalid"],
+  ["a __proto__ workflow name", JSON.parse('{"workflows":{"__proto__":{"post_create":["PRIVATE-VALUE"]}}}'), "workflows.<name> is invalid"],
+  ["an unknown editor integration", { ...draft, workflows: { review: { editor: { command: "PRIVATE-VALUE", integration: "zed" } } } }, "workflows.review.editor.integration is invalid"],
+  ["a non-boolean wait_for_setup", { ...draft, workflows: { review: { agent: { command: "PRIVATE-VALUE", wait_for_setup: "yes" } } } }, "workflows.review.agent.wait_for_setup is invalid"],
+  ["a non-table workflow", { ...draft, workflows: { review: true } }, "workflows.review is invalid"],
+  ["a non-table workflows", { ...draft, workflows: ["PRIVATE-VALUE"] }, "workflows is invalid"],
+  ["an edited arena", { ...draft, arena: false }, "arena cannot be changed here"],
   ["an edited backup retention", { ...draft, backup_retention_days: 3 }, "backup_retention_days cannot be changed here"],
 ])("apply with %s names the field, prints no value, and changes nothing", async (_name, values, field) => {
   await withFixture(async fixture => {
@@ -243,7 +253,8 @@ test("workflow tables, arena presets and inherited machine defaults survive an a
       '[workflows.review.agent]', 'command = "claude"', 'args = ["--review"]', '',
     ].join("\n").replace('worktree_dir = "../trees"', 'worktree_dir = "../trees"\nbackup_retention_days = false\nbackup_storage_warning = "1GiB"'));
     const before = await fixture.read();
-    // Omitting the tables and repeating them unchanged are both accepted. Backup settings are
+    // Omitting the tables and repeating them unchanged are both accepted; an omitted
+    // workflows table keeps the saved one, as older app builds expect. Backup settings are
     // carried over too, so an app that does not know them can never turn automatic deletion back on.
     const { workflows, arena, backup_retention_days, backup_storage_warning, ...managed } = before.values;
     expect({ backup_retention_days, backup_storage_warning }).toEqual({ backup_retention_days: false, backup_storage_warning: "1GiB" });
@@ -263,6 +274,98 @@ test("workflow tables, arena presets and inherited machine defaults survive an a
     await fixture.apply({ schemaVersion: 1, revision: after.revision, values: without });
     expect((await fixture.read()).values.worktree_dir).toBeUndefined();
     expect(await readFile(fixture.globalConfig, "utf8")).toBe(machine);
+  });
+});
+
+test("apply adds, changes and removes workflows exactly as setup would write them", async () => {
+  await withFixture(async fixture => {
+    const saved = async () => readFile(fixture.config, "utf8");
+    const expectSetupFile = async (values: Record<string, unknown>) => {
+      const source = await saved();
+      expect(source).toBe(renderConfig(configFileSchema.parse(values)));
+      expect((await fixture.read()).values).toEqual(configFileSchema.parse(values));
+    };
+    // Added, with the defaults setup fills in (post_create and launcher args).
+    const review = { description: " Review ", agent: { command: "claude", args: ["--review"], wait_for_setup: true },
+      editor: { command: "code", integration: "vscode" } };
+    const added = { ...draft, workflows: { review, docs: {} } };
+    let { revision } = await fixture.read();
+    let { record } = await fixture.apply({ schemaVersion: 1, revision, values: added });
+    expect(record.config).toMatchObject({ result: "saved", invalidFields: [] });
+    await expectSetupFile(added);
+    expect((await fixture.read()).values.workflows).toEqual({
+      review: { description: "Review", post_create: [], agent: { command: "claude", args: ["--review"], wait_for_setup: true },
+        editor: { command: "code", args: [], integration: "vscode" } },
+      docs: { post_create: [] } });
+    // Changed: one workflow edited, another removed, a launcher turned off.
+    const changed = { ...draft, workflows: { review: { post_create: ["bun test"], editor: false } } };
+    ({ record } = await fixture.apply({ schemaVersion: 1, revision: record.config.revision, values: changed }));
+    expect(record.config.result).toBe("saved");
+    await expectSetupFile(changed);
+    // Repeating what was read back is accepted and leaves the file as it was.
+    const before = await saved();
+    ({ revision } = await fixture.read());
+    ({ record } = await fixture.apply({ schemaVersion: 1, revision, values: (await fixture.read()).values }));
+    expect(record.config.result).toBe("saved");
+    expect(await saved()).toBe(before);
+    // Removed: an empty table is the only way to drop the last one, since omitting keeps it.
+    const removed = { ...draft, workflows: {} };
+    ({ record } = await fixture.apply({ schemaVersion: 1, revision: record.config.revision, values: removed }));
+    expect(record.config.result).toBe("saved");
+    await expectSetupFile(removed);
+    expect((await fixture.read()).effective.workflows).toEqual({});
+  });
+});
+
+test("a repository draft hides inherited workflows by name or all at once, and reads them back", async () => {
+  await withFixture(async fixture => {
+    await mkdir(join(fixture.globalConfig, ".."), { recursive: true, mode: 0o700 });
+    await writeFile(fixture.globalConfig, '[workflows.shared]\npost_create = ["bun install"]\n\n[workflows.lint]\npost_create = ["bun lint"]\n');
+    const byName = { ...draft, workflows: { shared: false, local: { description: "Local" } } };
+    const first = await fixture.apply({ schemaVersion: 1, revision: (await fixture.read()).revision, values: byName });
+    expect(first.record.config.result).toBe("saved");
+    expect(await readFile(fixture.config, "utf8")).toBe(renderConfig(configFileSchema.parse(byName)));
+    let read = await fixture.read();
+    expect(read.values.workflows).toEqual({ shared: false, local: { description: "Local", post_create: [] } });
+    expect(Object.keys(read.effective.workflows)).toEqual(["lint", "local"]);
+    const all = { ...draft, workflows: false };
+    const second = await fixture.apply({ schemaVersion: 1, revision: read.revision, values: all });
+    expect(second.record.config.result).toBe("saved");
+    expect(await readFile(fixture.config, "utf8")).toBe(renderConfig(configFileSchema.parse(all)));
+    read = await fixture.read();
+    expect(read.values.workflows).toBe(false);
+    expect(read.effective.workflows).toEqual({});
+    // A later draft that omits workflows keeps the saved false.
+    const { workflows: _omitted, ...rest } = read.values;
+    const third = await fixture.apply({ schemaVersion: 1, revision: read.revision, values: { ...rest, base_branch: "main" } });
+    expect(third.record.config.result).toBe("saved");
+    expect((await fixture.read()).values).toMatchObject({ base_branch: "main", workflows: false });
+  });
+});
+
+test("the global scope saves workflows, and a stale workflow edit is a conflict that saves nothing", async () => {
+  await withFixture(async fixture => {
+    const values = { workflows: { review: { agent: { command: "claude" } } } };
+    const global = await fixture.apply({ schemaVersion: 1, revision: null, values }, "--scope", "global");
+    expect(global.record.config).toMatchObject({ result: "saved", scope: "global", path: fixture.globalConfig });
+    expect(await readFile(fixture.globalConfig, "utf8")).toBe(renderConfig(configFileSchema.parse(values)));
+    expect((await fixture.read()).effective.workflows).toEqual({ review: { post_create: [], agent: { command: "claude", args: [] } } });
+    // The global scope accepts what its TOML accepts, including false.
+    for (const workflows of [{ review: false }, false] as const) {
+      const off = await fixture.apply({ schemaVersion: 1, revision: (await fixture.read("global")).revision, values: { workflows } }, "--scope", "global");
+      expect(off.record.config.result).toBe("saved");
+      expect((await fixture.read("global")).values.workflows).toEqual(workflows);
+    }
+    // Someone edits the repository file between the read and an apply that only touches workflows.
+    const source = 'base_branch = "trunk"\n\n[workflows.review]\npost_create = ["bun test"]\n';
+    await writeFile(fixture.config, source);
+    const stale = await fixture.read();
+    await writeFile(fixture.config, source + '\n[workflows.docs]\npost_create = []\n');
+    const conflict = await fixture.apply({ schemaVersion: 1, revision: stale.revision,
+      values: { ...stale.values, workflows: { review: { post_create: ["bun run check"] } } } });
+    expect(conflict.run.exitCode).toBe(1);
+    expect(conflict.record.config).toMatchObject({ result: "conflict", revision: null });
+    expect(await readFile(fixture.config, "utf8")).toBe(source + '\n[workflows.docs]\npost_create = []\n');
   });
 });
 
