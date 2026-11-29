@@ -13,6 +13,7 @@ No IDE consumer is included. Rebase, Publish and PR records, native cleanup appr
 [pull requests for app consumers](#pull-requests-for-app-consumers-experimental-v1),
 [reviewers for app consumers](#reviewers-for-app-consumers-experimental-v1),
 [linked issues for app consumers](#linked-issues-for-app-consumers-experimental-v1),
+[issue updates for app consumers](#issue-updates-for-app-consumers-experimental-v1),
 [backups for app consumers](#backups-for-app-consumers-experimental-v1),
 [arenas for app consumers](#arenas-for-app-consumers-experimental-v1), and the
 [backup restore](#backup-restore-outcome) and [backup delete](#backup-delete-outcome) outcomes are described below. Linux x86_64 is the tested
@@ -1568,6 +1569,150 @@ name, keyed by the name as given:
 
 Names are untrusted text from the tracker. A Timber older than this option
 rejects `--person-field` as an unknown option, as for `--label`.
+
+## Issue updates for app consumers (experimental v1)
+
+`timber __app-issue-update` changes one tracker issue for a bot: it moves the
+issue to a status, adds and removes labels, sets fields, and adds a comment.
+Unlike the other issue commands, it writes to the tracker. It uses Timber's own
+tracker login, so the app never holds a token.
+
+```sh
+timber __app-issue-update <key> [--tracker github|jira|linear] [--status <name> [--close]]
+  [--add-label <name>]... [--remove-label <name>]... [--field <name>=<value>]... [--comment <text>]
+```
+
+`<key>` is a GitHub issue number in the selected remote's repository (`12` or
+`#12`), or a Jira or Linear key such as `ENG-12` (any case). Without
+`--tracker`, the repository's `default_tracker` is used. At least one change is
+needed. Timber prints one JSON object plus newline to stdout and exits 0 when
+the outcome is `updated`, or 1 when it is `failed`; the record is printed in
+both cases. It never prompts (run it with stdin closed), never writes files, and
+never fetches or changes a ref. The network part, reading the login and every
+tracker request together, stops after 30 seconds. Commander usage errors, such
+as a missing key or an unknown option, exit 1 with no record, as for
+`__app-issues`.
+
+```ts
+type IssueUpdateRecord = {
+  schemaVersion: 1;
+  key: string;                 // the key as checked: a GitHub number without #, a Jira or Linear key in upper case
+  tracker: "github" | "jira" | "linear" | null; // null when none was named or configured, or the name is unknown
+  outcome: "updated" | "failed";
+  status: {
+    outcome: "moved" | "already-there" | "already-further" | "no-transition" | "not-asked" | "not-attempted";
+    name: string | null;       // the tracker's spelling of the status when known, else as given; null when not asked
+  };
+  labels: { added: string[]; removed: string[] }; // labels whose change the tracker accepted
+  comment: "added" | "not-asked" | "not-attempted";
+  fields: { name: string; outcome: "set" | "unknown-field" | "unsupported-type" | "unknown-user" | "not-attempted" }[];
+  reason: "offline" | "sign-in-needed" | "not-configured" | "not-found" | "forbidden" | "failed" | null;
+  diagnostic: string | null;   // terminal-safe failure text, not a stable code; non-null only when failed
+};
+```
+
+`fields` has one entry per `--field`, in the order given. `not-attempted` means
+the part was asked for but did not run, because something before it failed.
+
+**Order.** Timber first reads everything the update needs: the issue, the
+transition or option for the status, each field and person, and the Linear
+label IDs. When the status cannot be reached (`no-transition`) or a field cannot
+be written, nothing is written: the outcome is `failed`, the status or each
+field says why, and the parts that were fine are `not-attempted`. Otherwise it
+writes in the order status, labels, fields, comment. A write that fails stops
+the later parts; the record keeps what already ran and marks the rest
+`not-attempted`. When the time limit runs out during a write, the reason is
+`offline` and that write may or may not have been made. Every part but the
+comment can be sent again safely; a comment sent again is added twice, which is
+why it comes last.
+
+**Moves never go backward.** Status categories go open, then in progress, then
+closed (Jira's status categories, Linear's state types; on GitHub an open or
+closed issue).
+
+- A status the issue is already in, compared without case, is
+  `already-there`. A status in a lower category than the issue's is
+  `already-further`, for example `In Progress` on a done issue. Neither writes
+  the status, and neither is a failure: labels, fields and the comment still
+  apply.
+- Jira: the move goes through the workflow transition whose target status has
+  the name (exact, else without case), read from
+  `GET /rest/api/3/issue/<key>/transitions`; a transition is never forced. When
+  no transition reaches the name, Timber looks it up in the project's statuses
+  (`GET /rest/api/3/project/<id>/statuses`) to tell `already-further` from
+  `no-transition`; a name the project does not have is `no-transition`.
+  A transition whose screen needs a field, such as a resolution, is refused
+  by Jira and fails as `failed`.
+- GitHub: the Status field of the project in `[github].project`, as for
+  `__app-issues open --status`. Without `[github].project` the reason is
+  `not-configured`, with no login read and nothing contacted. A name none of the
+  Status options has, compared without case, is `no-transition`. An issue not on
+  the project is added to it. Setting the Status never closes an issue; pass
+  `--close` with the bot's done status, and Timber closes the issue (as
+  completed) before setting the Status. A closed issue is `already-further`
+  for any status without `--close`. When setting the Status fails after the
+  close, the diagnostic says the issue was closed. `--close` needs `--status`
+  (so it needs `[github].project` too), and Jira and Linear ignore it, since
+  their done statuses close the issue. Changing Projects needs the `project` scope (`gh auth refresh -s project`);
+  without it the reason is `forbidden`.
+- Linear: the workflow state of the issue's team with the name, compared
+  without case. A name the team does not have is `no-transition`.
+
+**Labels.** At most 20 added and 20 removed, with the name rules of
+`__app-issues open --label`; a label cannot be both added and removed. Removing
+a label the issue does not carry counts as removed.
+
+- Jira: one edit (`update.labels` add and remove). Jira labels cannot hold
+  spaces, so such a name is refused before any request.
+- GitHub: added in one request; GitHub creates a label the repository does not
+  have yet. Each removal is its own request, so after a failed removal
+  `labels` lists the labels added and the removals made before it.
+- Linear: the label must already exist, in the issue's team or the workspace;
+  Timber never creates one, and an unknown name fails (`failed`) before any
+  write. A team's label comes before a workspace label of the same name.
+  Added and removed in one `issueUpdate`.
+
+**Fields.** At most 20, each `<name>=<value>`, split at the first `=`. The name
+follows the label rules; the value holds at most 4000 characters, with line
+breaks and tabs but no other control or invisible characters. A field may be
+named once. An empty value clears the field.
+
+- Jira: the name resolves through the site's field list as for
+  [person fields](#person-fields): a team-managed project's own field first,
+  then the one shared field. Writable types are rich text (paragraph fields,
+  and the system description and environment), written as ADF from Markdown,
+  and person fields, single or list. A person value is `me`, the signed-in
+  account, or a display name that exactly one active Atlassian account has,
+  compared without case (`GET /rest/api/3/user/search`, which needs the
+  Browse users and groups permission); anything else is `unknown-user`. A
+  list field is set to that one person, replacing who was there. Assignee and
+  reporter, and every other type (select, number, sprint, version, and so on),
+  are `unsupported-type`; a name with no such field, or one that is ambiguous,
+  is `unknown-field`. All fields are written in one edit.
+- GitHub and Linear issues have no custom fields Timber writes, so every field
+  is `unknown-field` and nothing is written.
+
+**Comment.** 1 to 4000 characters, not only spaces, with the field value rules.
+GitHub and Linear take the Markdown as given. Jira gets it as ADF.
+
+**Markdown to ADF.** Jira's rich text fields and comments take Atlassian
+Document Format. Timber converts paragraphs (a single line break is a hard
+break), headings `#` to `######`, bullet lists (`-`, `*` or `+`), `**bold**`,
+`*italic*` or `_italic_`, and `[text](https://...)` links with an http or https
+address. Anything else, such as code, tables, numbered lists or images, stays
+as plain text.
+
+Other reasons: `not-found` means the issue does not exist or is hidden from
+the login; `sign-in-needed`, `offline` and `forbidden` mean what they mean for
+`__app-issue`. A refused write is `failed`, with Timber's own wording; the
+tracker's text is never shown. `failed` also covers invalid input: an unknown
+tracker, a key that is not one for the tracker, a bad name, label, value or
+comment, too many labels or fields, `--field` without `=` (whose text is not echoed in `fields`), `--close`
+without `--status`, and nothing to change. Invalid input is
+refused before any login is read or tracker contacted. No comment or field
+value appears in the record. Linear writes are implemented against Linear's
+published schema but have not yet been tested against a real workspace, and
+Jira and GitHub writes have not been tested against a real site.
 
 ## Backups for app consumers (experimental v1)
 

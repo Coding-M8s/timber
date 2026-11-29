@@ -15,22 +15,24 @@ test("Jira fields are typed as rich text, people or other, and unreadable entrie
   expect(parseJiraFields(list)?.map(field => [field.id, field.type, field.projectId])).toEqual([
     ["description", "adf", null], ["customfield_1", "adf", null], ["customfield_2", "users", null],
     ["customfield_3", "users", "20"], ["customfield_4", "users", "30"], ["customfield_5", "other", null]]);
+  // A list of people is written as an array, a single person as one object.
+  expect(parseJiraFields(list)?.filter(field => field.type === "users").map(field => field.multiple)).toEqual([true, false, false]);
   expect(parseJiraFields({ fields: [] })).toBeNull();
 });
 
 test("a field name resolves to the project's own field, else the one shared field", () => {
   const fields = parseJiraFields(list)!;
-  expect(resolveJiraField(fields, "Initial Reviewer", "20")).toEqual({ id: "customfield_3", type: "users" });
-  expect(resolveJiraField(fields, "Initial Reviewer", "99")).toEqual({ id: "customfield_2", type: "users" });
-  expect(resolveJiraField(fields, "Initial Reviewer", null)).toEqual({ id: "customfield_2", type: "users" });
+  expect(resolveJiraField(fields, "Initial Reviewer", "20")).toEqual({ id: "customfield_3", type: "users", multiple: false });
+  expect(resolveJiraField(fields, "Initial Reviewer", "99")).toEqual({ id: "customfield_2", type: "users", multiple: true });
+  expect(resolveJiraField(fields, "Initial Reviewer", null)).toEqual({ id: "customfield_2", type: "users", multiple: true });
   // Case is ignored only when no field has the exact name.
-  expect(resolveJiraField(fields, "context", "20")).toEqual({ id: "customfield_1", type: "adf" });
+  expect(resolveJiraField(fields, "context", "20")).toEqual({ id: "customfield_1", type: "adf", multiple: false });
   expect(resolveJiraField(fields, "Nobody", "20")).toBeNull();
   // With a type, a field of another type never makes the name ambiguous or hides a case variant.
   const mixed = [...fields, { id: "customfield_7", name: "Reviewer", type: "other" as const, projectId: null },
     { id: "customfield_8", name: "reviewer", type: "users" as const, projectId: null }];
-  expect(resolveJiraField(mixed, "Reviewer", null)).toEqual({ id: "customfield_7", type: "other" });
-  expect(resolveJiraField(mixed, "Reviewer", null, "users")).toEqual({ id: "customfield_8", type: "users" });
+  expect(resolveJiraField(mixed, "Reviewer", null)).toEqual({ id: "customfield_7", type: "other", multiple: false });
+  expect(resolveJiraField(mixed, "Reviewer", null, "users")).toEqual({ id: "customfield_8", type: "users", multiple: false });
   // Two shared fields of one name are ambiguous.
   expect(resolveJiraField([...fields, { id: "customfield_9", name: "Points", type: "other", projectId: null }], "Points", null)).toBeNull();
 });

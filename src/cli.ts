@@ -9,6 +9,7 @@ import { FormattedError, safeDiagnostic } from "./display";
 import type { CommandContext, CommandHandlers, NewOptions, OpenOptions } from "./services";
 import type { CleanupOptions } from "./types";
 import type { AppIssuesOptions } from "./app-issues/read";
+import type { IssueUpdateOptions } from "./app-issue-update/read";
 import { formatBashCandidate, parseBashCompletion } from "./completion/bash";
 import { completionCandidates } from "./completion/candidates";
 import { completionScript } from "./completion/shells";
@@ -441,6 +442,19 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--person-field <name>", "", (value: string, previous: string[] | undefined) => [...(previous ?? []), value])
     .action(async (query: string, text: string | undefined, options: AppIssuesOptions) => {
       onExitCode(await (await import("./commands/app-issues")).runAppIssues(query, text, options, context));
+    });
+
+  const repeated = (value: string, previous: string[] | undefined) => [...(previous ?? []), value];
+  program.command("__app-issue-update <key>", { hidden: true })
+    .option("--tracker <tracker>")
+    .option("--status <name>")
+    .option("--close")
+    .option("--add-label <name>", "", repeated)
+    .option("--remove-label <name>", "", repeated)
+    .option("--field <name=value>", "", repeated)
+    .option("--comment <text>")
+    .action(async (key: string, options: IssueUpdateOptions) => {
+      onExitCode(await (await import("./commands/app-issue-update")).runAppIssueUpdate(key, options, context));
     });
 
   program.command("done <branch-or-worktree>")
