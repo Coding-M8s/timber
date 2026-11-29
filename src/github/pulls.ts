@@ -97,3 +97,99 @@ export async function createPullRequest(base: GithubRepository, head: GithubRepo
     malformed, rejected: rejectedCreation,
   });
 }
+
+/** One pull request from a head branch, as listed; `open` is false for closed and merged ones. */
+export interface HeadPullRequest { number: number; open: boolean }
+
+/** A pull request read alone, with what a merge check needs. */
+export interface PullRequestDetail {
+  number: number;
+  url: string;
+  merged: boolean;
+  /** The commit GitHub merged into the base; null until merged. */
+  mergeCommit: string | null;
+  headSha: string;
+  base: string;
+  changedFiles: number;
+  commits: number;
+}
+
+/** One changed file; `previousPath` is the old name of a renamed file. */
+export interface PullRequestFile { path: string; previousPath: string | null }
+
+const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const validCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const browseUrl = (base: GithubRepository, number: number) => `https://github.com/${base.owner}/${base.name}/pull/${number}`;
+
+/**
+ * Every pull request, open or closed, from this branch of the head repository,
+ * newest first. A head whose fork was deleted still matches by its owner's login.
+ */
+export async function listPullRequestsForHead(base: GithubRepository, head: GithubRepository, branch: string,
+  runtime: GithubRuntime): Promise<HeadPullRequest[]> {
+  const query = new URLSearchParams({ state: "all", head: `${head.owner}:${branch}`, per_page: "100" });
+  return request(`${path(base)}/pulls?${query}`, runtime, body => {
+    if (!Array.isArray(body)) throw malformed();
+    const found: HeadPullRequest[] = [];
+    for (const item of body) {
+      const value = record(item), headRef = record(value?.head);
+      if (!value || !headRef || !validNumber(value.number) || typeof headRef.ref !== "string"
+        || (value.state !== "open" && value.state !== "closed")) throw malformed();
+      // As in pullRequest(), the head filter is checked here, not trusted.
+      const owner = record(headRef.repo)?.full_name, user = record(headRef.user)?.login;
+      const sameHead = typeof owner === "string" ? sameName(owner, `${head.owner}/${head.name}`)
+        : headRef.repo === null && typeof user === "string" && sameName(user, head.owner);
+      if (headRef.ref === branch && sameHead) found.push({ number: value.number, open: value.state === "open" });
+    }
+    return found.sort((a, b) => b.number - a.number);
+  }, { timeout: "GitHub did not answer the pull request lookup in time; nothing was changed. Retry when GitHub is reachable.",
+    malformed, rejected: status("looking up pull requests") });
+}
+
+/** One pull request by number, with its merge commit and head commit. */
+export async function readPullRequestDetail(base: GithubRepository, number: number, runtime: GithubRuntime): Promise<PullRequestDetail> {
+  return request(`${path(base)}/pulls/${number}`, runtime, body => {
+    const value = record(body), headRef = record(value?.head), baseRef = record(value?.base);
+    if (!value || !headRef || !baseRef || value.number !== number || typeof value.merged !== "boolean"
+      || typeof headRef.sha !== "string" || !objectId.test(headRef.sha) || typeof baseRef.ref !== "string" || !baseRef.ref
+      || !validCount(value.changed_files) || !validCount(value.commits)) throw malformed();
+    const mergeCommit = value.merged ? value.merge_commit_sha : null;
+    if (mergeCommit !== null && (typeof mergeCommit !== "string" || !objectId.test(mergeCommit))) throw malformed();
+    return { number, url: browseUrl(base, number), merged: value.merged, mergeCommit, headSha: headRef.sha,
+      base: baseRef.ref, changedFiles: value.changed_files, commits: value.commits };
+  }, { timeout: "GitHub did not answer the pull request read in time; nothing was changed. Retry when GitHub is reachable.",
+    malformed, rejected: status("reading the pull request") });
+}
+
+/** GitHub lists at most 3,000 files of one pull request, 100 to a page. */
+const filePages = 30;
+
+/**
+ * Every file the pull request changed. Throws when GitHub's list is not whole:
+ * past its 3,000 file limit, or fewer files than the pull request says it changed.
+ */
+export async function listPullRequestFiles(base: GithubRepository, number: number, changedFiles: number,
+  runtime: GithubRuntime): Promise<PullRequestFile[]> {
+  const files: PullRequestFile[] = [];
+  for (let page = 1; page <= filePages; page++) {
+    const batch = await request(`${path(base)}/pulls/${number}/files?per_page=100&page=${page}`, runtime, body => {
+      if (!Array.isArray(body)) throw malformed();
+      return body.map(item => {
+        const value = record(item);
+        if (!value || typeof value.filename !== "string" || !value.filename) throw malformed();
+        const previous = value.previous_filename;
+        if (previous !== undefined && previous !== null && (typeof previous !== "string" || !previous)) throw malformed();
+        return { path: value.filename, previousPath: typeof previous === "string" ? previous : null };
+      });
+    }, { timeout: "GitHub did not answer the pull request file list in time; nothing was changed. Retry when GitHub is reachable.",
+      malformed, rejected: status("listing the pull request's files") });
+    files.push(...batch);
+    if (batch.length < 100) break;
+  }
+  if (files.length !== changedFiles) {
+    throw new PullRequestFailure(changedFiles > filePages * 100
+      ? `The pull request changed more than ${filePages * 100} files, the most GitHub lists, so Timber cannot check them all.`
+      : "GitHub listed a different number of files than the pull request changed; retry later.");
+  }
+  return files;
+}
