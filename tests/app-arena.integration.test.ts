@@ -42,7 +42,7 @@ function app(cwd: string, overrides: Partial<AppArenaServices> = {}) {
   let stdout = "", stderr = "";
   const context: CommandContext = { cwd, io: { stdout(s) { stdout += s; }, stderr(s) { stderr += s; } } };
   const services: AppArenaServices = { discoverRepository, loadConfig: async () => arenaConfig,
-    checkExecutable: async () => true, ...overrides };
+    checkExecutable: async () => true, discoverModels: async () => ({ models: [] }), ...overrides };
   return {
     run: async (action: string, name?: string, options: { attempt?: string } = {}) => {
       stdout = ""; stderr = "";

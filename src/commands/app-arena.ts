@@ -1,7 +1,8 @@
-import { readAppArenaLaunch, readAppArenaList, readAppArenaTools, type AppArenaServices } from "../app-arena/read";
+import { readAppArenaLaunch, readAppArenaList, readAppArenaModels, readAppArenaTools, type AppArenaServices } from "../app-arena/read";
 import { loadRepositoryConfig } from "../config";
 import { discoverRepository } from "../git/repository";
 import { checkExecutable } from "../setup/executable";
+import { discoverArenaModels } from "../arena/models";
 import type { CommandContext } from "../services";
 
 export type { AppArenaServices } from "../app-arena/read";
@@ -10,6 +11,7 @@ export const defaultAppArenaServices = (env: NodeJS.ProcessEnv = process.env): A
   discoverRepository: cwd => discoverRepository(cwd),
   loadConfig: repository => loadRepositoryConfig(repository, env),
   checkExecutable,
+  discoverModels: discoverArenaModels,
 });
 
 /**
@@ -25,6 +27,11 @@ export async function runAppArena(
     context.io.stdout(JSON.stringify(readAppArenaTools()) + "\n");
     return 0;
   }
+  if (action === "models") {
+    if (options.attempt !== undefined) throw new Error("__app-arena models takes no --attempt.");
+    context.io.stdout(JSON.stringify(await readAppArenaModels(context.cwd, name, services)) + "\n");
+    return 0;
+  }
   if (action === "list") {
     const record = await readAppArenaList(context.cwd, services);
     context.io.stdout(JSON.stringify(record) + "\n");
@@ -35,5 +42,5 @@ export async function runAppArena(
     context.io.stdout(JSON.stringify(record) + "\n");
     return record.outcome === "failed" ? 1 : 0;
   }
-  throw new Error("Unknown __app-arena action. Use tools, list or launch.");
+  throw new Error("Unknown __app-arena action. Use tools, models, list or launch.");
 }
