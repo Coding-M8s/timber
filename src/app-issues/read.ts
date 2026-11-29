@@ -99,7 +99,7 @@ export function issueIdentity(issue: { tracker: LinkedTracker; key: string; url:
 }
 
 /** A tracker name from the command line: never echoed and never trimmed, since trackers compare it as given. */
-function checkName(option: string, value: string, what: string): void {
+export function checkName(option: string, value: string, what: string): void {
   if (value.trim().length === 0 || [...value].length > maxLabelLength || /[\p{Cc}\u2028\u2029]/u.test(value)) {
     throw new InvalidInput(`${option} needs ${what} of 1 to ${maxLabelLength} characters, not only spaces, without control characters or line breaks.`);
   }

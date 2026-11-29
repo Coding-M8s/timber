@@ -66,6 +66,15 @@ only one of them.
 
 - A `column` is the tracker's status name: the Jira status, the Linear state,
   or the Status field of the GitHub Project Timber reads.
+- Moves never go backward: a move to a status the issue is past, such as
+  `In Review` on an issue already `Done`, is skipped, and the event's fields
+  and comment still apply. On GitHub, setting the Status never closes the
+  issue; the app closes it on the `done` event.
+- A Linear label a bot adds must already exist in the team or the workspace;
+  Timber does not create labels there. GitHub creates a missing label, and
+  Jira labels need no setup but cannot hold spaces.
+- Fields can be Jira rich text (written from Markdown) or person fields (`me`
+  or a person's display name); other field types are refused when written.
 - `trigger.field` names one person field, with the value `me`: it matches only
   issues where that field holds the signed-in account.
 - A `notify` bot only alerts the person. It may not claim (`claim: none` is

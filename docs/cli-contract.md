@@ -1299,6 +1299,14 @@ list, reports each named person field as `personFields`; only Jira has such
 fields. See [open issues in a status](ide-contract.md#open-issues-in-a-status)
 and [person fields](ide-contract.md#person-fields).
 
+`timber __app-issue-update <key>` writes to one tracker issue for a bot: a
+status move that never goes backward (`--status`, with `--close` to also close
+a GitHub issue), labels (`--add-label`, `--remove-label`), Jira rich text and
+person fields (`--field <name>=<value>`), and a comment (`--comment`). It reads
+everything first and writes nothing when the status cannot be reached or a
+field cannot be written. See
+[issue updates](ide-contract.md#issue-updates-for-app-consumers-experimental-v1).
+
 ## Default issue tracker
 
 Optional `default_tracker = "github"`, `"linear"`, `"jira"`, or `"none"` selects

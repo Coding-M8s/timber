@@ -3,8 +3,11 @@ import { z } from "zod";
 /** How Timber reads and writes a Jira field: rich text (ADF), people, or anything else. */
 export type JiraFieldType = "adf" | "users" | "other";
 
-/** One field from `GET /rest/api/3/field`. `projectId` is set for a team-managed project's own field. */
-export interface JiraFieldDefinition { id: string; name: string; type: JiraFieldType; projectId: string | null }
+/**
+ * One field from `GET /rest/api/3/field`. `projectId` is set for a team-managed project's own field.
+ * `multiple` is true for a list of people, which Jira writes as an array; a single person is one object.
+ */
+export interface JiraFieldDefinition { id: string; name: string; type: JiraFieldType; projectId: string | null; multiple?: boolean }
 
 /**
  * Where the field list comes from. `runtime` keys the cache: pass an object that
@@ -36,7 +39,9 @@ export function parseJiraFields(body: unknown): JiraFieldDefinition[] | null {
     const parsed = definition.safeParse(entry);
     if (!parsed.success) return [];
     const { id, name, schema, scope } = parsed.data;
-    return [{ id, name, type: fieldType(schema), projectId: scope?.type === "PROJECT" ? scope.project?.id ?? null : null }];
+    const type = fieldType(schema);
+    return [{ id, name, type, projectId: scope?.type === "PROJECT" ? scope.project?.id ?? null : null,
+      ...(type === "users" ? { multiple: schema?.type === "array" } : {}) }];
   });
 }
 
@@ -80,10 +85,10 @@ export function jiraFieldCandidates(fields: readonly JiraFieldDefinition[], name
  * are not counted, so a text field never hides a user field of the same name.
  */
 export function resolveJiraField(fields: readonly JiraFieldDefinition[], name: string, projectId: string | null,
-  type?: JiraFieldType): { id: string; type: JiraFieldType } | null {
+  type?: JiraFieldType): { id: string; type: JiraFieldType; multiple: boolean } | null {
   const candidates = jiraFieldCandidates(fields, name, type);
   const own = projectId === null ? [] : candidates.filter(field => field.projectId === projectId);
   const shared = candidates.filter(field => field.projectId === null);
   const pick = own.length > 0 ? own : shared;
-  return pick.length === 1 ? { id: pick[0]!.id, type: pick[0]!.type } : null;
+  return pick.length === 1 ? { id: pick[0]!.id, type: pick[0]!.type, multiple: pick[0]!.multiple === true } : null;
 }
