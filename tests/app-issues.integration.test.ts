@@ -10,6 +10,7 @@ import { assignedJql } from "../src/app-issues/jira";
 import { issueIdentity, readAppIssues } from "../src/app-issues/read";
 import type { AppIssuesOptions, AppIssuesRecord, AppIssuesServices } from "../src/app-issues/read";
 import { keyPrefix, searchWords } from "../src/app-issues/lists";
+import type { Blocker } from "../src/app-issues/lists";
 import { loadRepositoryConfig, parseConfigSource } from "../src/config";
 import { resolveGithubRepository } from "../src/github/repository";
 import { readIssueLink, writeIssueLink } from "../src/git/issue-link";
@@ -46,9 +47,38 @@ type Answer = (url: URL, init: RequestInit) => Response | Promise<Response>;
 const fresh = (): Seen => ({ requests: [], logins: 0 });
 const noFetch: Answer = () => { throw new Error("must not fetch"); };
 
-/** Real Git reads; trackers answer through `answer`, and every login read is counted. */
+/**
+ * Linear blocker relations by issue key: an issue not named has none, null is left out of the answer,
+ * and "fail" makes the whole read answer 500.
+ */
+type LinearRelations = Record<string, object[] | null | { pageInfo: object; nodes: object[] }> | "fail";
+
+const linearRelation = (key: string, type = "unstarted", relation = "blocks") => ({ type: relation,
+  issue: { identifier: key, title: `Title ${key}`, url: `https://linear.app/acme/issue/${key}/x`, state: { type } } });
+
+/** Answers the Linear blockers query from `relations`. */
+function linearBlockers(init: RequestInit, relations: LinearRelations): Response {
+  const { query, variables } = graphqlBody(init);
+  expect(query).not.toContain("mutation");
+  if (relations === "fail") return new Response(null, { status: 500 });
+  const ids = variables.ids as string[];
+  expect(variables.first).toBe(ids.length);
+  expect(ids.length).toBeLessThanOrEqual(25);
+  const nodes = ids.flatMap(id => {
+    const key = id.slice(3);
+    const answer = key in relations ? relations[key]! : [];
+    if (answer === null) return [];
+    return [{ id, inverseRelations: Array.isArray(answer) ? { pageInfo: { hasNextPage: false }, nodes: answer } : answer }];
+  });
+  return Response.json({ data: { issues: { nodes } } });
+}
+
+/**
+ * Real Git reads; trackers answer through `answer`, and every login read is counted. Linear's blockers
+ * query is answered from `relations` instead, so the list mocks need not know it.
+ */
 function services(seen: Seen, home: string, answer: Answer, overrides: Partial<AppIssuesServices["trackers"]> = {},
-  timeoutMs = 5_000): AppIssuesServices {
+  timeoutMs = 5_000, relations: LinearRelations = {}): AppIssuesServices {
   const env = { XDG_CONFIG_HOME: join(home, "config"), JIRA_EMAIL: jiraEmail, JIRA_API_TOKEN: jiraToken };
   return {
     discoverRepository: cwd => discoverRepository(cwd),
@@ -60,7 +90,11 @@ function services(seen: Seen, home: string, answer: Answer, overrides: Partial<A
     now: () => new Date(2026, 10, 20, 12),
     trackers: {
       env,
-      fetch: async (url, init) => { seen.requests.push({ url, init }); return answer(new URL(url), init); },
+      fetch: async (url, init) => {
+        seen.requests.push({ url, init });
+        if (url === "https://api.linear.app/graphql" && graphqlBody(init).query.startsWith("query TimberLinearBlockers(")) return linearBlockers(init, relations);
+        return answer(new URL(url), init);
+      },
       githubToken: async () => { seen.logins++; return githubToken; },
       linearToken: async () => { seen.logins++; return linearToken; },
       jiraCredentials: async () => { seen.logins++; return null; },
@@ -93,7 +127,8 @@ async function withFixture(run: (fixture: { primary: string; directory: string; 
 const restIssue = (number: number, state = "open", repo = "acme/widgets", extra: object = {}) => ({ number, state,
   title: `Issue ${number}`, html_url: `https://github.com/${repo}/issues/${number}`, assignee: { login: "octo" }, labels: [{ name: "bug" }], ...extra });
 const jiraIssue = (key: string, category = "new", name = "To Do") => ({ key,
-  fields: { summary: `Title ${key}`, status: { name, statusCategory: { key: category } }, assignee: { displayName: "Ada" }, labels: ["backend"] } });
+  fields: { summary: `Title ${key}`, status: { name, statusCategory: { key: category } }, assignee: { displayName: "Ada" }, labels: ["backend"],
+    issuelinks: [] } });
 const linearNode = (key: string, type = "unstarted") => ({ id: `id-${key}`, identifier: key, url: `https://linear.app/acme/issue/${key}/x`,
   title: `Title ${key}`, state: { name: type === "started" ? "In Progress" : "Todo", type }, assignee: null,
   labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: "Bug" }] } });
@@ -106,8 +141,12 @@ const iterations = [
 const githubPull = (number: number, extra: object = {}) => ({ number, url: `https://github.com/acme/widgets/pull/${number}`,
   state: "OPEN", isDraft: false, isCrossRepository: false, headRefName: `fix-${number}`, ...extra });
 
-/** Answers the linked pull requests query from `byIssue`, keyed by issue URL; an issue not named has none, null has no answer. */
-function githubLinks(init: RequestInit, byIssue: Record<string, object[] | null | { totalCount: number; nodes: object[] }> = {}): Response {
+/**
+ * Answers the linked pull requests query from `byIssue`, keyed by issue URL; an issue not named has none, null has no answer.
+ * `blockersByIssue` sets each issue's blockedBy the same way, as a list of nodes or the whole connection.
+ */
+function githubLinks(init: RequestInit, byIssue: Record<string, object[] | null | { totalCount: number; nodes: object[] }> = {},
+  blockersByIssue: Record<string, object[] | object> = {}): Response {
   const { query, variables } = graphqlBody(init);
   expect(query).toStartWith("query TimberIssuePullRequests(");
   expect(query).not.toContain("mutation");
@@ -119,8 +158,10 @@ function githubLinks(init: RequestInit, byIssue: Record<string, object[] | null 
     for (const [, number] of part.matchAll(/i([0-9]+): issue\(number: \1\)/gu)) {
       const url = `https://github.com/${repo}/issues/${number}`;
       const nodes = url in byIssue ? byIssue[url]! : [];
+      const blockers = blockersByIssue[url] ?? [];
       answers[`i${number}`] = nodes === null ? null
-        : { closedByPullRequestsReferences: Array.isArray(nodes) ? { totalCount: nodes.length, nodes } : nodes };
+        : { closedByPullRequestsReferences: Array.isArray(nodes) ? { totalCount: nodes.length, nodes } : nodes,
+          blockedBy: Array.isArray(blockers) ? { totalCount: blockers.length, nodes: blockers } : blockers };
     }
     data[`r${index}`] = answers;
   }
@@ -262,17 +303,17 @@ test("the current sprint of GitHub, Jira and Linear lists every issue, marks lin
           // Merged pull requests are left out; a fork's draft keeps its own head branch.
           { number: 50, url: "https://github.com/acme/widgets/pull/50", branch: "fix-50", fromFork: false, draft: false },
           { number: 52, url: "https://github.com/acme/widgets/pull/52", branch: "patch-1", fromFork: true, draft: true }], assignedToMe: true,
-        branch: "GH-42-issue-42", labels: ["bot"], projectStatus: "In progress", personFields: {} },
+        branch: "GH-42-issue-42", labels: ["bot"], projectStatus: "In progress", personFields: {}, blockedBy: [], blocked: false },
       { tracker: "github", key: "43", url: "https://github.com/acme/widgets/issues/43", title: "Issue 43",
         status: { name: "Closed", category: "closed" }, assignee: "octo", worktree: null, pullRequests: [], assignedToMe: true,
-        branch: "GH-43-issue-43", labels: [], projectStatus: null, personFields: {} },
+        branch: "GH-43-issue-43", labels: [], projectStatus: null, personFields: {}, blockedBy: [], blocked: false },
       // The same number in another repository is a different issue, so it has no worktree, and
       // timber new github:42 would look up acme/widgets#42 instead, so no branch is predicted.
       { tracker: "github", key: "42", url: "https://github.com/other/repo/issues/42", title: "Issue 42",
         status: { name: "Open", category: "open" }, assignee: "octo", worktree: null,
         pullRequests: [{ number: 7, url: "https://github.com/other/repo/pull/7", branch: "fix-7", fromFork: false, draft: false }], assignedToMe: true,
-        // More labels than were read, so the list is unknown.
-        branch: null, labels: null, projectStatus: null, personFields: {} },
+        // More labels than were read, so the list is unknown, and so is whether a blocked label is among them.
+        branch: null, labels: null, projectStatus: null, personFields: {}, blockedBy: [], blocked: null },
     ]);
 
     expect(jira).toMatchObject({ tracker: "jira", outcome: "found", sprint: { name: "ENG Sprint 9", source: "jira-board" }, truncated: false });
@@ -301,7 +342,7 @@ test("the current sprint of GitHub, Jira and Linear lists every issue, marks lin
     const methods = seen.requests.map(request => `${request.init.method} ${new URL(request.url).host}`);
     // The signed-in login is read once, after the list, because its issues have assignees.
     expect(methods).toEqual(["POST api.github.com", "POST api.github.com", "POST api.github.com", "GET api.github.com", "POST api.github.com",
-      ...Array<string>(7).fill("GET acme.atlassian.net"), "POST api.linear.app", "POST api.linear.app"]);
+      ...Array<string>(7).fill("GET acme.atlassian.net"), "POST api.linear.app", "POST api.linear.app", "POST api.linear.app"]);
     for (const record of [github, jira, linear]) noSecrets(record);
   });
 });
@@ -456,7 +497,11 @@ test("a sprint of hundreds of issues reads its links in a few batched, read-only
     expect(linear.issues.slice(0, -1).every(issue => issue.pullRequests?.length === 0)).toBeTrue();
     const linkQueries = linearSeen.requests.map(request => graphqlBody(request.init)).filter(body => body.query.includes("TimberLinearPullRequests"));
     expect(linkQueries.map(body => (body.variables.ids as string[]).length)).toEqual([100, 50]);
-    expect(linearSeen.requests).toHaveLength(2 + 2);
+    // Blockers are read 25 issues per query, since Linear counts each relation toward the query's cost.
+    const blockerQueries = linearSeen.requests.map(request => graphqlBody(request.init)).filter(body => body.query.includes("TimberLinearBlockers"));
+    expect(blockerQueries.map(body => (body.variables.ids as string[]).length)).toEqual(Array(6).fill(25));
+    expect(linear.issues.every(issue => issue.blockedBy?.length === 0 && issue.blocked === false)).toBeTrue();
+    expect(linearSeen.requests).toHaveLength(2 + 2 + 6);
   });
 });
 
@@ -746,7 +791,7 @@ test("open --label lists only issues with the label, filtered by each tracker, a
       const panel = jiraPanel(url, {}, {});
       if (panel !== null) return panel;
       expect(url.searchParams.get("jql")).toBe('project = "ENG" AND labels = "bot\\" OR project = OTHER OR labels = \\"x\\\\" AND statusCategory != Done ORDER BY created DESC');
-      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels");
+      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks");
       return Response.json({ issues: [jiraIssue("ENG-7"), { ...jiraIssue("ENG-8"), fields: { ...jiraIssue("ENG-8").fields, labels: [] } },
         { ...jiraIssue("ENG-9"), fields: { ...jiraIssue("ENG-9").fields, labels: undefined } }] });
     }));
@@ -967,7 +1012,7 @@ test("--person-field reads Jira person fields by name per project, and is null w
       if (url.pathname === "/rest/api/3/field") { fieldReads++; return Response.json(fieldList); }
       if (url.pathname === "/rest/api/3/myself") return Response.json(account);
       expect(url.pathname).toBe("/rest/api/3/search/jql");
-      expect(url.searchParams.get("fields")).toStartWith("summary,status,assignee,labels,project,customfield_100,customfield_200");
+      expect(url.searchParams.get("fields")).toStartWith("summary,status,assignee,labels,issuelinks,project,customfield_100,customfield_200");
       return Response.json({ issues: [
         issue("ENG-7", "1000", { customfield_100: [{ accountId: "me-1", displayName: "Ada" }, { accountId: "u-2", displayName: " " }] }),
         issue("ENG-8", "1000", { customfield_100: null }),
@@ -984,7 +1029,7 @@ test("--person-field reads Jira person fields by name per project, and is null w
     expect(jira).toMatchObject({ tracker: "jira", outcome: "found" });
     // Every person field candidate is read by ID, beside each issue's project to pick between them; rich text is not one.
     const searched = new URL(seen.requests.find(request => request.url.includes("/search/jql"))!.url);
-    expect(searched.searchParams.get("fields")).toBe("summary,status,assignee,labels,project,customfield_100,customfield_200,customfield_400,customfield_401");
+    expect(searched.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks,project,customfield_100,customfield_200,customfield_400,customfield_401");
     const reviewer = jira.issues.map(found => [found.key, found.personFields["Initial Reviewer"]]);
     expect(reviewer).toEqual([
       ["ENG-7", { me: true, names: ["Ada", "u-2"] }],
@@ -1034,7 +1079,7 @@ test("--person-field reads Jira person fields by name per project, and is null w
     // Without --person-field nothing more is read or asked for.
     const plain = await run(primary, "open", undefined, {}, services(fresh(), directory, url => {
       expect(url.pathname).not.toBe("/rest/api/3/field");
-      if (url.pathname === "/rest/api/3/search/jql") expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels");
+      if (url.pathname === "/rest/api/3/search/jql") expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks");
       return jiraPanel(url, {}, {}) ?? (url.pathname === "/rest/api/3/myself" ? Response.json({ accountId: "me-1" }) : Response.json({ issues: [jiraIssue("ENG-7")] }));
     }));
     expect(plain.issues[0]!.personFields).toEqual({});
@@ -1098,7 +1143,7 @@ test("assigned and search lists carry each issue's labels too", async () => {
     const jira = await run(primary, "assigned", undefined, {}, services(fresh(), directory, url => {
       const panel = jiraPanel(url, {}, {});
       if (panel !== null) return panel;
-      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels");
+      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks");
       return Response.json({ issues: [jiraIssue("ENG-7")] });
     }));
     expect(jira.issues.map(issue => issue.labels)).toEqual([["backend"]]);
@@ -1107,7 +1152,7 @@ test("assigned and search lists carry each issue's labels too", async () => {
       const panel = jiraPanel(url, {}, {});
       if (panel !== null) return panel;
       if (url.pathname === "/rest/api/3/issue/picker") return Response.json({ sections: [{ id: "cs", issues: [{ key: "ENG-7" }] }] });
-      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels");
+      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks");
       return Response.json({ issues: [jiraIssue("ENG-7")] });
     }));
     expect(jiraSearch.issues.map(issue => [issue.key, issue.labels])).toEqual([["ENG-7", ["backend"]]]);
@@ -1351,6 +1396,163 @@ async function cli(cwd: string, args: string[], env: Record<string, string | und
   return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, record: JSON.parse(result.stdout) };
 }
 
+/** Each issue's blocked and blockedBy, by key, for the five issues every blocked fixture lists. */
+const blockedState = (record: AppIssuesRecord) => Object.fromEntries(record.issues.map(issue => [issue.key, [issue.blocked, issue.blockedBy]]));
+
+/**
+ * Runs every query and filter combination on one tracker, and checks that `--unblocked` leaves out the
+ * link-blocked and label-blocked issues while keeping the one whose links could not be read.
+ */
+async function checkBlockedLists(primary: string, tracker: "github" | "jira" | "linear", service: () => AppIssuesServices,
+  keys: string[], expected: Record<string, [boolean | null, Blocker[] | null]>) {
+  const all = await run(primary, "open", undefined, { tracker }, service());
+  expect(all).toMatchObject({ outcome: "found", unblockedPartial: false });
+  expect(blockedState(all)).toEqual(expected);
+  const kept = Object.entries(expected).filter(([, [blocked]]) => blocked !== true).map(([key]) => key).sort();
+  const runs: [string, string | undefined, AppIssuesOptions][] = [
+    ["sprint", undefined, {}], ["sprint", undefined, { assigned: true }], ["assigned", undefined, {}], ["open", undefined, {}],
+    ["open", undefined, { label: "bot" }], ["open", undefined, { status: "Ready" }], ["open", undefined, { label: "bot", status: "Ready" }],
+    ["search", "issue title", {}],
+  ];
+  for (const [query, text, options] of runs) {
+    const record = await run(primary, query, text, { tracker, ...options }, service());
+    expect({ query, options, outcome: record.outcome, reason: record.reason, keys: record.issues.map(issue => issue.key).sort() })
+      .toEqual({ query, options, outcome: "found", reason: null, keys: [...keys].sort() });
+    const filtered = await run(primary, query, text, { tracker, ...options, unblocked: true }, service());
+    expect({ query, options, keys: filtered.issues.map(issue => issue.key).sort(), partial: filtered.unblockedPartial })
+      .toEqual({ query, options, keys: kept, partial: true });
+    expect(filtered.issues.every(issue => issue.blocked !== true)).toBeTrue();
+  }
+}
+
+test("GitHub reports open blockers from issue dependencies and the blocked label, and --unblocked leaves both out", async () => {
+  await withFixture(async ({ primary, directory }) => {
+    const numbers = [1, 2, 3, 4, 5];
+    const url = (number: number) => `https://github.com/acme/widgets/issues/${number}`;
+    const blocker = (number: number, state: string, repo = "acme/widgets") => ({ number, title: `Blocker ${number}`,
+      url: `https://github.com/${repo}/issues/${number}`, state });
+    let failLinks = false;
+    let cutShort = false;
+    // 1 waits on an open issue in another repository, 2 only on a closed one, 3 has the label, 4's links are unanswered.
+    const answer: Answer = (target, init) => {
+      if (target.pathname === "/user") return Response.json({ login: "octo" });
+      if (target.pathname === "/repos/acme/widgets/issues") {
+        return Response.json(numbers.map(number => restIssue(number, "open", "acme/widgets",
+          { title: `Issue title ${number}`, labels: number === 3 ? [{ name: "bot" }, { name: "BLOCKED" }] : [{ name: "bot" }] })));
+      }
+      expect(target.href).toBe("https://api.github.com/graphql");
+      const { query } = graphqlBody(init);
+      if (query.startsWith("query TimberIssuePullRequests(")) {
+        expect(query).toContain("blockedBy(first: 50) { totalCount nodes { number title url state } }");
+        if (failLinks) return new Response(null, { status: 500 });
+        return githubLinks(init, { [url(4)]: null }, { [url(1)]: [blocker(9, "OPEN", "other/repo"), blocker(8, "CLOSED")],
+          [url(2)]: cutShort ? { totalCount: 51, nodes: [blocker(8, "CLOSED")] } : [blocker(8, "CLOSED")] });
+      }
+      if (query.includes("TimberProjectIterations")) {
+        return Response.json({ data: { repositoryOwner: { projectV2: { fields: { nodes: [{ name: "Iteration", configuration: { iterations } }] } } } } });
+      }
+      const labels = (number: number) => ({ totalCount: number === 3 ? 2 : 1, nodes: number === 3 ? [{ name: "bot" }, { name: "Blocked" }] : [{ name: "bot" }] });
+      const items = numbers.map(number => ({ fieldValueByName: { iterationId: "now" }, status: { name: "Ready" },
+        content: { number, url: url(number), title: `Issue title ${number}`, state: "OPEN", assignees: { nodes: [{ login: "octo" }] }, labels: labels(number) } }));
+      const page = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: items };
+      if (query.includes("TimberProjectStatus")) {
+        return Response.json({ data: { repositoryOwner: { projectV2: { field: { name: "Status", options: [{ name: "Ready" }] }, items: page } } } });
+      }
+      expect(query).toContain("TimberProjectItems");
+      return Response.json({ data: { repositoryOwner: { projectV2: { items: page } } } });
+    };
+    const service = () => services(fresh(), directory, answer);
+    await checkBlockedLists(primary, "github", service, ["1", "2", "3", "4", "5"], {
+      // A blocker in another repository keeps its own address; a closed blocker does not count.
+      1: [true, [{ key: "9", title: "Blocker 9", url: "https://github.com/other/repo/issues/9" }]],
+      2: [false, []], 3: [true, []], 4: [null, null], 5: [false, []],
+    });
+    // A connection cut short leaves that issue's blockers unknown.
+    cutShort = true;
+    expect(blockedState(await run(primary, "open", undefined, { tracker: "github" }, service()))["2"]).toEqual([null, null]);
+    // A failed link read leaves every issue's blockers unknown, but keeps the list and the label's answer.
+    failLinks = true;
+    const failed = await run(primary, "open", undefined, { tracker: "github", unblocked: true }, service());
+    expect(failed).toMatchObject({ outcome: "found", reason: null, diagnostic: null, unblockedPartial: true });
+    expect(blockedState(failed)).toEqual({ 1: [null, null], 2: [null, null], 4: [null, null], 5: [null, null] });
+  });
+});
+
+test("Jira reports open is-blocked-by links and the blocked label, and --unblocked leaves both out", async () => {
+  await withFixture(async ({ primary, directory }) => {
+    const keys = ["ENG-1", "ENG-2", "ENG-3", "ENG-4", "ENG-5"];
+    const linked = (key: string, category: string) => ({ key, fields: { summary: `Title ${key}`, status: { name: "Any", statusCategory: { key: category } } } });
+    const links: Record<string, unknown> = {
+      // An open blocker counts; the outward side of Blocks and another link type do not.
+      "ENG-1": [{ type: { name: "Blocks", inward: "is blocked by", outward: "blocks" }, inwardIssue: linked("ENG-9", "indeterminate") },
+        { type: { name: "Blocks", inward: "is blocked by", outward: "blocks" }, outwardIssue: linked("ENG-8", "new") },
+        { type: { name: "Relates", inward: "relates to", outward: "relates to" }, inwardIssue: linked("ENG-7", "new") }],
+      "ENG-2": [{ type: { name: "Blocks", inward: "Is Blocked By", outward: "blocks" }, inwardIssue: linked("ENG-6", "done") }],
+      "ENG-3": [],
+      // Jira leaves the field out when issue linking is turned off.
+      "ENG-4": undefined,
+      "ENG-5": [],
+    };
+    const issue = (key: string) => ({ key, fields: { ...jiraIssue(key).fields, labels: key === "ENG-3" ? ["backend", "Blocked"] : ["backend"],
+      issuelinks: links[key] } });
+    const answer: Answer = target => {
+      if (target.pathname === "/rest/agile/1.0/board/12/sprint") return Response.json({ values: [{ id: 301, name: "Sprint" }] });
+      if (target.pathname === "/rest/api/3/issue/picker") return Response.json({ sections: [{ id: "cs", issues: keys.map(key => ({ key })) }] });
+      expect(target.pathname).toBe("/rest/api/3/search/jql");
+      expect(target.searchParams.get("fields")).toStartWith("summary,status,assignee,labels,issuelinks");
+      if (target.searchParams.get("jql")!.includes("development")) return Response.json({ issues: [] });
+      return Response.json({ issues: keys.map(issue) });
+    };
+    await checkBlockedLists(primary, "jira", () => services(fresh(), directory, answer), keys, {
+      "ENG-1": [true, [{ key: "ENG-9", title: "Title ENG-9", url: "https://acme.atlassian.net/browse/ENG-9" }]],
+      "ENG-2": [false, []], "ENG-3": [true, []], "ENG-4": [null, null], "ENG-5": [false, []],
+    });
+    // With every issue's links read, the filter is complete.
+    links["ENG-4"] = [];
+    const complete = await run(primary, "open", undefined, { tracker: "jira", unblocked: true }, services(fresh(), directory, answer));
+    expect(complete).toMatchObject({ outcome: "found", unblockedPartial: false });
+    expect(complete.issues.map(issue => issue.key)).toEqual(["ENG-2", "ENG-4", "ENG-5"]);
+  });
+});
+
+test("Linear reports open blocks relations and the blocked label, and --unblocked leaves both out", async () => {
+  await withFixture(async ({ primary, directory }) => {
+    const keys = ["LIN-1", "LIN-2", "LIN-3", "LIN-4", "LIN-5"];
+    const node = (key: string) => ({ ...linearNode(key), title: `Issue title ${key}`,
+      labels: { pageInfo: { hasNextPage: false }, nodes: key === "LIN-3" ? [{ name: "Bug" }, { name: "blocked" }] : [{ name: "Bug" }] } });
+    const connection = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: keys.map(node) };
+    const answer: Answer = (_target, init) => {
+      const { query } = graphqlBody(init);
+      if (query.includes("TimberLinearPullRequests")) return linearLinks(init);
+      if (query.includes("TimberLinearCycle")) return Response.json({ data: { teams: { nodes: [{ activeCycle: { name: "Now", number: 1, issues: connection } }] } } });
+      if (query.includes("TimberLinearAssigned")) return Response.json({ data: { viewer: { assignedIssues: connection } } });
+      if (query.includes("TimberLinearSearch")) return Response.json({ data: { searchIssues: connection } });
+      if (query.includes("TimberLinearOpenStatus")) return Response.json({ data: { states: { nodes: [{ id: "s" }] }, issues: connection } });
+      expect(query).toContain("TimberLinearOpen");
+      return Response.json({ data: { issues: connection } });
+    };
+    const relations: LinearRelations = {
+      // A started blocker counts; completed, canceled and duplicate ones, and other relation types, do not.
+      "LIN-1": [linearRelation("LIN-9", "started"), linearRelation("LIN-8", "completed")],
+      "LIN-2": [linearRelation("LIN-8", "completed"), linearRelation("LIN-7", "canceled"), linearRelation("LIN-6", "duplicate"),
+        linearRelation("LIN-5", "started", "related")],
+      "LIN-4": null,
+    };
+    await checkBlockedLists(primary, "linear", () => services(fresh(), directory, answer, {}, 5_000, relations), keys, {
+      "LIN-1": [true, [{ key: "LIN-9", title: "Title LIN-9", url: "https://linear.app/acme/issue/LIN-9/x" }]],
+      "LIN-2": [false, []], "LIN-3": [true, []], "LIN-4": [null, null], "LIN-5": [false, []],
+    });
+    // More relations than were read leave the blockers unknown, even when the ones read are finished.
+    const cut = await run(primary, "open", undefined, { tracker: "linear" }, services(fresh(), directory, answer, {}, 5_000,
+      { "LIN-2": { pageInfo: { hasNextPage: true }, nodes: [linearRelation("LIN-8", "completed")] } }));
+    expect(blockedState(cut)["LIN-2"]).toEqual([null, null]);
+    // A failed blockers read leaves them unknown and never fails the list; the label still shows its block.
+    const failed = await run(primary, "open", undefined, { tracker: "linear" }, services(fresh(), directory, answer, {}, 5_000, "fail"));
+    expect(failed).toMatchObject({ outcome: "found", reason: null, unblockedPartial: false });
+    expect(blockedState(failed)).toEqual(Object.fromEntries(keys.map(key => [key, [key === "LIN-3" ? true : null, null]])));
+  });
+});
+
 test("the CLI prints one record per call with no prompt, no token and no change", async () => {
   await withFixture(async ({ primary, directory, all }) => {
     const home = { XDG_CONFIG_HOME: join(directory, "config") };
@@ -1366,6 +1568,7 @@ test("the CLI prints one record per call with no prompt, no token and no change"
     const labelled = await cli(primary, ["open", "--label", "bot", "--tracker", "linear"], home);
     const emptyLabel = await cli(primary, ["open", "--label", "", "--tracker", "linear"], home);
     const sprintStatus = await cli(primary, ["sprint", "--status", "Ready", "--tracker", "linear"], home);
+    const unblocked = await cli(primary, ["search", "--unblocked", "--tracker", "linear", "--", "fix"], home);
     // Repeated --person-field options collect, so a sixth is refused.
     const sixFields = await cli(primary, ["open", "--tracker", "linear", ..."abcdef".split("").flatMap(name => ["--person-field", name])], home);
     const fiveFields = await cli(primary, ["open", "--tracker", "linear", "--status", "Todo", ..."abcde".split("").flatMap(name => ["--person-field", name])], home);
@@ -1388,9 +1591,10 @@ test("the CLI prints one record per call with no prompt, no token and no change"
     expect(emptyLabel.record.diagnostic).toStartWith("--label needs");
     expect(sprintStatus).toMatchObject({ exitCode: 1, record: { query: "sprint", reason: "failed", diagnostic: "--status applies only to open." } });
     expect(sixFields).toMatchObject({ exitCode: 1, record: { reason: "failed", diagnostic: "At most 5 --person-field options are allowed." } });
+    expect(unblocked).toMatchObject({ exitCode: 1, record: { query: "search", tracker: "linear", reason: "sign-in-needed", unblockedPartial: false } });
     expect(fiveFields).toMatchObject({ exitCode: 1, record: { query: "open", tracker: "linear", reason: "sign-in-needed" } });
     for (const result of [linearOpen, signedOut, jiraOut, offline, invalid, noTeam, notSprint, mineSignedOut, labelled, emptyLabel,
-      sprintStatus, sixFields, fiveFields]) {
+      sprintStatus, sixFields, fiveFields, unblocked]) {
       expect(result.stdout.trim().split("\n")).toHaveLength(1);
       expect(result.stdout + result.stderr).not.toContain(githubToken);
     }

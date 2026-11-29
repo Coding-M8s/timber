@@ -1,5 +1,5 @@
 import { knownSecrets, safeAppDiagnostic } from "../app-config/input";
-import { readAppIssues, type AppIssuesServices } from "../app-issues/read";
+import { readAppIssues, type AppIssuesRecord, type AppIssuesServices, type ListedIssue } from "../app-issues/read";
 import { updateIssue, type IssueUpdateOptions, type IssueUpdateRecord, type IssueUpdateServices } from "../app-issue-update/read";
 import { decideNewBranchCollision, type NewBranchInspection } from "../git/new-collision";
 import type { IssueLink, IssueLinkWrite, LinkedTracker } from "../git/issue-link";
@@ -9,7 +9,7 @@ import { generateTicketBranch } from "../jira/branch";
 import type { CreateWorktreeRequest, RepositoryConfig, RepositoryContext, TrackerUser, ValidatedBase, Worktree } from "../types";
 import { selectWorkflow } from "../workflow";
 import { BOT_PLACEHOLDER_PATTERN, botNameError, type BotSettings } from "./file";
-import { BotFailure, botListOptions, botTracker, botWorkflowDigest, checkBotTracker, checkedKey, isClaimed, matchesField, namedBot } from "./check";
+import { BotFailure, botBlocked, botListOptions, botTracker, botWorkflowDigest, checkBotTracker, checkedKey, isClaimed, matchesField, namedBot } from "./check";
 import { cleanLine } from "./text";
 
 export interface BotTakeRecord {
@@ -76,11 +76,20 @@ function updateServices(services: BotTakeServices): IssueUpdateServices {
     trackers: services.trackers, timeoutMs: services.updateTimeoutMs };
 }
 
+/** The issue take read again, while it may go on to the claim check; otherwise why it must not claim it. */
+function takeable(list: AppIssuesRecord, key: string, settings: BotSettings): ListedIssue | BotFailure {
+  const issue = list.issues.find(value => value.key.toUpperCase() === key);
+  if (issue === undefined || issue.status.category === "closed" || !matchesField(issue, settings)) {
+    return new BotFailure(`The issue no longer matches the bot's trigger${list.truncated ? ", or is not among the newest 100 matching issues" : ""}; nothing was changed.`);
+  }
+  return botBlocked(issue) ? new BotFailure("The issue is blocked, or Timber could not tell whether it is; nothing was changed.") : issue;
+}
+
 /**
  * Claim one issue for a bot and create its worktree, then apply the bot's
  * `claimed` event. Refuses before any request when the approved digests no
  * longer match the files. Re-reads the issue first and takes it only while it
- * still matches and nobody has it. A failure after the claim removes the
+ * still matches, is not blocked, and nobody has it. A failure after the claim removes the
  * claim again. Runs no setup hook, editor, or agent.
  */
 export async function takeBot(cwd: string, name: string, key: string, options: BotTakeOptions,
@@ -122,10 +131,8 @@ export async function takeBot(cwd: string, name: string, key: string, options: B
   // The same list as check, read again right before the claim.
   const list = await readAppIssues(cwd, "open", undefined, botListOptions(tracker, settings), services);
   if (list.outcome === "failed") return Object.assign(record, { outcome: "failed", diagnostic: list.diagnostic });
-  const issue = list.issues.find(value => value.key.toUpperCase() === record.key);
-  if (issue === undefined || issue.status.category === "closed" || !matchesField(issue, settings)) {
-    return failed(new BotFailure(`The issue no longer matches the bot's trigger${list.truncated ? ", or is not among the newest 100 matching issues" : ""}; nothing was changed.`));
-  }
+  const issue = takeable(list, record.key, settings);
+  if (issue instanceof BotFailure) return failed(issue);
   if (isClaimed(issue, settings)) return Object.assign(record, { outcome: "already-claimed" });
 
   const update = (changes: IssueUpdateOptions) => updateIssue(cwd, record.key, { tracker, ...changes }, updateServices(services));

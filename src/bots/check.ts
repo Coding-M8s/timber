@@ -9,7 +9,7 @@ import { botNameError, type BotSettings } from "./file";
 import { loadBots } from "./load";
 
 export type BotIssue = { key: string; title: string; url: string };
-export type BotSkipReason = "claimed" | "skip-list" | "closed";
+export type BotSkipReason = "claimed" | "skip-list" | "closed" | "blocked";
 
 export interface BotCheckRecord {
   schemaVersion: 1;
@@ -128,6 +128,9 @@ export function isClaimed(issue: ListedIssue, settings: BotSettings): boolean {
   return false;
 }
 
+/** Whether a bot must leave an issue alone as blocked: an open issue blocks it, it has the blocked label, or that cannot be told. */
+export const botBlocked = (issue: ListedIssue): boolean => issue.blocked !== false;
+
 const shown = (issue: ListedIssue): BotIssue => ({ key: issue.key, title: issue.title, url: issue.url });
 
 /**
@@ -170,6 +173,7 @@ export async function checkBot(cwd: string, name: string, options: BotCheckOptio
   for (const issue of list.issues) {
     if (!matchesField(issue, settings)) continue;
     if (issue.status.category === "closed") { record.skipped.push({ key: issue.key, reason: "closed" }); continue; }
+    if (botBlocked(issue)) { record.skipped.push({ key: issue.key, reason: "blocked" }); continue; }
     if (settings.level === "notify") { record.matches.push(shown(issue)); continue; }
     if (isClaimed(issue, settings)) record.skipped.push({ key: issue.key, reason: "claimed" });
     else if (skip.has(issue.key.toUpperCase())) record.skipped.push({ key: issue.key, reason: "skip-list" });

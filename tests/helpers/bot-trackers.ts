@@ -14,16 +14,20 @@ export const secrets = [githubToken, jiraToken, jiraEmail, Buffer.from(`${jiraEm
 
 export interface Sent { method: string; url: URL; body: unknown }
 
-/** One GitHub issue in the double; `labels` and `assignees` change as the double is written to. */
-export interface GithubIssue { number: number; title?: string; labels: string[]; assignees: string[]; state?: "open" | "closed" }
+/**
+ * One GitHub issue in the double; `labels` and `assignees` change as the double is written to.
+ * `blockedBy` names the issues blocking it, which may be closed; null makes its link read unanswered.
+ */
+export interface GithubIssue { number: number; title?: string; labels: string[]; assignees: string[]; state?: "open" | "closed";
+  blockedBy?: number[] | null }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 /**
  * A stateful GitHub double for acme/widgets: lists open issues newest first,
  * filtered by label without case as GitHub does, reads and writes labels and
- * comments, and answers `/user` with `me`. Linked pull request reads fail,
- * which a list tolerates. `refuse` makes one write path answer 403.
+ * comments, and answers `/user` with `me`. The linked pull request read
+ * answers no pull requests and each issue's `blockedBy`. `refuse` makes one write path answer 403.
  */
 export function githubDouble(issues: GithubIssue[], options: { refuse?: (request: Sent) => boolean } = {}) {
   const sent: Sent[] = [];
@@ -37,7 +41,19 @@ export function githubDouble(issues: GithubIssue[], options: { refuse?: (request
     if (options.refuse?.(request)) return json({ message: "no" }, 403);
     const path = request.url.pathname;
     if (path === "/user") return json({ login: "me" });
-    if (path === "/graphql") return new Response(null, { status: 500 });
+    if (path === "/graphql") {
+      const query = (request.body as { query: string }).query;
+      if (!query.startsWith("query TimberIssuePullRequests(")) throw new Error("unexpected GraphQL query");
+      const answers = Object.fromEntries([...query.matchAll(/i([0-9]+): issue\(number: \1\)/gu)].map(([, number]) => {
+        const found = issues.find(value => value.number === Number(number));
+        if (found?.blockedBy === null) return [`i${number}`, null];
+        const nodes = (found?.blockedBy ?? []).map(blocker => issues.find(value => value.number === blocker) ?? { number: blocker, state: "open" })
+          .map(blocker => ({ number: blocker.number, title: `Fix thing ${blocker.number}`, url: `https://github.com/acme/widgets/issues/${blocker.number}`,
+            state: (blocker.state ?? "open").toUpperCase() }));
+        return [`i${number}`, { closedByPullRequestsReferences: { totalCount: 0, nodes: [] }, blockedBy: { totalCount: nodes.length, nodes } }];
+      }));
+      return json({ data: { r0: answers } });
+    }
     if (path === "/repos/acme/widgets/issues" && request.method === "GET") {
       const label = request.url.searchParams.get("labels")?.toLowerCase();
       return json(issues.filter(issue => (issue.state ?? "open") === "open")

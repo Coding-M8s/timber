@@ -443,6 +443,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--assigned")
     .option("--label <name>")
     .option("--status <name>")
+    .option("--unblocked")
     .option("--person-field <name>", "", (value: string, previous: string[] | undefined) => [...(previous ?? []), value])
     .action(async (query: string, text: string | undefined, options: AppIssuesOptions) => {
       onExitCode(await (await import("./commands/app-issues")).runAppIssues(query, text, options, context));

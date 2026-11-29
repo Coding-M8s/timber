@@ -4,7 +4,7 @@ import type { IssueSummary, MissingWording } from "../app-issue/trackers";
 import { jsonDisplay } from "../display";
 import type { GithubRepository } from "../github/repository";
 import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured, searchWords } from "./lists";
-import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PullRequestLinks } from "./lists";
+import type { Blocker, BlockerLinks, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PullRequestLinks } from "./lists";
 
 const api = "https://api.github.com";
 const maxPages = 5;
@@ -389,12 +389,28 @@ function openPullRequests(node: unknown): LinkedPullRequest[] | null {
     branch: pull.headRefName, fromFork: pull.isCrossRepository, draft: pull.isDraft }));
 }
 
+/** GitHub allows at most 50 blocked-by issues per issue, so one page holds them all. */
+const blockersPerIssue = 50;
+const blockedByReferences = z.object({ blockedBy: z.object({ totalCount: z.number().int().nonnegative(),
+  nodes: z.array(z.object({ number: z.number().int().positive(), title: z.string(), url: z.string().regex(issueUrl), state: z.string() })) }) });
+
+/** Open issues blocking one issue, from any repository; null when the answer is missing, unreadable or cut short. */
+function openBlockers(node: unknown): Blocker[] | null {
+  const parsed = blockedByReferences.safeParse(node);
+  if (!parsed.success) return null;
+  const { totalCount, nodes } = parsed.data.blockedBy;
+  if (totalCount > nodes.length) return null;
+  return nodes.filter(issue => issue.state === "OPEN").map(issue => ({ key: String(issue.number), title: issue.title, url: issue.url }));
+}
+
 /**
  * Reads the pull requests GitHub links to each issue: those that close it or
- * were linked in its Development section. One GraphQL query per batch of
- * issues, grouped by repository; an issue GitHub does not answer for is null.
+ * were linked in its Development section, and in the same query the issues
+ * that block it. One GraphQL query per batch of issues, grouped by repository;
+ * an issue GitHub does not answer for is null in both maps.
  */
-async function githubPullRequests(ctx: ListContext, token: string, issues: readonly IssueSummary[], links: PullRequestLinks): Promise<void> {
+async function githubPullRequests(ctx: ListContext, token: string, issues: readonly IssueSummary[], links: PullRequestLinks,
+  blockers: BlockerLinks): Promise<void> {
   const unique = [...new Map(issues.map(issue => [issue.url, issue])).values()];
   await Promise.all(batches(unique).map(async batch => {
     const repositories = new Map<string, { owner: string; name: string; issues: IssueSummary[] }>();
@@ -411,7 +427,7 @@ async function githubPullRequests(ctx: ListContext, token: string, issues: reado
       variables[`o${index}`] = repository.owner;
       variables[`n${index}`] = repository.name;
       // Issue numbers come from validated issue URLs, so they are plain digits.
-      const fields = repository.issues.map(issue => `i${issue.key}: issue(number: ${issue.key}) { closedByPullRequestsReferences(first: ${pullRequestsPerIssue}, includeClosedPrs: false) { totalCount nodes { number url state isDraft isCrossRepository headRefName } } }`);
+      const fields = repository.issues.map(issue => `i${issue.key}: issue(number: ${issue.key}) { closedByPullRequestsReferences(first: ${pullRequestsPerIssue}, includeClosedPrs: false) { totalCount nodes { number url state isDraft isCrossRepository headRefName } } blockedBy(first: ${blockersPerIssue}) { totalCount nodes { number title url state } } }`);
       return `r${index}: repository(owner: $o${index}, name: $n${index}) { ${fields.join(" ")} }`;
     });
     const declarations = Object.keys(variables).map(name => `$${name}: String!`).join(", ");
@@ -425,7 +441,11 @@ async function githubPullRequests(ctx: ListContext, token: string, issues: reado
     if (!parsed.success) throw unusable("github");
     grouped.forEach((repository, index) => {
       const answered = parsed.data.data[`r${index}`];
-      for (const issue of repository.issues) links.set(issue.url, answered ? openPullRequests(answered[`i${issue.key}`]) : null);
+      for (const issue of repository.issues) {
+        const node = answered?.[`i${issue.key}`];
+        links.set(issue.url, node === undefined ? null : openPullRequests(node));
+        blockers.set(issue.url, node === undefined ? null : openBlockers(node));
+      }
     });
   }));
 }
@@ -456,7 +476,7 @@ export async function listGithub(query: IssueQuery, ctx: ListContext): Promise<I
   const account = list === null || allMine
     || !list.issues.some(issue => (assigneeLogins.get(issue)?.length ?? 0) > 0) ? null
     : await login(ctx, token).catch(error => { if (ctx.signal.aborted) throw error; return null; });
-  return list && { ...list, pullRequests: (issues, links) => githubPullRequests(ctx, token, issues, links),
+  return list && { ...list, pullRequests: (issues, links, blockers) => githubPullRequests(ctx, token, issues, links, blockers),
     assignedToMe: issue => allMine ? true
       : mine(assigneeLogins.get(issue), account, (a, b) => a.toLowerCase() === b.toLowerCase()) };
 }
