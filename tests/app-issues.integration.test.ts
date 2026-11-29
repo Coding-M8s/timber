@@ -143,7 +143,12 @@ const githubSprint: Answer = (url, init) => {
     return Response.json({ data: { repositoryOwner: { projectV2: { fields: { nodes: [{}, { name: "Iteration", configuration: { iterations } }] } } } } });
   }
   expect(variables.field).toBe("Iteration");
-  const item = (iterationId: string | null, content: object | null) => ({ fieldValueByName: iterationId === null ? null : { iterationId }, content });
+  expect(query).toContain('status: fieldValueByName(name: "Status")');
+  // Issue 42 sits in a Status column; an item without one answers null, or {} for another field type.
+  const status = (content: object | null) => content !== null && "number" in content && content.number === 42
+    ? "url" in content && String(content.url).includes("other/repo") ? {} : { name: "In progress" } : null;
+  const item = (iterationId: string | null, content: object | null) => ({ fieldValueByName: iterationId === null ? null : { iterationId },
+    status: status(content), content });
   // Issue 42 has one label, 43 none, and the other repository's 42 more than were read.
   const labels = (number: number, repo: string) => repo !== "acme/widgets" ? { totalCount: 30, nodes: [{ name: "a" }] }
     : number === 42 ? { totalCount: 1, nodes: [{ name: "bot" }] } : { totalCount: 0, nodes: [] };
@@ -257,17 +262,17 @@ test("the current sprint of GitHub, Jira and Linear lists every issue, marks lin
           // Merged pull requests are left out; a fork's draft keeps its own head branch.
           { number: 50, url: "https://github.com/acme/widgets/pull/50", branch: "fix-50", fromFork: false, draft: false },
           { number: 52, url: "https://github.com/acme/widgets/pull/52", branch: "patch-1", fromFork: true, draft: true }], assignedToMe: true,
-        branch: "GH-42-issue-42", labels: ["bot"] },
+        branch: "GH-42-issue-42", labels: ["bot"], projectStatus: "In progress", personFields: {} },
       { tracker: "github", key: "43", url: "https://github.com/acme/widgets/issues/43", title: "Issue 43",
         status: { name: "Closed", category: "closed" }, assignee: "octo", worktree: null, pullRequests: [], assignedToMe: true,
-        branch: "GH-43-issue-43", labels: [] },
+        branch: "GH-43-issue-43", labels: [], projectStatus: null, personFields: {} },
       // The same number in another repository is a different issue, so it has no worktree, and
       // timber new github:42 would look up acme/widgets#42 instead, so no branch is predicted.
       { tracker: "github", key: "42", url: "https://github.com/other/repo/issues/42", title: "Issue 42",
         status: { name: "Open", category: "open" }, assignee: "octo", worktree: null,
         pullRequests: [{ number: 7, url: "https://github.com/other/repo/pull/7", branch: "fix-7", fromFork: false, draft: false }], assignedToMe: true,
         // More labels than were read, so the list is unknown.
-        branch: null, labels: null },
+        branch: null, labels: null, projectStatus: null, personFields: {} },
     ]);
 
     expect(jira).toMatchObject({ tracker: "jira", outcome: "found", sprint: { name: "ENG Sprint 9", source: "jira-board" }, truncated: false });
@@ -277,6 +282,8 @@ test("the current sprint of GitHub, Jira and Linear lists every issue, marks lin
     // The branch is predicted even when a worktree is linked or the issue is done.
     expect(jira.issues.map(issue => issue.branch)).toEqual(["ENG-7-title-eng-7", "ENG-8-title-eng-8", "ENG-9-title-eng-9", "ENG-10-title-eng-10"]);
     expect(jira.issues.map(issue => issue.labels)).toEqual([["backend"], ["backend"], ["backend"], ["backend"]]);
+    // Jira's column is status.name; projectStatus is GitHub's alone.
+    expect(jira.issues.map(issue => [issue.projectStatus, issue.personFields])).toEqual(Array(4).fill([null, {}]));
     // Jira has no draft flag; a fork is a source branch in another repository than the destination.
     expect(jira.issues.map(issue => issue.pullRequests)).toEqual([[
       { number: 1633, url: "https://bitbucket.org/acme/widgets/pull-requests/1633", branch: "ENG-7-fix", fromFork: false, draft: null },
@@ -289,6 +296,7 @@ test("the current sprint of GitHub, Jira and Linear lists every issue, marks lin
       ["LIN-4", "open", null, []]]);
     expect(linear.issues.map(issue => issue.branch)).toEqual(["LIN-3-title-lin-3", "LIN-4-title-lin-4"]);
     expect(linear.issues.map(issue => issue.labels)).toEqual([["Bug"], ["Bug"]]);
+    expect(linear.issues.map(issue => [issue.projectStatus, issue.personFields])).toEqual(Array(2).fill([null, {}]));
 
     const methods = seen.requests.map(request => `${request.init.method} ${new URL(request.url).host}`);
     // The signed-in login is read once, after the list, because its issues have assignees.
@@ -803,6 +811,274 @@ test("open --label lists only issues with the label, filtered by each tracker, a
   });
 });
 
+test("open --status filters on each tracker's status, combines with --label, and an unknown status is not-found", async () => {
+  await withFixture(async ({ primary, directory, all }) => {
+    const before = await snapshot(directory, all);
+    const jql = (status: string) => (url: URL) => {
+      const panel = jiraPanel(url, {}, {});
+      if (panel !== null) return panel;
+      expect(url.searchParams.get("jql")).toBe(status);
+      return Response.json({ issues: [jiraIssue("ENG-7", "new", "Ready for dev")] });
+    };
+
+    // Jira: the status is one JQL string beside the open query, as the label is.
+    const jira = await run(primary, "open", undefined, { status: "Ready for dev" }, services(fresh(), directory,
+      jql('project = "ENG" AND status = "Ready for dev" AND statusCategory != Done ORDER BY created DESC')));
+    expect(jira).toMatchObject({ tracker: "jira", outcome: "found" });
+    expect(jira.issues.map(issue => [issue.key, issue.status.name, issue.projectStatus])).toEqual([["ENG-7", "Ready for dev", null]]);
+    // A quote cannot end the string, so the status cannot add OR 1=1 to the query.
+    const injected = await run(primary, "open", undefined, { status: '" OR 1=1' }, services(fresh(), directory,
+      jql('project = "ENG" AND status = "\\" OR 1=1" AND statusCategory != Done ORDER BY created DESC')));
+    expect(injected).toMatchObject({ outcome: "found" });
+    const both = await run(primary, "open", undefined, { status: "Ready", label: "bot" }, services(fresh(), directory,
+      jql('project = "ENG" AND labels = "bot" AND status = "Ready" AND statusCategory != Done ORDER BY created DESC')));
+    expect(both).toMatchObject({ outcome: "found" });
+    // A status with no open issue, such as one only another project's workflow uses, is none.
+    const jiraNone = await run(primary, "open", undefined, { status: "Ready" }, services(fresh(), directory, () => Response.json({ issues: [] })));
+    expect(jiraNone).toMatchObject({ outcome: "none", issues: [], reason: null });
+
+    // Jira rejecting the status value is a name to fix, also when it rejects the label too.
+    const statusError = "The value 'Redy' does not exist for the field 'status'.";
+    for (const [options, body] of [[{ status: "Redy" }, { errorMessages: [statusError] }], [{ status: "Redy" }, { errors: { status: "Bad." } }],
+      [{ status: "Redy", label: "nobody" }, { errorMessages: ["The value 'nobody' does not exist for the field 'labels'.", statusError] }]] as const) {
+      const rejected = await run(primary, "open", undefined, options, services(fresh(), directory, () => Response.json(body, { status: 400 })));
+      expect(rejected).toMatchObject({ outcome: "failed", reason: "not-found", issues: [],
+        diagnostic: "Jira has no status with the --status name; check its spelling." });
+    }
+    // A known status with an unknown label is still none.
+    const unknownLabel = await run(primary, "open", undefined, { status: "Ready", label: "nobody" }, services(fresh(), directory, () =>
+      Response.json({ errorMessages: ["The value 'nobody' does not exist for the field 'labels'."] }, { status: 400 })));
+    expect(unknownLabel).toMatchObject({ outcome: "none", reason: null });
+    const otherError = await run(primary, "open", undefined, { status: "Ready" }, services(fresh(), directory, () =>
+      Response.json({ errorMessages: ["Error in the JQL Query."] }, { status: 400 })));
+    expect(otherError).toMatchObject({ outcome: "failed", reason: "failed",
+      diagnostic: "Jira rejected the open issues query; check [jira].project and the --status name." });
+
+    // Linear: the state name is a filter variable matched without case, and the same request checks the team has it.
+    const linearAnswer = (states: object[]) => (_url: URL, init: RequestInit) => {
+      const { query, variables } = graphqlBody(init);
+      if (query.includes("TimberLinearPullRequests")) return linearLinks(init);
+      expect(query).toStartWith("query TimberLinearOpenStatus(");
+      expect(query).not.toContain("In Review");
+      expect(variables).toEqual({ first: 50, team: "LIN", status: "in review", filter: {
+        state: { type: { nin: ["completed", "canceled", "duplicate"] }, name: { eqIgnoreCase: "in review" } },
+        team: { key: { eq: "LIN" } }, labels: { name: { eqIgnoreCase: "Bug" } } } });
+      return Response.json({ data: { states: { nodes: states }, issues: { pageInfo: { hasNextPage: false },
+        nodes: states.length === 0 ? [] : [linearNode("LIN-3", "started")] } } });
+    };
+    const linear = await run(primary, "open", undefined, { tracker: "linear", status: "in review", label: "Bug" },
+      services(fresh(), directory, linearAnswer([{ id: "s1" }])));
+    expect(linear).toMatchObject({ tracker: "linear", outcome: "found" });
+    expect(linear.issues.map(issue => [issue.key, issue.status.name, issue.projectStatus])).toEqual([["LIN-3", "In Progress", null]]);
+    const linearUnknown = await run(primary, "open", undefined, { tracker: "linear", status: "in review", label: "Bug" },
+      services(fresh(), directory, linearAnswer([])));
+    expect(linearUnknown).toMatchObject({ outcome: "failed", reason: "not-found", issues: [] });
+    expect(linearUnknown.diagnostic).toContain("--status");
+
+    // GitHub: the Status column of the project's items, for open issues of the selected remote's repository only.
+    const githubSeen = fresh();
+    const githubAnswer = (pages: { field?: object | null; nodes: (object | null)[]; more?: boolean }[], project: object | null = {}) => (url: URL, init: RequestInit) => {
+      expect(url.href).toBe("https://api.github.com/graphql");
+      const { query, variables } = graphqlBody(init);
+      if (query.includes("TimberIssuePullRequests")) return githubLinks(init);
+      expect(query).toStartWith("query TimberProjectStatus(");
+      expect(query).not.toContain("mutation");
+      expect(variables).toMatchObject({ owner: "acme", number: 5 });
+      const page = pages[variables.after === null ? 0 : Number(variables.after)]!;
+      if (project === null) return Response.json({ data: { repositoryOwner: { projectV2: null } } });
+      return Response.json({ data: { repositoryOwner: { projectV2: {
+        field: page.field === undefined ? { name: "Status", options: [{ name: "Todo" }, { name: "Ready for dev" }] } : page.field,
+        items: { pageInfo: { hasNextPage: page.more ?? false, endCursor: page.more ? "1" : null }, nodes: page.nodes } } } } });
+    };
+    const item = (number: number, status: string | null, extra: object = {}) => ({ status: status === null ? null : { name: status },
+      content: { number, url: `https://github.com/acme/widgets/issues/${number}`, title: `Issue ${number}`, state: "OPEN",
+        assignees: { totalCount: 1, nodes: [{ login: "octo" }] }, labels: { totalCount: 1, nodes: [{ name: "Bot" }] }, ...extra } });
+    const pages = [{ nodes: [item(41, "Ready for dev"), item(40, "Todo"), item(39, null), { status: { name: "Ready for dev" }, content: {} },
+      item(45, "ready for dev", { url: "https://github.com/other/repo/issues/45" }), item(46, "Ready for dev", { state: "CLOSED" })], more: true },
+    { nodes: [item(44, "READY FOR DEV"), item(43, "Ready for dev", { labels: { totalCount: 0, nodes: [] } }), null] }];
+    const github = await run(primary, "open", undefined, { tracker: "github", status: "Ready for dev" }, services(githubSeen, directory, githubAnswer(pages)));
+    expect(github).toMatchObject({ tracker: "github", outcome: "found", truncated: false });
+    // Matched without case; newest (highest number) first; other repositories, closed issues and drafts are left out.
+    expect(github.issues.map(issue => [issue.key, issue.projectStatus, issue.status.name])).toEqual([
+      ["44", "READY FOR DEV", "Open"], ["43", "Ready for dev", "Open"], ["41", "Ready for dev", "Open"]]);
+    expect(github.issues.map(issue => issue.branch)).toEqual(["GH-44-issue-44", "GH-43-issue-43", "GH-41-issue-41"]);
+    expect(githubSeen.logins).toBe(1);
+    // With --label, only items with that label, compared without case; a limit cuts and marks truncated.
+    const labelled = await run(primary, "open", undefined, { tracker: "github", status: "ready for dev", label: "bot", limit: "1" },
+      services(fresh(), directory, githubAnswer(pages)));
+    expect(labelled).toMatchObject({ outcome: "found", truncated: true });
+    expect(labelled.issues.map(issue => issue.key)).toEqual(["44"]);
+    // An issue with more labels than were read cannot be shown to carry the label.
+    const manyLabels = await run(primary, "open", undefined, { tracker: "github", status: "Todo", label: "bot" }, services(fresh(), directory,
+      githubAnswer([{ nodes: [item(40, "Todo", { labels: { totalCount: 101, nodes: [{ name: "bot" }] } })] }])));
+    expect(manyLabels).toMatchObject({ outcome: "none", issues: [] });
+    // More items than the 20 pages Timber reads leave the list truncated.
+    const endless = await run(primary, "open", undefined, { tracker: "github", status: "Todo" }, services(fresh(), directory, (url, init) => {
+      const { variables } = graphqlBody(init);
+      if (graphqlBody(init).query.includes("TimberIssuePullRequests")) return githubLinks(init);
+      return githubAnswer([{ nodes: [item(Number(variables.after ?? 0) + 1, "Todo")], more: true }])(url, { ...init,
+        body: JSON.stringify({ ...graphqlBody(init), variables: { ...variables, after: null } }) });
+    }));
+    expect(endless).toMatchObject({ outcome: "found", truncated: true });
+    expect(endless.issues).toHaveLength(20);
+
+    for (const [answer, reason, words] of [
+      [githubAnswer([{ field: null, nodes: [] }]), "not-configured", "no single select field named Status"],
+      // A field of another type named Status answers as an empty object.
+      [githubAnswer([{ field: {}, nodes: [] }]), "not-configured", "no single select field named Status"],
+      [githubAnswer([{ nodes: [] }]), "not-found", "no option with the --status name"],
+      [githubAnswer([{ nodes: [] }], null), "not-found", "no project at [github].project"],
+    ] as const) {
+      const failed = await run(primary, "open", undefined, { tracker: "github", status: "Doing" }, services(fresh(), directory, answer));
+      expect(failed).toMatchObject({ outcome: "failed", reason, issues: [] });
+      expect(failed.diagnostic).toContain(words);
+    }
+    expect(await snapshot(directory, all)).toBe(before);
+
+    // Without [github].project there is no Status to read: not-configured, with no login read and nothing contacted.
+    await writeFile(join(primary, ".timber.toml"), settings.replace('[github]\nproject = "acme/5"\n', ""));
+    const noProjectSeen = fresh();
+    const noProject = await run(primary, "open", undefined, { tracker: "github", status: "Ready for dev" }, services(noProjectSeen, directory, noFetch));
+    expect(noProject).toMatchObject({ outcome: "failed", reason: "not-configured", issues: [] });
+    expect(noProject.diagnostic).toContain("[github].project");
+    expect(noProjectSeen).toEqual({ requests: [], logins: 0 });
+  });
+});
+
+test("--person-field reads Jira person fields by name per project, and is null where the tracker has no such field", async () => {
+  await withFixture(async ({ primary, directory }) => {
+    const fieldList = [
+      { id: "summary", name: "Summary", schema: { type: "string", system: "summary" } },
+      { id: "customfield_100", name: "Initial Reviewer", schema: { type: "array", items: "user", custom: "com.atlassian.jira.plugin.system.customfieldtypes:multiuserpicker" } },
+      // A team-managed project's own field of the same name.
+      { id: "customfield_200", name: "Initial Reviewer", schema: { type: "user" }, scope: { type: "PROJECT", project: { id: "2001" } } },
+      { id: "customfield_300", name: "Context", schema: { type: "string", custom: "com.atlassian.jira.plugin.system.customfieldtypes:textarea" } },
+      { id: "customfield_400", name: "pair", schema: { type: "user" } },
+      { id: "customfield_401", name: "PAIR", schema: { type: "user" } },
+      "unreadable",
+    ];
+    const issue = (key: string, project: string, extra: Record<string, unknown>) => ({ key,
+      fields: { ...jiraIssue(key).fields, project: { id: project, key: "ENG" }, ...extra } });
+    let fieldReads = 0;
+    let account: object = { accountId: "me-1" };
+    const answer: Answer = url => {
+      const panel = jiraPanel(url, {}, {});
+      if (panel !== null) return panel;
+      if (url.pathname === "/rest/api/3/field") { fieldReads++; return Response.json(fieldList); }
+      if (url.pathname === "/rest/api/3/myself") return Response.json(account);
+      expect(url.pathname).toBe("/rest/api/3/search/jql");
+      expect(url.searchParams.get("fields")).toStartWith("summary,status,assignee,labels,project,customfield_100,customfield_200");
+      return Response.json({ issues: [
+        issue("ENG-7", "1000", { customfield_100: [{ accountId: "me-1", displayName: "Ada" }, { accountId: "u-2", displayName: " " }] }),
+        issue("ENG-8", "1000", { customfield_100: null }),
+        issue("ENG-9", "2001", { customfield_100: [{ accountId: "me-1", displayName: "Ada" }], customfield_200: { accountId: "u-3", displayName: "Bo" } }),
+        issue("ENG-10", "1000", {}),
+        issue("ENG-11", "1000", { customfield_100: "unreadable" }),
+        issue("ENG-12", "1000", { customfield_100: [{ displayName: "No ID" }] }),
+      ] });
+    };
+    const names = ["Initial Reviewer", "Context", "Pair", "Nobody", "__proto__"];
+    const seen = fresh();
+    const service = services(seen, directory, answer);
+    const jira = await run(primary, "open", undefined, { personField: [...names, "Initial Reviewer"].slice(0, 5) }, service);
+    expect(jira).toMatchObject({ tracker: "jira", outcome: "found" });
+    // Every person field candidate is read by ID, beside each issue's project to pick between them; rich text is not one.
+    const searched = new URL(seen.requests.find(request => request.url.includes("/search/jql"))!.url);
+    expect(searched.searchParams.get("fields")).toBe("summary,status,assignee,labels,project,customfield_100,customfield_200,customfield_400,customfield_401");
+    const reviewer = jira.issues.map(found => [found.key, found.personFields["Initial Reviewer"]]);
+    expect(reviewer).toEqual([
+      ["ENG-7", { me: true, names: ["Ada", "u-2"] }],
+      ["ENG-8", { me: false, names: [] }],
+      // The project's own field wins over the shared one.
+      ["ENG-9", { me: false, names: ["Bo"] }],
+      // Jira left the field out, or sent a value Timber cannot read.
+      ["ENG-10", null], ["ENG-11", null],
+      // Someone without an account ID cannot be compared.
+      ["ENG-12", { me: null, names: ["No ID"] }],
+    ]);
+    for (const found of jira.issues) {
+      // Rich text is not a person field; an unknown or ambiguous name is null; every name is its own key.
+      expect(Object.keys(found.personFields)).toEqual(["Initial Reviewer", "Context", "Pair", "Nobody", "__proto__"]);
+      expect([found.personFields.Context, found.personFields.Pair, found.personFields.Nobody, Object.getOwnPropertyDescriptor(found.personFields, "__proto__")?.value])
+        .toEqual([null, null, null, null]);
+    }
+    expect(JSON.parse(JSON.stringify(jira)).issues[0].personFields).toHaveProperty("__proto__", null);
+    expect(jira.issues[0]!.assignedToMe).toBeNull();
+    // The field list is read once per process and site.
+    await run(primary, "open", undefined, { personField: ["Initial Reviewer"] }, service);
+    expect(fieldReads).toBe(1);
+    noSecrets(jira);
+
+    // In an assigned list every assignee is the login, but a person field still needs the account.
+    const assignedSeen = fresh();
+    const assigned = await run(primary, "assigned", undefined, { personField: ["Initial Reviewer"] }, services(assignedSeen, directory, answer));
+    expect(assigned.issues[0]!.personFields["Initial Reviewer"]).toEqual({ me: true, names: ["Ada", "u-2"] });
+    expect(assignedSeen.requests.filter(request => request.url.endsWith("/rest/api/3/myself"))).toHaveLength(1);
+
+    // An account Jira does not name makes me unknown, never a false "not me", and never fails the list.
+    account = {};
+    const unknown = await run(primary, "open", undefined, { personField: ["Initial Reviewer"] }, services(fresh(), directory, answer));
+    expect(unknown).toMatchObject({ outcome: "found" });
+    expect(unknown.issues.map(found => { const field = found.personFields["Initial Reviewer"]; return field === null ? "unknown field" : field!.me; }))
+      .toEqual([null, false, null, "unknown field", "unknown field", null]);
+
+    // A field list the login may not read fails the list, since the caller asked for the fields.
+    const forbidden = await run(primary, "open", undefined, { personField: ["Initial Reviewer"] }, services(fresh(), directory, url =>
+      url.pathname === "/rest/api/3/field" ? new Response("no", { status: 403 }) : Response.json({ issues: [] })));
+    expect(forbidden).toMatchObject({ outcome: "failed", reason: "forbidden" });
+    expect(forbidden.diagnostic).toContain("--person-field");
+    const unreadable = await run(primary, "open", undefined, { personField: ["Initial Reviewer"] }, services(fresh(), directory, url =>
+      url.pathname === "/rest/api/3/field" ? Response.json({ values: [] }) : Response.json({ issues: [] })));
+    expect(unreadable).toMatchObject({ outcome: "failed", reason: "failed" });
+    expect(unreadable.diagnostic).not.toBe("Issue list failed.");
+    // Without --person-field nothing more is read or asked for.
+    const plain = await run(primary, "open", undefined, {}, services(fresh(), directory, url => {
+      expect(url.pathname).not.toBe("/rest/api/3/field");
+      if (url.pathname === "/rest/api/3/search/jql") expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels");
+      return jiraPanel(url, {}, {}) ?? (url.pathname === "/rest/api/3/myself" ? Response.json({ accountId: "me-1" }) : Response.json({ issues: [jiraIssue("ENG-7")] }));
+    }));
+    expect(plain.issues[0]!.personFields).toEqual({});
+
+    // GitHub Projects and Linear have no custom person fields, so each named field is null.
+    const github = await run(primary, "open", undefined, { tracker: "github", personField: ["Reviewer"] }, services(fresh(), directory, url =>
+      url.pathname === "/graphql" ? new Response(null, { status: 500 }) : Response.json([restIssue(42)])));
+    expect(github.issues.map(found => found.personFields)).toEqual([{ Reviewer: null }]);
+    const linear = await run(primary, "open", undefined, { tracker: "linear", personField: ["Reviewer"] }, services(fresh(), directory, (_url, init) =>
+      graphqlBody(init).query.includes("TimberLinearPullRequests") ? linearLinks(init)
+        : Response.json({ data: { issues: { pageInfo: { hasNextPage: false }, nodes: [linearNode("LIN-3")] } } })));
+    expect(linear.issues.map(found => found.personFields)).toEqual([{ Reviewer: null }]);
+  });
+});
+
+test("--status and --person-field are checked before any login or request", async () => {
+  await withFixture(async ({ primary, directory }) => {
+    for (const [query, options, words] of [
+      ["sprint", { status: "Ready" }, "--status applies only to open."],
+      ["assigned", { status: "Ready" }, "--status applies only to open."],
+      ["open", { status: "" }, "--status needs a status name"],
+      ["open", { status: "   " }, "--status needs a status name"],
+      ["open", { status: "x".repeat(101) }, "--status needs a status name"],
+      ["open", { status: "a\nb" }, "--status needs a status name"],
+      ["open", { personField: ["a", "b", "c", "d", "e", "f"] }, "At most 5 --person-field options are allowed."],
+      ["sprint", { personField: ["ok", "\u0007"] }, "--person-field needs a field name"],
+      ["search", { personField: [""] }, "--person-field needs a field name"],
+    ] as const) {
+      const seen = fresh();
+      const record = await run(primary, query, query === "search" ? "x" : undefined, { tracker: "jira", ...options }, services(seen, directory, noFetch));
+      expect(record).toMatchObject({ outcome: "failed", reason: "failed", issues: [] });
+      expect(record.diagnostic).toStartWith(words);
+      expect(seen).toEqual({ requests: [], logins: 0 });
+    }
+    // 100 characters is allowed, counted as code points; five fields, even repeated, are allowed.
+    const seen = fresh();
+    const allowed = await run(primary, "open", undefined, { tracker: "linear", status: "\u{1F41B}".repeat(100), personField: ["a", "a", "b", "c", "d"] },
+      services(seen, directory, noFetch));
+    // Past the checks, the list goes on to the tracker.
+    expect(allowed).toMatchObject({ outcome: "failed", reason: "offline" });
+    expect(seen.logins).toBe(1);
+  });
+});
+
 test("assigned and search lists carry each issue's labels too", async () => {
   await withFixture(async ({ primary, directory }) => {
     const github = await run(primary, "assigned", undefined, { tracker: "github" }, services(fresh(), directory, (url, init) => {
@@ -1089,6 +1365,10 @@ test("the CLI prints one record per call with no prompt, no token and no change"
     const mineSignedOut = await cli(primary, ["sprint", "--assigned", "--tracker", "linear"], home);
     const labelled = await cli(primary, ["open", "--label", "bot", "--tracker", "linear"], home);
     const emptyLabel = await cli(primary, ["open", "--label", "", "--tracker", "linear"], home);
+    const sprintStatus = await cli(primary, ["sprint", "--status", "Ready", "--tracker", "linear"], home);
+    // Repeated --person-field options collect, so a sixth is refused.
+    const sixFields = await cli(primary, ["open", "--tracker", "linear", ..."abcdef".split("").flatMap(name => ["--person-field", name])], home);
+    const fiveFields = await cli(primary, ["open", "--tracker", "linear", "--status", "Todo", ..."abcde".split("").flatMap(name => ["--person-field", name])], home);
     expect(await snapshot(directory, all)).toBe(before);
 
     await writeFile(join(primary, ".timber.toml"), "");
@@ -1106,7 +1386,11 @@ test("the CLI prints one record per call with no prompt, no token and no change"
     expect(labelled).toMatchObject({ exitCode: 1, record: { query: "open", tracker: "linear", outcome: "failed", reason: "sign-in-needed" } });
     expect(emptyLabel).toMatchObject({ exitCode: 1, record: { query: "open", outcome: "failed", reason: "failed" } });
     expect(emptyLabel.record.diagnostic).toStartWith("--label needs");
-    for (const result of [linearOpen, signedOut, jiraOut, offline, invalid, noTeam, notSprint, mineSignedOut, labelled, emptyLabel]) {
+    expect(sprintStatus).toMatchObject({ exitCode: 1, record: { query: "sprint", reason: "failed", diagnostic: "--status applies only to open." } });
+    expect(sixFields).toMatchObject({ exitCode: 1, record: { reason: "failed", diagnostic: "At most 5 --person-field options are allowed." } });
+    expect(fiveFields).toMatchObject({ exitCode: 1, record: { query: "open", tracker: "linear", reason: "sign-in-needed" } });
+    for (const result of [linearOpen, signedOut, jiraOut, offline, invalid, noTeam, notSprint, mineSignedOut, labelled, emptyLabel,
+      sprintStatus, sixFields, fiveFields]) {
       expect(result.stdout.trim().split("\n")).toHaveLength(1);
       expect(result.stdout + result.stderr).not.toContain(githubToken);
     }
