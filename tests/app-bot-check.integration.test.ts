@@ -91,6 +91,29 @@ test("an assignee claim counts every assignee, me too, so a taken issue is never
   });
 });
 
+test("blocked issues are skipped as blocked, by an open blocker, the blocked label, or links that cannot be read", async () => {
+  await withGithub([
+    { number: 1, labels: ["bot:bug"], assignees: [], state: "closed" },
+    { number: 2, labels: ["bot:bug"], assignees: [] },
+    { number: 3, labels: ["bot:bug"], assignees: [], blockedBy: [2] },
+    { number: 4, labels: ["bot:bug"], assignees: [], blockedBy: [1] },
+    { number: 5, labels: ["bot:bug", "Blocked"], assignees: [] },
+    { number: 6, labels: ["bot:bug"], assignees: [], blockedBy: null },
+    { number: 7, labels: ["bot:bug", "bot:taken"], assignees: [], blockedBy: [2] },
+  ], FIXER, async ({ primary, directory, double }) => {
+    const record = await check(primary, "fixer", [], issueServices(directory, double.fetch));
+    // A closed blocker no longer counts; a blocked issue is blocked before it is claimed.
+    expect(record.candidates.map(issue => issue.key)).toEqual(["4", "2"]);
+    expect(record.skipped).toEqual([{ key: "7", reason: "blocked" }, { key: "6", reason: "blocked" }, { key: "5", reason: "blocked" },
+      { key: "3", reason: "blocked" }]);
+    // A notify bot does not report blocked issues as matches either.
+    await writeBot(primary, "watcher", "---\nlevel: notify\ntrigger:\n  label: bot:bug\n---\n");
+    const watcher = await check(primary, "watcher", [], issueServices(directory, double.fetch));
+    expect(watcher.matches.map(issue => issue.key)).toEqual(["4", "2"]);
+    expect(watcher.skipped.map(issue => issue.reason)).toEqual(["blocked", "blocked", "blocked", "blocked"]);
+  });
+});
+
 test("nothing claimable is none; bad input and bots fail before any request", async () => {
   await withGithub([{ number: 1, labels: ["bot:bug", "bot:taken"], assignees: [] }], FIXER, async ({ primary, directory, double }) => {
     expect(await check(primary, "fixer", [], issueServices(directory, double.fetch)))
@@ -147,7 +170,7 @@ function jiraDouble(issues: object[]) {
 }
 
 const jiraIssue = (key: string, fields: Record<string, unknown> = {}) => ({ key, fields: { summary: `Title ${key}`,
-  status: { name: "In Review", statusCategory: { key: "indeterminate" } }, assignee: null, labels: [], project: { id: "1000", key: "ENG" }, ...fields } });
+  status: { name: "In Review", statusCategory: { key: "indeterminate" } }, assignee: null, labels: [], issuelinks: [], project: { id: "1000", key: "ENG" }, ...fields } });
 
 test("a notify bot returns the issues in its status whose person field holds me, and a field claim skips a set field", async () => {
   await withRepository(async (primary, directory) => {

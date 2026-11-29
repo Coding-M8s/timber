@@ -1299,6 +1299,17 @@ list, reports each named person field as `personFields`; only Jira has such
 fields. See [open issues in a status](ide-contract.md#open-issues-in-a-status)
 and [person fields](ide-contract.md#person-fields).
 
+Every listed issue carries `blockedBy`, the open issues the tracker links as
+blocking it (GitHub issue dependencies, Jira `is blocked by` links, Linear
+`blocks` relations; a closed or done blocker does not count), `[]` when none
+and `null` when the links could not be read, and `blocked`, which is also true
+for a label named `blocked` in any case and `null` when it cannot be told.
+`--unblocked`, valid on every list, leaves out issues whose `blocked` is true
+after reading, keeps the unknown ones, and sets `unblockedPartial` when it
+kept any. `__app-bot check` skips blocked or unknown issues with reason
+`blocked`, and `__app-bot take` refuses them. See
+[blocked issues](ide-contract.md#blocked-issues).
+
 `timber __app-issue-update <key>` writes to one tracker issue for a bot: a
 status move that never goes backward (`--status`, with `--close` to also close
 a GitHub issue), labels (`--add-label`, `--remove-label`), Jira rich text and

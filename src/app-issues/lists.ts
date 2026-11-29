@@ -23,7 +23,15 @@ export type PersonFields = Record<string, PersonField | null>;
  * `projectStatus` and `personFields` are set only by trackers that read them;
  * the record fills in null for the rest.
  */
-export type ListedSummary = IssueSummary & { labels: string[] | null; projectStatus?: string | null; personFields?: PersonFields };
+export type ListedSummary = IssueSummary & { labels: string[] | null; projectStatus?: string | null; personFields?: PersonFields;
+  /** Open blockers read with the list itself (Jira); absent when a `blockers` reader fills them in, or none does. */
+  blockedBy?: Blocker[] | null };
+
+/** An open issue that blocks a listed one. On GitHub `key` is the number, and `url` says which repository holds it. */
+export interface Blocker { key: string; title: string; url: string }
+
+/** Open blockers by issue URL; null for an issue whose blockers could not be read. */
+export type BlockerLinks = Map<string, Blocker[] | null>;
 
 export interface IssueList {
   /** Non-null only for the sprint query. */
@@ -34,9 +42,16 @@ export interface IssueList {
   /**
    * Reads the open pull requests the tracker links to these issues into `links`
    * as each answer arrives, so a read cut short keeps what it found. Absent when
-   * the tracker has no reader.
+   * the tracker has no reader. GitHub reads each issue's open blockers in the
+   * same query, into `blockers`.
    */
-  pullRequests?: (issues: readonly IssueSummary[], links: PullRequestLinks) => Promise<void>;
+  pullRequests?: (issues: readonly IssueSummary[], links: PullRequestLinks, blockers: BlockerLinks) => Promise<void>;
+  /**
+   * Reads each issue's open blockers into `links` as each answer arrives, in a
+   * request of its own. Absent when the tracker reads them with the list, or
+   * when the pull request read fills them in too (GitHub).
+   */
+  blockers?: (issues: readonly IssueSummary[], links: BlockerLinks) => Promise<void>;
   /** Whether a listed issue is assigned to the signed-in account; null when that is unknown. Absent means unknown for every issue. */
   assignedToMe?: (issue: IssueSummary) => boolean | null;
 }

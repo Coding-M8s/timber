@@ -5,12 +5,12 @@ import { isJiraTicketKey } from "../jira/branch";
 import { jiraFieldCandidates, jiraFields, resolveJiraField } from "../jira/fields";
 import type { JiraFieldDefinition } from "../jira/fields";
 import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured } from "./lists";
-import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PersonField, PullRequestLinks } from "./lists";
+import type { Blocker, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PersonField, PullRequestLinks } from "./lists";
 
 /** A Jira login with the fields every list search asks for. */
 type JiraRequest = Awaited<ReturnType<typeof jiraLogin>> & { fields: string };
 
-const baseFields = "summary,status,assignee,labels";
+const baseFields = "summary,status,assignee,labels,issuelinks";
 /** Fields read per person field name, so a name shared by many team-managed projects stays one search. */
 const maxFieldCandidates = 10;
 const listIssue = z.object({
@@ -22,8 +22,32 @@ const listIssue = z.object({
     assignee: z.object({ displayName: z.string(), accountId: z.string().optional() }).nullable().optional(),
     // Read apart, so an unreadable label list leaves the issue listed with null labels.
     labels: z.unknown().optional(),
+    // Read apart too, so unreadable links leave the issue listed with null blockers.
+    issuelinks: z.unknown().optional(),
   }),
 });
+
+const issueLink = z.object({
+  type: z.object({ inward: z.string() }),
+  inwardIssue: z.object({ key: z.string().refine(isJiraTicketKey),
+    fields: z.object({ summary: z.string(), status: z.object({ statusCategory: z.object({ key: z.string() }) }) }) }).optional(),
+});
+
+/**
+ * Open issues linked to this one as "is blocked by": the inward side of Jira's
+ * Blocks link type, matched by its inward text without case. A blocker whose
+ * status is in the done category does not count. Null when Jira left the links
+ * out, as it does with issue linking turned off, or sent them in a shape Timber does not know.
+ */
+function jiraBlockers(siteOrigin: string, value: unknown): Blocker[] | null {
+  const parsed = z.array(issueLink).safeParse(value);
+  if (!parsed.success) return null;
+  return parsed.data.flatMap(link => {
+    const issue = link.inwardIssue;
+    if (issue === undefined || link.type.inward.trim().toLowerCase() !== "is blocked by" || issue.fields.status.statusCategory.key === "done") return [];
+    return [{ key: issue.key, title: issue.fields.summary, url: `${siteOrigin}/browse/${issue.key}` }];
+  });
+}
 
 /** Assignee account IDs per listed issue; undefined when Jira left an account ID out. */
 const assigneeIds = new WeakMap<IssueSummary, readonly string[] | undefined>();
@@ -44,7 +68,7 @@ function summary(request: JiraRequest, issue: z.infer<typeof listIssue>): Listed
     assignee: value.assignee ? value.assignee.displayName.trim() || value.assignee.accountId || null : null,
     // Jira reserves "undefined" for statuses outside the three groups; they are not started.
     status: { name: value.status.name, category: key in jiraCategories ? jiraCategories[key as keyof typeof jiraCategories] : "open" },
-    labels: labels.success ? labels.data : null };
+    labels: labels.success ? labels.data : null, blockedBy: jiraBlockers(request.siteOrigin, value.issuelinks) };
   const { assignee } = value;
   assigneeIds.set(result, assignee === undefined ? undefined : assignee === null ? []
     : assignee.accountId === undefined ? undefined : [assignee.accountId]);

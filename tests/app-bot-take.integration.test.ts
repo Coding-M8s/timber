@@ -156,6 +156,27 @@ test("a digest that no longer matches the file or its settings is stale, and not
   });
 });
 
+test("take refuses an issue that became blocked since check, and changes nothing", async () => {
+  const issues = [bug(10), bug(9), bug(8)];
+  await withFixture(issues, FIXER, async ({ primary, directory, double }) => {
+    const services = takeServices(directory, double.fetch);
+    const checked = await check(primary, services);
+    expect(checked.candidates.map(issue => issue.key)).toEqual(["10", "9", "8"]);
+    // A link block, the label in any case, and links that can no longer be read.
+    issues[0]!.blockedBy = [9];
+    issues[1]!.labels.push("BLOCKED");
+    issues[2]!.blockedBy = null;
+    const before = await gitState(primary);
+    for (const key of ["10", "9", "8"]) {
+      const record = await take(primary, key, checked, services);
+      expect(record).toMatchObject({ outcome: "failed", worktree: null, update: null, released: false });
+      expect(record.diagnostic).toContain("The issue is blocked");
+    }
+    expect(double.writes().filter(request => request.url.pathname !== "/graphql")).toEqual([]);
+    expect(await gitState(primary)).toEqual(before);
+  });
+});
+
 test("take re-reads the issue and reports already-claimed when the label appeared since check", async () => {
   const issues = [bug(10)];
   await withFixture(issues, FIXER, async ({ primary, directory, double }) => {
@@ -358,7 +379,7 @@ test("a Jira field claim sets the field to me, and clears it when the worktree c
       if (path === "/rest/api/3/search/jql") {
         if (request.url.searchParams.get("jql")!.includes("development")) return Response.json({ issues: [] });
         return Response.json({ issues: [{ key: "ENG-4", fields: { summary: "Fix the thing", status: { name: "Ready", statusCategory: { key: "new" } },
-          assignee: null, labels: [], project: { id: "1000", key: "ENG" }, customfield_200: owner.value } }] });
+          assignee: null, labels: [], issuelinks: [], project: { id: "1000", key: "ENG" }, customfield_200: owner.value } }] });
       }
       if (path === "/rest/api/3/issue/ENG-4" && request.method === "GET") {
         return Response.json({ key: "ENG-4", fields: { status: { name: "Ready", statusCategory: { key: "new" } }, project: { id: "1000", key: "ENG" } } });

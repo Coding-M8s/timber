@@ -5,7 +5,7 @@ import { isJiraTicketKey } from "../jira/branch";
 import { missingIssue } from "../linear/client";
 import { pullUrl } from "./github";
 import { batches, keyPrefix, maxSprintIssues, NotConfigured } from "./lists";
-import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PullRequestLinks } from "./lists";
+import type { Blocker, BlockerLinks, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PullRequestLinks } from "./lists";
 
 // Linear counts query cost by page size, so a few labels are read; an issue with more has null labels.
 const issueFields = "id identifier url title state { name type } assignee { displayName isMe } labels(first: 20) { pageInfo { hasNextPage } nodes { name } }";
@@ -174,16 +174,31 @@ function openPullRequests(found: z.infer<typeof attachments>["data"]["issues"]["
   return links;
 }
 
+/** Sets each batch issue's links from Linear's answer, by id; an issue Linear did not return is null. */
+function setById<Found extends { id: string }, T>(nodes: readonly Found[], batch: readonly (readonly [string, string])[],
+  links: Map<string, T | null>, read: (found: Found) => T | null): void {
+  const answered = new Map(nodes.map(found => [found.id, found]));
+  for (const [id, url] of batch) {
+    const found = answered.get(id);
+    links.set(url, found === undefined ? null : read(found));
+  }
+}
+
+/** Each listed issue's Linear id with its URL, once per id; issues Timber did not list are left out. */
+function linearIds(ids: ReadonlyMap<string, string>, issues: readonly IssueSummary[]): (readonly [string, string])[] {
+  return [...new Map(issues.flatMap(issue => {
+    const id = ids.get(issue.url);
+    return id === undefined ? [] : [[id, issue.url] as const];
+  })).entries()];
+}
+
 /**
  * Reads the pull requests Linear's GitHub integration attached to each issue.
  * One query per 100 issues; an issue Linear does not return is null.
  */
 async function linearPullRequests(ctx: ListContext, token: string, ids: ReadonlyMap<string, string>,
   issues: readonly IssueSummary[], links: PullRequestLinks): Promise<void> {
-  const wanted = [...new Map(issues.flatMap(issue => {
-    const id = ids.get(issue.url);
-    return id === undefined ? [] : [[id, issue.url] as const];
-  })).entries()];
+  const wanted = linearIds(ids, issues);
   await Promise.all(batches(wanted).map(async batch => {
     const body = await graphql(ctx, token, `query TimberLinearPullRequests($ids: [ID!], $first: Int!) {
       issues(first: $first, filter: { id: { in: $ids } }) { nodes { id
@@ -191,11 +206,44 @@ async function linearPullRequests(ctx: ListContext, token: string, ids: Readonly
     { ids: batch.map(([id]) => id), first: batch.length });
     const parsed = attachments.safeParse(body);
     if (!parsed.success) throw unusable("linear");
-    const answered = new Map(parsed.data.data.issues.nodes.map(found => [found.id, found]));
-    for (const [id, url] of batch) {
-      const found = answered.get(id);
-      links.set(url, found === undefined ? null : openPullRequests(found));
-    }
+    setById(parsed.data.data.issues.nodes, batch, links, openPullRequests);
+  }));
+}
+
+/** Relations read per issue; an issue with more has null blockers. */
+const relationsPerIssue = 50;
+/** Issues per blockers query. Linear counts query cost by page size, so 25 issues of 50 relations stay well under its limit. */
+const blockerBatch = 25;
+const relations = data(z.object({ issues: z.object({ nodes: z.array(z.object({
+  id: z.string(),
+  inverseRelations: z.object({ pageInfo: z.object({ hasNextPage: z.boolean() }), nodes: z.array(z.object({
+    type: z.string(), issue: z.object({ identifier: z.string(), title: z.string(), url: z.string(), state: z.object({ type: z.string() }) }) })) }),
+})) }) }));
+
+/** Open issues with a `blocks` relation to one issue; null when some relations were left out. */
+function openBlockers(found: z.infer<typeof relations>["data"]["issues"]["nodes"][number]): Blocker[] | null {
+  if (found.inverseRelations.pageInfo.hasNextPage) return null;
+  return found.inverseRelations.nodes
+    .filter(relation => relation.type === "blocks" && !closedTypes.includes(relation.issue.state.type))
+    .map(({ issue }) => ({ key: issue.identifier, title: issue.title, url: issue.url }));
+}
+
+/**
+ * Reads the issues that block each listed issue: its inverse relations of type
+ * `blocks` whose issue is not in a closed state type. One query per
+ * 25 issues; an issue Linear does not return is null.
+ */
+async function linearBlockers(ctx: ListContext, token: string, ids: ReadonlyMap<string, string>,
+  issues: readonly IssueSummary[], links: BlockerLinks): Promise<void> {
+  const wanted = linearIds(ids, issues);
+  await Promise.all(batches(wanted, blockerBatch).map(async batch => {
+    const body = await graphql(ctx, token, `query TimberLinearBlockers($ids: [ID!], $first: Int!) {
+      issues(first: $first, filter: { id: { in: $ids } }) { nodes { id
+        inverseRelations(first: ${relationsPerIssue}) { pageInfo { hasNextPage } nodes { type issue { identifier title url state { type } } } } } } }`,
+    { ids: batch.map(([id]) => id), first: batch.length });
+    const parsed = relations.safeParse(body);
+    if (!parsed.success) throw unusable("linear");
+    setById(parsed.data.data.issues.nodes, batch, links, openBlockers);
   }));
 }
 
@@ -217,5 +265,6 @@ export async function listLinear(query: IssueQuery, ctx: ListContext): Promise<I
     : query === "assigned" || query === "open" ? await listed(ctx, token, query, team, summarize)
       : await search(ctx, token, team, summarize);
   return list && { ...list, pullRequests: (issues, links) => linearPullRequests(ctx, token, ids, issues, links),
+    blockers: (issues, links) => linearBlockers(ctx, token, ids, issues, links),
     assignedToMe: issue => assigned.get(issue.url) ?? null };
 }

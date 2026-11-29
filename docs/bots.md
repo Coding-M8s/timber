@@ -121,8 +121,11 @@ trigger, holds the signed-in account in `trigger.field` (when set), and is not
 already taken. Taken means a worktree in this repository is linked to it,
 someone else is assigned, or the bot's claim is set: the claim label is on it,
 or the claim field holds someone. With `claim: assignee`, any assignee counts,
-you included, so an issue is taken once. Timber reads the 100 newest matching
-issues per check.
+you included, so an issue is taken once. A blocked issue is never offered or
+taken: an open issue blocks it in the tracker, it has a label named `blocked`
+in any case, or Timber could not tell. A Jira site with issue linking turned
+off never offers a bot any issue, since no issue's blockers can be read.
+Timber reads the 100 newest matching issues per check.
 
 Taking an issue re-reads it, claims it, creates its worktree as `timber new`
 would (the generated branch name, the configured base, and the issue link),

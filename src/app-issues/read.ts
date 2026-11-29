@@ -11,7 +11,7 @@ import { listGithub } from "./github";
 import { listJira } from "./jira";
 import { listLinear } from "./linear";
 import { NotConfigured } from "./lists";
-import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, PersonFields, PullRequestLinks, SprintInfo } from "./lists";
+import type { Blocker, BlockerLinks, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PersonFields, PullRequestLinks, SprintInfo } from "./lists";
 
 export type IssueListReason = IssueReadReason | "not-configured";
 
@@ -37,6 +37,13 @@ export interface ListedIssue extends IssueSummary {
   projectStatus: string | null;
   /** Each `--person-field` by name; null when the tracker does not know the field on this issue's project. */
   personFields: PersonFields;
+  /** Open issues the tracker links as blocking this one; empty when none does, null when the links could not be read. */
+  blockedBy: Blocker[] | null;
+  /**
+   * True when an open issue blocks this one or it has a label named `blocked`
+   * in any case; false when neither; null when the links or labels could not be read and nothing else shows a block.
+   */
+  blocked: boolean | null;
 }
 
 export interface AppIssuesRecord {
@@ -51,12 +58,16 @@ export interface AppIssuesRecord {
   sprint: SprintInfo | null;
   issues: ListedIssue[];
   truncated: boolean;
+  /** True when `--unblocked` kept issues whose `blocked` is null, so some kept issues may be blocked. */
+  unblockedPartial: boolean;
   reason: IssueListReason | null;
   diagnostic: string | null;
 }
 
 export interface AppIssuesOptions {
   tracker?: string; limit?: string; assigned?: boolean; label?: string; status?: string;
+  /** Leave out issues whose `blocked` is true. */
+  unblocked?: boolean;
   /** Repeated `--person-field` values, in the order given. */
   personField?: readonly string[];
 }
@@ -107,7 +118,7 @@ export function checkName(option: string, value: string, what: string): void {
 
 interface ParsedInput {
   query: IssueQuery; tracker: LinkedTracker | null; limit: number; text: string; assignedOnly: boolean;
-  label: string | null; status: string | null; personFields: string[];
+  label: string | null; status: string | null; personFields: string[]; unblocked: boolean;
 }
 
 function parseInput(query: string, text: string | undefined, options: AppIssuesOptions, config: RepositoryConfig): ParsedInput {
@@ -145,7 +156,7 @@ function parseInput(query: string, text: string | undefined, options: AppIssuesO
     throw new InvalidInput("GitHub reads a comma in a label filter as a list of labels, so --label cannot hold one on GitHub.");
   }
   return { query: known, tracker, limit, text: text ?? "", assignedOnly: options.assigned === true, label: options.label ?? null,
-    status: options.status ?? null, personFields: [...new Set(personFields)] };
+    status: options.status ?? null, personFields: [...new Set(personFields)], unblocked: options.unblocked === true };
 }
 
 async function linkedWorktrees(repository: RepositoryContext, trees: readonly WorktreeInventory[],
@@ -162,6 +173,40 @@ async function linkedWorktrees(repository: RepositoryContext, trees: readonly Wo
   return linked;
 }
 
+/** The label that marks an issue blocked, compared without case. */
+const blockedLabel = "blocked";
+
+/** Whether an issue is blocked, by its open blockers and its labels; null when neither can show it and one is unread. */
+function isBlocked(blockedBy: readonly Blocker[] | null, labels: readonly string[] | null): boolean | null {
+  if ((blockedBy?.length ?? 0) > 0 || labels?.some(label => label.toLowerCase() === blockedLabel)) return true;
+  return blockedBy === null || labels === null ? null : false;
+}
+
+/** An issue's open blockers, read with the list or after it, and whether that makes it blocked. */
+function blockState(issue: ListedSummary, blockers: BlockerLinks): Pick<ListedIssue, "blockedBy" | "blocked"> {
+  const blockedBy = issue.blockedBy ?? blockers.get(issue.url) ?? null;
+  return { blockedBy, blocked: isBlocked(blockedBy, issue.labels) };
+}
+
+/**
+ * Reads pull requests and blockers side by side, within the list's time limit. A failure keeps the
+ * links already read and leaves the rest null; reading links never fails the list.
+ */
+async function readLinks(list: IssueList, deadline: Promise<never>, pullRequests: PullRequestLinks, blockers: BlockerLinks): Promise<void> {
+  const reads = [list.pullRequests?.(list.issues, pullRequests, blockers), list.blockers?.(list.issues, blockers)];
+  await Promise.all(reads.map(read => read && Promise.race([read, deadline]).catch(() => {})));
+}
+
+/**
+ * The issues `--unblocked` keeps: every one whose `blocked` is not true, filtered after reading on
+ * every tracker so the rule is the same everywhere, which can leave fewer than `--limit`.
+ */
+function unblockedOnly(issues: ListedIssue[], unblocked: boolean): Pick<AppIssuesRecord, "issues" | "unblockedPartial"> {
+  if (!unblocked) return { issues, unblockedPartial: false };
+  const kept = issues.filter(issue => issue.blocked !== true);
+  return { issues: kept, unblockedPartial: kept.some(issue => issue.blocked === null) };
+}
+
 /**
  * One read-only issue list for app consumers. Never prompts, writes, fetches
  * or changes a ref, and never changes an issue. No login is read and nothing is
@@ -170,10 +215,10 @@ async function linkedWorktrees(repository: RepositoryContext, trees: readonly Wo
 export async function readAppIssues(cwd: string, query: string, text: string | undefined, options: AppIssuesOptions,
   services: AppIssuesServices): Promise<AppIssuesRecord> {
   const record: AppIssuesRecord = { schemaVersion: 1, repository: null, query: null, tracker: null, outcome: "failed",
-    sprint: null, issues: [], truncated: false, reason: null, diagnostic: null };
+    sprint: null, issues: [], truncated: false, unblockedPartial: false, reason: null, diagnostic: null };
   const secrets = knownSecrets(services.trackers.env);
   const fail = (reason: IssueListReason, error: unknown, fallback: string) => {
-    Object.assign(record, { outcome: "failed", sprint: null, issues: [], truncated: false, reason,
+    Object.assign(record, { outcome: "failed", sprint: null, issues: [], truncated: false, unblockedPartial: false, reason,
       diagnostic: safeAppDiagnostic(error, [...secrets].sort((a, b) => b.length - a.length), fallback) });
     return record;
   };
@@ -227,6 +272,7 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
   const list = { github: listGithub, jira: listJira, linear: listLinear }[input.tracker];
   let result: IssueList | null;
   const pullRequests: PullRequestLinks = new Map();
+  const blockers: BlockerLinks = new Map();
   try {
     try {
       result = await Promise.race([list(input.query, context), deadline]);
@@ -236,11 +282,7 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
       if (controller.signal.aborted) return fail("offline", late(), "");
       return fail("failed", new Error("Issue list failed."), "");
     }
-    // Links share the list's time limit. A failure keeps the links already read and leaves the rest
-    // null; reading links never fails the list.
-    if (result !== null && result.issues.length > 0 && result.pullRequests !== undefined) {
-      await Promise.race([result.pullRequests(result.issues, pullRequests), deadline]).catch(() => {});
-    }
+    if (result !== null && result.issues.length > 0) await readLinks(result, deadline, pullRequests, blockers);
   } finally {
     clearTimeout(timer);
     controller.abort();
@@ -267,11 +309,12 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
   };
   // Built from entries, so a field named like an Object property, such as __proto__, stays a plain key.
   const unknownFields = (): PersonFields => Object.fromEntries(input.personFields.map(name => [name, null]));
-  return Object.assign(record, { outcome: "found", sprint: result.sprint, truncated: result.truncated,
-    issues: result.issues.map(issue => {
-      const identity = issueIdentity(issue);
-      return { ...issue, worktree: identity === null ? null : linked.get(identity) ?? null,
-        pullRequests: pullRequests.get(issue.url) ?? null, assignedToMe: result.assignedToMe?.(issue) ?? null,
-        branch: branch(issue, identity), projectStatus: issue.projectStatus ?? null, personFields: issue.personFields ?? unknownFields() };
-    }) });
+  const issues = result.issues.map((issue): ListedIssue => {
+    const identity = issueIdentity(issue);
+    return { ...issue, worktree: identity === null ? null : linked.get(identity) ?? null,
+      pullRequests: pullRequests.get(issue.url) ?? null, assignedToMe: result.assignedToMe?.(issue) ?? null,
+      branch: branch(issue, identity), projectStatus: issue.projectStatus ?? null, personFields: issue.personFields ?? unknownFields(),
+      ...blockState(issue, blockers) };
+  });
+  return Object.assign(record, { outcome: "found", sprint: result.sprint, truncated: result.truncated, ...unblockedOnly(issues, input.unblocked) });
 }

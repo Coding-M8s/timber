@@ -1230,7 +1230,8 @@ timber __app-issues search    --tracker github|jira|linear  [--limit <1-100>] --
 ```
 
 Every query also takes `--person-field <name>`, up to five times; see
-[Person fields](#person-fields).
+[Person fields](#person-fields). Every query also takes `--unblocked`, which
+leaves out blocked issues; see [Blocked issues](#blocked-issues).
 
 Without `--tracker`, `sprint`, `assigned` and `open` use the repository's
 `default_tracker`. `search` always names its tracker, so it does not depend on
@@ -1261,6 +1262,7 @@ type IssueListRecord = {
   } | null;
   issues: ListedIssue[];       // empty unless found
   truncated: boolean;          // the tracker had more matching issues than the record holds
+  unblockedPartial: boolean;   // --unblocked kept issues whose blocked is null; false without --unblocked
   reason: "offline" | "sign-in-needed" | "not-configured" | "not-found" | "forbidden" | "failed" | null;
   diagnostic: string | null;   // terminal-safe failure text, not a stable code; non-null only when failed
 };
@@ -1273,6 +1275,14 @@ type ListedIssue = Issue & {   // Issue as in __app-issue
   labels: string[] | null;     // the tracker's label names; [] when it has none; null when they could not be read
   projectStatus: string | null; // GitHub: the Status option of the issue's [github].project item, on lists read from the project; else null
   personFields: Record<string, PersonField | null>; // one entry per --person-field name; {} without the option
+  blockedBy: Blocker[] | null; // open issues the tracker links as blocking it; [] when none; null when the links could not be read
+  blocked: boolean | null;     // an open blocker or a "blocked" label; null when that cannot be told
+};
+
+type Blocker = {
+  key: string;                 // a GitHub number without #, or a Jira or Linear key
+  title: string;
+  url: string;                 // on GitHub, says which repository holds the blocker
 };
 
 type PersonField = {
@@ -1292,9 +1302,11 @@ type LinkedPullRequest = {
 `pullRequests` is an additive v1 field: `schemaVersion` stays 1, and a
 consumer written before it ignores it like any other additional field. A
 consumer that reads it must accept a record without it from an older Timber
-and treat that like `null`. `assignedToMe`, `branch`, `labels`, `projectStatus`
-and `personFields` are additive in the same way; a newer Timber always sets
-`projectStatus` and `personFields`, as `null` and `{}` when they do not apply.
+and treat that like `null`. `assignedToMe`, `branch`, `labels`, `projectStatus`,
+`personFields`, `blockedBy`, `blocked` and the record's `unblockedPartial` are
+additive in the same way; a newer Timber always sets `projectStatus`,
+`personFields` and `unblockedPartial`, as `null`, `{}` and `false` when they do
+not apply. A consumer must treat a missing `blocked` as unknown (`null`).
 
 `labels` holds the issue's label names as the tracker spells them, in the
 tracker's order, for every list. It is `null` when Timber could not read them:
@@ -1594,6 +1606,64 @@ name, keyed by the name as given:
 
 Names are untrusted text from the tracker. A Timber older than this option
 rejects `--person-field` as an unknown option, as for `--label`.
+
+### Blocked issues
+
+Every listed issue carries `blockedBy` and `blocked`, on every query and
+tracker.
+
+`blockedBy` lists the open issues the tracker itself links as blocking this
+one. A closed or done blocker does not count, so an issue whose blockers are
+all finished has `[]`. It is `null` when the links could not be read. As for
+`pullRequests`, reading links never fails the list, never sets `reason` or
+`diagnostic`, and shares the 15 second limit.
+
+- GitHub: the issue's dependencies (`blockedBy` on the GraphQL `Issue`), whose
+  state is `OPEN`. They are read in the same query as `pullRequests`, so they
+  add no request, and an issue that query does not answer has `null` for both.
+  A blocker can sit in another repository; its `key` is then still a bare
+  number, and its `url` says where it is. GitHub allows at most 50 blockers per
+  issue, and Timber reads 50.
+- Jira: the issue's `issuelinks`, read with the list itself, so they add no
+  request. A link counts when its type's inward text is `is blocked by`,
+  compared without case, which is the inward side of Jira's default `Blocks`
+  link type, and its linked issue's status is not in the done category. This
+  match is best effort: a site that renames the link type's inward text, or
+  shows it in another language, links no blockers. When Jira leaves the links
+  out, as with issue linking turned off, or sends one link in a shape Timber
+  does not know, `blockedBy` is `null`. This has not been tested against a
+  real Jira site.
+- Linear: the issue's inverse relations of type `blocks` whose blocking issue
+  is not closed (a completed or canceled state). One query per 25 issues, beside
+  the pull request read; an issue with more than 50 such relations is `null`.
+  Unverified against a real workspace, like the other Linear lists.
+
+`blocked` is `true` when `blockedBy` is not empty or the issue has a label
+named `blocked`, compared without case; then `blockedBy` can still be `[]`.
+It is `false` when the links were read with no open blocker and the labels
+were read without that label. Otherwise it is `null`: the links or the labels
+could not be read and nothing read shows a block.
+
+`--unblocked` leaves out the issues whose `blocked` is `true`. It is valid on
+every query and combines with `--assigned`, `--label`, `--status` and
+`--person-field`. Issues whose `blocked` is `null` are kept, and the record's
+`unblockedPartial` is then `true`, so some kept issues may be blocked; it is
+`false` otherwise, and always without `--unblocked`. Timber filters after
+reading on every tracker, so the rule is the same everywhere:
+
+- GitHub's `-is:blocked -label:blocked` is syntax of the Search API, which
+  these lists avoid because of its rate limit; the issues API has no such
+  filter.
+- Link filters such as Linear's `hasBlockedByRelations` or Jira's
+  `issueLinkType` may also count finished blockers, which would leave out
+  issues that are not blocked.
+
+So the list is read with `--limit` as usual and then filtered, and can hold
+fewer issues than `--limit`; `truncated` still says whether the tracker had
+more. `outcome` follows the unfiltered rules: a `sprint`, `assigned`, `open`
+or `search` list whose issues are all blocked is `found` with no issues. A
+Timber older than this option rejects `--unblocked` as an unknown option, as
+for `--label`.
 
 ## Issue updates for app consumers (experimental v1)
 
@@ -2270,7 +2340,7 @@ type BotCheckRecord = {
   outcome: "found" | "none" | "failed";
   candidates: BotIssue[];      // issues take may claim, newest first; [] for notify
   matches: BotIssue[];         // notify only: matching issues, newest first
-  skipped: { key: string; reason: "claimed" | "skip-list" | "closed" }[]; // newest first
+  skipped: { key: string; reason: "claimed" | "skip-list" | "closed" | "blocked" }[]; // newest first
   truncated: boolean;          // more matching issues than the 100 read
   reason: "offline" | "sign-in-needed" | "not-configured" | "not-found" | "forbidden" | "failed" | null; // non-null only when failed
   diagnostic: string | null;   // terminal-safe text, not a stable code; non-null only when failed
@@ -2291,6 +2361,17 @@ type BotIssue = { key: string; title: string; url: string }; // key: a GitHub nu
   `claim: assignee`, any assignee counts, the account included, so a taken
   issue is never offered again. What Timber cannot read (labels, the field,
   whether an assignee is the account) counts as claimed.
+- `blocked`: an open issue that is blocked, or whose block cannot be told
+  (`blocked` is not `false` in [`__app-issues`](#blocked-issues)): an open
+  issue blocks it in the tracker, or it has a label named `blocked` in any
+  case. A link read that failed counts too, so a bot never starts work on an
+  issue that may wait on another. When every issue's links are unread, for
+  example on a Jira site with issue linking turned off or while GitHub's
+  link query fails, every issue is skipped as `blocked` and the outcome is
+  `none`; a caller can tell this apart by reading the same list with
+  `__app-issues`, where those issues have `blocked: null`. This is checked after `closed` and before
+  every other reason, for every level, so a `notify` bot does not match it
+  either.
 - `skip-list`: an unclaimed issue whose key is among the `--skip` keys, given
   in the tracker's key form (`12` or `#12` on GitHub, any case on Jira and
   Linear). At most 100 keys; an invalid key fails the check.
@@ -2330,8 +2411,9 @@ In order:
    read from the tracker, written, or created. Approve again first.
 2. The issue is read again with the check's list. It must still be open and
    match; otherwise `failed`, with nothing written (an issue past the 100
-   newest matches cannot be taken either). When it is claimed by the check's
-   rules, the outcome is `already-claimed` and nothing is written.
+   newest matches cannot be taken either). An issue the check would skip as
+   `blocked` is `failed` too, with nothing written. When it is claimed by the
+   check's rules, the outcome is `already-claimed` and nothing is written.
 3. The claim, through `__app-issue-update`: the claim label is added, or the
    claim field is set to `me`; for `claim: assignee`, the issue's assignees
    are read again and the signed-in account is added only when there are
