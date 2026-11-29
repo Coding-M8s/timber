@@ -1,0 +1,91 @@
+import { constants } from "node:fs";
+import { mkdir, open } from "node:fs/promises";
+import { join } from "node:path";
+import { safeDiagnostic } from "../display";
+import { botNameError } from "../bots/file";
+import { BOT_FILE_LIMIT, BotDirectoryError, botsDirectory, botsDirectoryExists, listBotFileNames, loadBots, type LoadedBot } from "../bots/load";
+import { BOT_TEMPLATES, botTemplateText, isBotTemplate } from "../bots/templates";
+import { cleanLine } from "../bots/text";
+import type { RepositoryContext } from "../types";
+
+export interface AppBotServices {
+  discoverRepository(cwd: string): Promise<RepositoryContext>;
+}
+
+export interface AppBotListRecord {
+  schemaVersion: 1;
+  outcome: "found" | "failed";
+  bots: LoadedBot[];
+  diagnostic: string | null;
+}
+
+export interface AppBotNewRecord {
+  schemaVersion: 1;
+  outcome: "created" | "failed";
+  template: string;
+  name: string;
+  path: string | null;
+  diagnostic: string | null;
+}
+
+const message = (error: unknown, fallback: string) =>
+  safeDiagnostic(error instanceof BotDirectoryError ? error.message : fallback);
+
+/** Every bot file in the primary checkout with its settings or its error. Read-only. */
+export async function readAppBotList(cwd: string, services: AppBotServices): Promise<AppBotListRecord> {
+  const record: AppBotListRecord = { schemaVersion: 1, outcome: "found", bots: [], diagnostic: null };
+  let repository: RepositoryContext;
+  try { repository = await services.discoverRepository(cwd); }
+  catch (error) { return { ...record, outcome: "failed", diagnostic: safeDiagnostic(error instanceof Error ? error.message : "Cannot read the repository.") }; }
+  try {
+    record.bots = await loadBots(repository);
+  } catch (error) {
+    return { ...record, outcome: "failed", diagnostic: message(error, "Cannot read .timber/bots in the primary checkout.") };
+  }
+  return record;
+}
+
+/** Make `.timber/bots` in the primary checkout, one real folder at a time. */
+async function ensureBotsDirectory(repository: RepositoryContext): Promise<void> {
+  if (await botsDirectoryExists(repository)) return;
+  await mkdir(join(repository.primaryWorktreeRoot, ".timber")).catch(error => {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  });
+  await mkdir(botsDirectory(repository)).catch(error => {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  });
+  // Checked again: a link put in place meanwhile is refused, never written through.
+  if (!(await botsDirectoryExists(repository))) throw new BotDirectoryError("Cannot create .timber/bots in the primary checkout.");
+}
+
+/**
+ * Write `.timber/bots/<name>.md` in the primary checkout from a template.
+ * Refuses a name another bot has, ignoring case, and never overwrites a file.
+ */
+export async function writeAppBotNew(cwd: string, template: string, name: string, services: AppBotServices): Promise<AppBotNewRecord> {
+  const record: AppBotNewRecord = { schemaVersion: 1, outcome: "failed", template: cleanLine(template.slice(0, 80)),
+    name: cleanLine(name.slice(0, 80)), path: null, diagnostic: null };
+  const failed = (diagnostic: string): AppBotNewRecord => ({ ...record, diagnostic: safeDiagnostic(diagnostic) });
+  if (!isBotTemplate(template)) return failed(`Unknown bot template. Use ${BOT_TEMPLATES.join(", ")}.`);
+  const nameError = botNameError(name);
+  if (nameError) return failed(nameError);
+  let repository: RepositoryContext;
+  try { repository = await services.discoverRepository(cwd); }
+  catch (error) { return failed(error instanceof Error ? error.message : "Cannot read the repository."); }
+  const path = join(botsDirectory(repository), `${name}.md`);
+  try {
+    await ensureBotsDirectory(repository);
+    const existing = (await listBotFileNames(repository)).find(other => other.toLowerCase() === name.toLowerCase());
+    if (existing !== undefined) return failed(`A bot named ${existing} already exists in .timber/bots.`);
+    // One more file would make the whole list fail, disabling every bot.
+    const count = (await listBotFileNames(repository)).length;
+    if (count >= BOT_FILE_LIMIT) return failed(`.timber/bots already holds ${BOT_FILE_LIMIT} bot files, the most a repository may have.`);
+    const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o644);
+    try { await handle.writeFile(botTemplateText(template)); }
+    finally { await handle.close(); }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return failed(`A bot named ${name} already exists in .timber/bots.`);
+    return failed(message(error, "Cannot write the bot file in .timber/bots."));
+  }
+  return { ...record, outcome: "created", path, diagnostic: null };
+}

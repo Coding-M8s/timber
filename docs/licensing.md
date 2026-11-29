@@ -83,6 +83,7 @@ unused code. License texts were copied from the installed versions in `bun.lock`
 | `strip-final-newline` | `4.0.0` | MIT |
 | `unicorn-magic` | `0.3.0` | MIT |
 | `which-command` | `0.1.0` | MIT |
+| `yaml` | `2.9.1` | ISC |
 | `yoctocolors` | `2.2.0` | MIT |
 | `zod` | `4.6.5` | MIT |
 
