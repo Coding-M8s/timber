@@ -190,5 +190,14 @@ test("the hidden __app-arena command works end to end", async () => {
     expect(launch.exitCode).toBe(0);
     expect(JSON.parse(launch.stdout)).toMatchObject({ outcome: "no-agent", launch: null });
     expect(list.stdout + launch.stdout + list.stderr + launch.stderr).not.toContain(SENTINEL);
+    const models = await timber(f.primary, f.directory, ["__app-arena", "models", "gemini"]);
+    expect([models.exitCode, models.stderr]).toEqual([0, ""]);
+    expect(JSON.parse(models.stdout)).toEqual({ schemaVersion: 1, tool: "gemini", models: [], warning: null });
+    const missing = await timber(f.primary, f.directory, ["__app-arena", "models"]);
+    expect([missing.exitCode, missing.stdout]).toEqual([1, ""]);
+    expect(missing.stderr).toContain("requires a tool");
+    const unknown = await timber(f.primary, f.directory, ["__app-arena", "models", "manual"]);
+    expect([unknown.exitCode, unknown.stdout]).toEqual([1, ""]);
+    expect(unknown.stderr).toContain("Unknown arena tool");
   });
 });

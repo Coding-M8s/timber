@@ -40,6 +40,7 @@ timber pr --title 'Add login' --result-file /private/temp/pr.json -- '/absolute/
 timber backup restore --result-file /private/temp/restore.json -- '<id>' '/absolute/new directory'
 timber __app-backup delete --id '<id>' --record-sha256 '<digest>' --result-file /private/temp/delete.json
 timber __app-arena tools
+timber __app-arena models '<tool>'
 timber __app-arena list
 timber __app-arena launch '<arena>' --attempt '<label>'
 timber __app-bot list
@@ -1805,6 +1806,54 @@ level for that tool fails, and `--default-effort` does not apply to it.
 `interactive: false` means the tool runs the task for one turn without accepting
 replies and then exits; today only Amp. `interactive` is an additive v1 field: a
 Timber that omits it offers only interactive tools.
+
+### Listing a tool's models
+
+`timber __app-arena models <tool>` is hidden and read-only. It prints the model
+choices Timber knows for one native tool, as one record plus newline on stdout,
+and exits 0. Use it to suggest values for `--model`; the app still accepts a
+typed model ID.
+
+```ts
+type ArenaModelsRecord = {
+  schemaVersion: 1;
+  tool: string;          // the tool asked for, e.g. "codex"
+  models: {
+    value: string;       // exact value for --model
+    label: string;       // display text
+    efforts?: string[];  // the only levels --effort accepts with this exact value
+    source: "discovered" | "preset";
+  }[];
+  warning: string | null; // advice to show; not a failure
+};
+```
+
+`models` lists what the tool reports first, then the repository's saved arena
+presets for that tool in config order. A preset model that discovery also found
+appears once, as `discovered`. Presets with no exact model, and `wrapper`
+presets, add nothing. Outside a repository the list has discovered models
+only. When the repository's configuration cannot be read, the list still has
+the discovered models and `warning` says the presets could not be read.
+
+Timber reads the Codex model cache file (`$CODEX_HOME/models_cache.json`, or
+`~/.codex/models_cache.json`), runs `cursor-agent models` for Cursor, and runs
+`claude --help` for Claude. Those two commands run with stdin closed and an 8
+second limit, so run the action off the UI thread. It never starts an agent task, prints credentials, or
+writes a file. Other tools have no discovery today and return `models: []`
+with `warning: null`. Failed discovery also returns `models: []`, with a
+warning, and exits 0.
+
+`efforts` absent means the levels are not known, and an empty list means the
+model has none; either way an `--effort` level fails for this model today. A Cursor model that names a level, such as
+`gpt-5-high`, accepts only that level; its other levels are separate model IDs
+in the list. A non-null `warning` does not mean failure: Claude discovery
+always warns that effort levels are unknown, even with a full list.
+
+The tool must be one of the `tool` values from `__app-arena tools`, spelled
+exactly. A missing or unknown tool, including `manual` and `wrapper`, is a
+usage error: a message on stderr, exit 1, and no record. An older Timber
+without this action prints `Unknown __app-arena action` to stderr and exits 1:
+treat that as no suggestions and keep the free text field.
 
 ### Listing arenas
 

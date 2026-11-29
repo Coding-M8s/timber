@@ -6,7 +6,9 @@ import { recoverArenaParticipant } from "../arena/recovery";
 import { listArenaNames, observeArena, readArena, readArenaPick, validateArenaAttempt } from "../arena/storage";
 import { inspectArenaRemoval } from "../arena/summary";
 import { validateArenaName } from "../arena/participants";
-import { nativeArenaTools, nativeArenaToolSpecs, type NativeArenaTool } from "../arena/tools";
+import { isNativeArenaTool, nativeArenaTools, nativeArenaToolSpecs, type NativeArenaTool } from "../arena/tools";
+import { arenaModelCatalog } from "../arena/selection";
+import type { ArenaModel, ArenaModelCatalog, ModelDiscovery } from "../arena/models";
 import { attemptState, recordedAgent, type ArenaAttemptState } from "../arena/report";
 import type { ArenaAttemptRecord, ArenaManifest, ArenaStage } from "../arena/types";
 import type { RepositoryConfig, RepositoryContext } from "../types";
@@ -89,6 +91,56 @@ export interface AppArenaServices {
   discoverRepository(cwd: string): Promise<RepositoryContext>;
   loadConfig(repository: RepositoryContext): Promise<RepositoryConfig>;
   checkExecutable(command: string): Promise<boolean>;
+  discoverModels: ModelDiscovery;
+}
+
+export interface AppArenaModel {
+  value: string;
+  label: string;
+  /** The only levels `arena new --effort` accepts with this exact value; absent when unknown, and then none is accepted. */
+  efforts?: string[];
+  source: "discovered" | "preset";
+}
+
+export interface AppArenaModelsRecord {
+  schemaVersion: 1;
+  tool: NativeArenaTool;
+  models: AppArenaModel[];
+  warning: string | null;
+}
+
+const presetsUnreadable = "Saved arena presets could not be read; check the repository configuration.";
+
+function appModel(tool: NativeArenaTool, model: ArenaModel, discovered: readonly ArenaModel[]): AppArenaModel {
+  // A Cursor variant accepts only its own level; its siblings are other model IDs.
+  const efforts = tool === "cursor" && model.effort !== undefined ? [model.effort] : model.efforts;
+  return { value: model.value, label: safeDiagnostic(model.label), ...(efforts ? { efforts: [...efforts] } : {}),
+    source: discovered.some(found => found.value === model.value) ? "discovered" : "preset" };
+}
+
+/**
+ * One tool's model suggestions: native discovery, then the repository's saved
+ * presets for that tool. Read-only: never starts a task or writes a catalog.
+ */
+export async function readAppArenaModels(
+  cwd: string, tool: string | undefined,
+  services: Pick<AppArenaServices, "discoverRepository" | "loadConfig" | "discoverModels">,
+): Promise<AppArenaModelsRecord> {
+  if (tool === undefined) throw new Error("__app-arena models requires a tool, for example codex.");
+  if (!isNativeArenaTool(tool)) throw new Error(`Unknown arena tool. Choices: ${nativeArenaTools.join(", ")}.`);
+  let config: RepositoryConfig | null = null;
+  let configWarning: string | null = null;
+  let repository: RepositoryContext | null = null;
+  try { repository = await services.discoverRepository(cwd); } catch { /* Outside a repository: discovered models only. */ }
+  if (repository) {
+    try { config = await services.loadConfig(repository); } catch { configWarning = presetsUnreadable; }
+  }
+  let discovered: ArenaModelCatalog = { models: [] };
+  const capture: ModelDiscovery = async name => (discovered = await services.discoverModels(name));
+  const catalog = config ? await arenaModelCatalog(config, capture)(tool) : await capture(tool);
+  const warning = [catalog.warning, configWarning].filter(Boolean).join(" ");
+  return { schemaVersion: 1, tool, models: catalog.models.map(model => appModel(tool, model, discovered.models)),
+    warning: warning ? safeDiagnostic(warning) : null };
 }
 
 const message = (error: unknown, fallback: string) =>
