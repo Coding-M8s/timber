@@ -4,7 +4,7 @@ import type { IssueSummary, MissingWording } from "../app-issue/trackers";
 import { jsonDisplay } from "../display";
 import type { GithubRepository } from "../github/repository";
 import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured, searchWords } from "./lists";
-import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, PullRequestLinks } from "./lists";
+import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PullRequestLinks } from "./lists";
 
 const api = "https://api.github.com";
 const maxPages = 5;
@@ -18,6 +18,8 @@ const restIssue = z.object({
   assignee: z.object({ login: z.string() }).nullable().optional(),
   assignees: z.array(z.object({ login: z.string() })).optional(),
   pull_request: z.unknown().optional(),
+  // Read apart, so an unreadable label list leaves the issue listed with null labels.
+  labels: z.unknown().optional(),
 });
 type RestIssue = z.infer<typeof restIssue>;
 
@@ -26,17 +28,30 @@ const issueUrl = /^https:\/\/github\.com\/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9]
 /** Assignee logins per listed issue; undefined when GitHub left the list out. */
 const assigneeLogins = new WeakMap<IssueSummary, readonly string[] | undefined>();
 
+/** Label names from a REST issue; GitHub sends objects, and strings in some older answers. Null when unreadable. */
+function restLabels(value: unknown): string[] | null {
+  const parsed = z.array(z.union([z.string(), z.object({ name: z.string() })])).safeParse(value);
+  return parsed.success ? parsed.data.map(label => typeof label === "string" ? label : label.name) : null;
+}
+
+/** Label names from a GraphQL connection; null when unreadable or cut short. */
+function graphqlLabels(value: unknown): string[] | null {
+  const parsed = z.object({ totalCount: z.number().optional(), nodes: z.array(z.object({ name: z.string() })) }).safeParse(value);
+  if (!parsed.success || (parsed.data.totalCount ?? 0) > parsed.data.nodes.length) return null;
+  return parsed.data.nodes.map(label => label.name);
+}
+
 function summary(number: number, url: string, title: string, open: boolean, assignee: string | null,
-  assignees: readonly string[] | undefined): IssueSummary {
+  assignees: readonly string[] | undefined, labels: string[] | null): ListedSummary {
   if (!issueUrl.test(url)) throw unusable("github");
-  const result: IssueSummary = { tracker: "github", key: String(number), url, title, assignee,
-    status: open ? { name: "Open", category: "open" } : { name: "Closed", category: "closed" } };
+  const result: ListedSummary = { tracker: "github", key: String(number), url, title, assignee,
+    status: open ? { name: "Open", category: "open" } : { name: "Closed", category: "closed" }, labels };
   assigneeLogins.set(result, assignees);
   return result;
 }
 
 const fromRest = (issue: RestIssue) => summary(issue.number, issue.html_url, issue.title, issue.state === "open", issue.assignee?.login ?? null,
-  issue.assignees?.map(user => user.login));
+  issue.assignees?.map(user => user.login), restLabels(issue.labels));
 
 const accountWording: MissingWording = {
   forbidden: "The GitHub login cannot read its own account; check the token's access.",
@@ -66,7 +81,7 @@ async function get(ctx: ListContext, token: string, url: string, wording = repos
 
 /** Pages through an issues listing, dropping pull requests, until `limit` issues are known to exist. */
 async function listIssues(ctx: ListContext, token: string, first: string, limit: number, pages = maxPages): Promise<IssueList> {
-  const issues: IssueSummary[] = [];
+  const issues: ListedSummary[] = [];
   let url: string | null = first;
   for (let page = 0; url !== null && page < pages && issues.length <= limit; page++) {
     const result = await get(ctx, token, url);
@@ -87,7 +102,13 @@ async function assigned(ctx: ListContext, token: string, repo: GithubRepository)
 }
 
 async function open(ctx: ListContext, token: string, repo: GithubRepository): Promise<IssueList> {
-  return listIssues(ctx, token, `${repoPath(repo)}/issues?state=open&sort=created&direction=desc&per_page=100`, ctx.limit);
+  const url = new URL(`${repoPath(repo)}/issues`);
+  // GitHub matches the label without case and reads a comma as a list of labels, which the input check refuses.
+  const label = ctx.label === null ? {} : { labels: ctx.label };
+  for (const [key, value] of Object.entries({ state: "open", ...label, sort: "created", direction: "desc", per_page: "100" })) {
+    url.searchParams.set(key, value);
+  }
+  return listIssues(ctx, token, url.href, ctx.limit);
 }
 
 /** Open issues read for a search; the most recently updated come first. */
@@ -104,7 +125,7 @@ async function search(ctx: ListContext, token: string, repo: GithubRepository): 
   if (words.length === 0) return { sprint: null, issues: [], truncated: false };
   const prefix = keyPrefix(ctx.text);
   const number = prefix !== null && /^[0-9]+$/u.test(prefix) ? prefix : null;
-  const exact = async (): Promise<IssueSummary[]> => {
+  const exact = async (): Promise<ListedSummary[]> => {
     if (number === null) return [];
     const response = await send("github", ctx.runtime, `${repoPath(repo)}/issues/${number}`,
       { method: "GET", headers: githubHeaders(token) }, ctx.signal);
@@ -113,8 +134,8 @@ async function search(ctx: ListContext, token: string, repo: GithubRepository): 
     if (!parsed.success) throw unusable("github");
     return parsed.data.pull_request === undefined ? [fromRest(parsed.data)] : [];
   };
-  const listed = async (): Promise<{ issues: IssueSummary[]; more: boolean }> => {
-    const issues: IssueSummary[] = [];
+  const listed = async (): Promise<{ issues: ListedSummary[]; more: boolean }> => {
+    const issues: ListedSummary[] = [];
     let url: string | null = `${repoPath(repo)}/issues?state=open&sort=updated&direction=desc&per_page=100`;
     for (let page = 0; url !== null && page < searchPages; page++) {
       const result = await get(ctx, token, url);
@@ -195,7 +216,7 @@ const itemsQuery = `query TimberProjectItems($owner: String!, $number: Int!, $fi
       pageInfo { hasNextPage endCursor }
       nodes {
         fieldValueByName(name: $field) { ... on ProjectV2ItemFieldIterationValue { iterationId } }
-        content { ... on Issue { number url title state assignees(first: 10) { totalCount nodes { login } } } }
+        content { ... on Issue { number url title state assignees(first: 10) { totalCount nodes { login } } labels(first: 20) { totalCount nodes { name } } } }
       }
     }
   } } }
@@ -214,7 +235,8 @@ const itemsPage = z.object({ items: z.object({
   nodes: z.array(z.object({
     fieldValueByName: z.object({ iterationId: z.string().optional() }).nullable().optional(),
     content: z.object({ number: z.number().optional(), url: z.string().optional(), title: z.string().optional(),
-      state: z.string().optional(), assignees: z.object({ totalCount: z.number().optional(), nodes: z.array(z.object({ login: z.string() })) }).optional() }).nullable().optional(),
+      state: z.string().optional(), assignees: z.object({ totalCount: z.number().optional(), nodes: z.array(z.object({ login: z.string() })) }).optional(),
+      labels: z.unknown().optional() }).nullable().optional(),
   }).nullable()),
 }) });
 
@@ -242,7 +264,7 @@ async function iterationSprint(ctx: ListContext, token: string, setting: string)
   // Read only once a current iteration is known, so none and not-configured answer as for the whole sprint.
   const me = ctx.assignedOnly ? (await login(ctx, token)).toLowerCase() : null;
 
-  const issues: IssueSummary[] = [];
+  const issues: ListedSummary[] = [];
   let after: string | null = null;
   let more = true;
   for (let page = 0; more && page < maxProjectPages && issues.length <= maxSprintIssues; page++) {
@@ -260,7 +282,7 @@ async function iterationSprint(ctx: ListContext, token: string, setting: string)
       // A list cut short could leave the login out, so it counts as unknown.
       const complete = assignees !== undefined && (assignees.totalCount === undefined || assignees.totalCount <= assignees.nodes.length);
       issues.push(summary(content.number, content.url, content.title, content.state === "OPEN", assignees?.nodes[0]?.login ?? null,
-        complete ? assignees.nodes.map(user => user.login) : undefined));
+        complete ? assignees.nodes.map(user => user.login) : undefined, graphqlLabels(content.labels)));
     }
     more = items.pageInfo.hasNextPage;
     after = items.pageInfo.endCursor;

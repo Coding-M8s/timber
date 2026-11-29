@@ -3,17 +3,19 @@ import { IssueReadFailure, jiraCategories, jiraLogin, json, send, unusable } fro
 import type { IssueSummary, MissingWording } from "../app-issue/trackers";
 import { isJiraTicketKey } from "../jira/branch";
 import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured } from "./lists";
-import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, PullRequestLinks } from "./lists";
+import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PullRequestLinks } from "./lists";
 
 type JiraRequest = Awaited<ReturnType<typeof jiraLogin>>;
 
-const fields = "summary,status,assignee";
+const fields = "summary,status,assignee,labels";
 const listIssue = z.object({
   key: z.string().refine(isJiraTicketKey),
   fields: z.object({
     summary: z.string(),
     status: z.object({ name: z.string(), statusCategory: z.object({ key: z.string() }) }),
     assignee: z.object({ displayName: z.string(), accountId: z.string().optional() }).nullable().optional(),
+    // Read apart, so an unreadable label list leaves the issue listed with null labels.
+    labels: z.unknown().optional(),
   }),
 });
 
@@ -25,14 +27,16 @@ const siteWording: MissingWording = {
   notFound: "Jira has no such board or project, or it is hidden from this login.",
 };
 
-function summary(request: JiraRequest, issue: z.infer<typeof listIssue>): IssueSummary {
+function summary(request: JiraRequest, issue: z.infer<typeof listIssue>): ListedSummary {
   const { fields: value } = issue;
   const key = value.status.statusCategory.key;
-  const result: IssueSummary = { tracker: "jira", key: issue.key, url: `${request.siteOrigin}/browse/${issue.key}`, title: value.summary,
+  const labels = z.array(z.string()).safeParse(value.labels);
+  const result: ListedSummary = { tracker: "jira", key: issue.key, url: `${request.siteOrigin}/browse/${issue.key}`, title: value.summary,
     // A blank display name still names an assignee, so the account ID stands in for it.
     assignee: value.assignee ? value.assignee.displayName.trim() || value.assignee.accountId || null : null,
     // Jira reserves "undefined" for statuses outside the three groups; they are not started.
-    status: { name: value.status.name, category: key in jiraCategories ? jiraCategories[key as keyof typeof jiraCategories] : "open" } };
+    status: { name: value.status.name, category: key in jiraCategories ? jiraCategories[key as keyof typeof jiraCategories] : "open" },
+    labels: labels.success ? labels.data : null };
   const { assignee } = value;
   assigneeIds.set(result, assignee === undefined ? undefined : assignee === null ? []
     : assignee.accountId === undefined ? undefined : [assignee.accountId]);
@@ -46,10 +50,13 @@ async function myself(ctx: ListContext, request: JiraRequest): Promise<string | 
   return parsed.success ? parsed.data.accountId : null;
 }
 
-async function get(ctx: ListContext, request: JiraRequest, url: URL, allowStatus?: (status: number) => boolean): Promise<{ status: number; body: unknown }> {
+async function get(ctx: ListContext, request: JiraRequest, url: URL, allowStatus?: (status: number) => boolean,
+  readAllowed = false): Promise<{ status: number; body: unknown }> {
   const response = await send("jira", ctx.runtime, url.href, { method: "GET",
     headers: { Accept: "application/json", Authorization: request.authorization } }, ctx.signal);
   if (!response.ok && allowStatus?.(response.status)) {
+    // Only matched, never echoed: Jira's own text never reaches a diagnostic.
+    if (readAllowed) return { status: response.status, body: await json("jira", response, () => true).catch(() => null) };
     // An allowed error status is answered from the status alone; its body is discarded unread.
     void response.body?.cancel().catch(() => {});
     return { status: response.status, body: null };
@@ -59,9 +66,20 @@ async function get(ctx: ListContext, request: JiraRequest, url: URL, allowStatus
 
 const searchPage = z.object({ issues: z.array(listIssue), nextPageToken: z.string().nullable().optional() });
 
-/** Runs a JQL search, paging until `limit` issues are known to exist. A rejected query is reported as `rejected`. */
-async function search(ctx: ListContext, request: JiraRequest, jql: string, limit: number, rejected: string): Promise<IssueList> {
-  const issues: IssueSummary[] = [];
+/** Whether a rejected search names the labels field, as Jira does for a label value it does not know. */
+function rejectsLabel(body: unknown): boolean {
+  const parsed = z.object({ errorMessages: z.array(z.string()).optional(), errors: z.record(z.string(), z.unknown()).optional() }).safeParse(body);
+  if (!parsed.success) return false;
+  return "labels" in (parsed.data.errors ?? {}) || (parsed.data.errorMessages ?? []).some(message => /does not exist for the field 'labels'/u.test(message));
+}
+
+/**
+ * Runs a JQL search, paging until `limit` issues are known to exist. A rejected query is reported as `rejected`,
+ * except that a `labelled` query Jira rejects for its label value lists no issues.
+ */
+async function search(ctx: ListContext, request: JiraRequest, jql: string, limit: number, rejected: string,
+  labelled = false): Promise<IssueList> {
+  const issues: ListedSummary[] = [];
   let token: string | null | undefined;
   do {
     const url = new URL(`${request.apiRoot}/rest/api/3/search/jql`);
@@ -69,8 +87,11 @@ async function search(ctx: ListContext, request: JiraRequest, jql: string, limit
     url.searchParams.set("fields", fields);
     url.searchParams.set("maxResults", String(Math.min(100, limit + 1)));
     if (token) url.searchParams.set("nextPageToken", token);
-    const result = await get(ctx, request, url, status => status === 400);
-    if (result.status === 400) throw new IssueReadFailure("failed", rejected);
+    const result = await get(ctx, request, url, status => status === 400, labelled);
+    if (result.status === 400) {
+      if (labelled && rejectsLabel(result.body)) return { sprint: null, issues: [], truncated: false };
+      throw new IssueReadFailure("failed", rejected);
+    }
     const page = searchPage.safeParse(result.body);
     if (!page.success) throw unusable("jira");
     issues.push(...page.data.issues.map(issue => summary(request, issue)));
@@ -230,6 +251,11 @@ async function jiraPullRequests(ctx: ListContext, request: JiraRequest, issues: 
   await Promise.all(Array.from({ length: Math.min(devStatusConcurrency, withPulls.length) }, worker));
 }
 
+/** A JQL string literal: backslashes and double quotes are escaped, so the text can never end the string. */
+export function jqlString(text: string): string {
+  return `"${text.replace(/["\\]/gu, character => `\\${character}`)}"`;
+}
+
 /**
  * Adds `assignee = currentUser()` to a saved sprint query, keeping its ORDER BY
  * clause last. Quoted text is skipped, so ORDER BY inside a string never splits
@@ -270,8 +296,11 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
         "Jira rejected the assigned issues query; check [jira].project.");
     }
     if (query === "open") {
-      return search(ctx, request, `${scope}statusCategory != Done ORDER BY created DESC`, ctx.limit,
-        "Jira rejected the open issues query; check [jira].project.");
+      const rejected = "Jira rejected the open issues query; check [jira].project.";
+      if (ctx.label === null) return search(ctx, request, `${scope}statusCategory != Done ORDER BY created DESC`, ctx.limit, rejected);
+      // Atlassian notes JQL matches labels without case (JRACLOUD-41181); untested against a real site.
+      return search(ctx, request, `${scope}labels = ${jqlString(ctx.label)} AND statusCategory != Done ORDER BY created DESC`,
+        ctx.limit, rejected, true);
     }
     return pickerSearch(ctx, request, project);
   };

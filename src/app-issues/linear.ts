@@ -5,9 +5,10 @@ import { isJiraTicketKey } from "../jira/branch";
 import { missingIssue } from "../linear/client";
 import { pullUrl } from "./github";
 import { batches, keyPrefix, maxSprintIssues, NotConfigured } from "./lists";
-import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, PullRequestLinks } from "./lists";
+import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PullRequestLinks } from "./lists";
 
-const issueFields = "id identifier url title state { name type } assignee { displayName isMe }";
+// Linear counts query cost by page size, so a few labels are read; an issue with more has null labels.
+const issueFields = "id identifier url title state { name type } assignee { displayName isMe } labels(first: 20) { pageInfo { hasNextPage } nodes { name } }";
 const closedTypes = ["completed", "canceled", "duplicate"];
 
 const node = z.object({
@@ -17,18 +18,29 @@ const node = z.object({
   title: z.string(),
   state: z.object({ name: z.string(), type: z.string() }),
   assignee: z.object({ displayName: z.string(), isMe: z.boolean().optional() }).nullable().optional(),
+  // Read apart, so an unreadable label list leaves the issue listed with null labels.
+  labels: z.unknown().optional(),
 });
 const connection = z.object({ pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable().optional() }).optional(),
   nodes: z.array(node) });
 
 type Node = z.infer<typeof node>;
 /** Turns a listed node into a summary, remembering its Linear id for the pull request read. */
-type Summarize = (issue: Node) => IssueSummary;
+type Summarize = (issue: Node) => ListedSummary;
 
-const toSummary = (issue: Node): IssueSummary => ({
+const labelConnection = z.object({ pageInfo: z.object({ hasNextPage: z.boolean() }), nodes: z.array(z.object({ name: z.string() })) });
+
+/** Label names; null when unreadable or cut short. */
+function labelNames(value: unknown): string[] | null {
+  const parsed = labelConnection.safeParse(value);
+  return parsed.success && !parsed.data.pageInfo.hasNextPage ? parsed.data.nodes.map(label => label.name) : null;
+}
+
+const toSummary = (issue: Node): ListedSummary => ({
   tracker: "linear", key: issue.identifier, url: issue.url, title: issue.title,
   assignee: issue.assignee?.displayName.trim() || null,
   status: { name: issue.state.name, category: linearCategories[issue.state.type] ?? "open" },
+  labels: labelNames(issue.labels),
 });
 
 async function graphql(ctx: ListContext, token: string, query: string, variables: Record<string, unknown>,
@@ -55,7 +67,7 @@ async function cycle(ctx: ListContext, token: string, team: string, summary: Sum
   const query = `query TimberLinearCycle($team: String!, $after: String) {
     teams(first: 1, filter: { key: { eq: $team } }) { nodes { activeCycle { name number
       issues(first: 100, after: $after${ctx.assignedOnly ? ", filter: { assignee: { isMe: { eq: true } } }" : ""}) { pageInfo { hasNextPage endCursor } nodes { ${issueFields} } } } } } }`;
-  const issues: IssueSummary[] = [];
+  const issues: ListedSummary[] = [];
   let after: string | null = null;
   let more = true;
   let name: string | null = null;
@@ -76,7 +88,9 @@ async function cycle(ctx: ListContext, token: string, team: string, summary: Sum
 }
 
 async function listed(ctx: ListContext, token: string, kind: "assigned" | "open", team: string | undefined, summary: Summarize): Promise<IssueList> {
-  const filter = { state: { type: { nin: closedTypes } }, ...teamFilter(team) };
+  // The label travels as a variable, so it is never read as query syntax. Linear matches it without case.
+  const label = kind === "open" && ctx.label !== null ? { labels: { name: { eqIgnoreCase: ctx.label } } } : {};
+  const filter = { state: { type: { nin: closedTypes } }, ...teamFilter(team), ...label };
   const query = kind === "assigned"
     ? `query TimberLinearAssigned($first: Int!, $filter: IssueFilter) { viewer { assignedIssues(first: $first, orderBy: updatedAt, filter: $filter) { pageInfo { hasNextPage } nodes { ${issueFields} } } } }`
     : `query TimberLinearOpen($first: Int!, $filter: IssueFilter) { issues(first: $first, orderBy: createdAt, filter: $filter) { pageInfo { hasNextPage } nodes { ${issueFields} } } }`;
@@ -93,7 +107,7 @@ async function search(ctx: ListContext, token: string, team: string | undefined,
   const text = ctx.text.trim();
   if (text.length === 0) return { sprint: null, issues: [], truncated: false };
   const key = keyPrefix(text);
-  const exact = async (): Promise<IssueSummary[]> => {
+  const exact = async (): Promise<ListedSummary[]> => {
     if (key === null || !isJiraTicketKey(key)) return [];
     const body = await graphql(ctx, token, `query TimberLinearKey($id: String!) { issue(id: $id) { ${issueFields} } }`, { id: key }, true);
     if (body === null) return [];
@@ -101,7 +115,7 @@ async function search(ctx: ListContext, token: string, team: string | undefined,
     if (!parsed.success) throw unusable("linear");
     return parsed.data.data.issue ? [summary(parsed.data.data.issue)] : [];
   };
-  const terms = async (): Promise<{ issues: IssueSummary[]; more: boolean }> => {
+  const terms = async (): Promise<{ issues: ListedSummary[]; more: boolean }> => {
     const body = await graphql(ctx, token, `query TimberLinearSearch($term: String!, $first: Int!, $filter: IssueFilter) {
       searchIssues(term: $term, first: $first, filter: $filter) { pageInfo { hasNextPage } nodes { ${issueFields} } } }`,
     { term: text, first: ctx.limit, filter: teamFilter(team) });

@@ -430,7 +430,8 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--tracker <tracker>")
     .option("--limit <count>")
     .option("--assigned")
-    .action(async (query: string, text: string | undefined, options: { tracker?: string; limit?: string; assigned?: boolean }) => {
+    .option("--label <name>")
+    .action(async (query: string, text: string | undefined, options: { tracker?: string; limit?: string; assigned?: boolean; label?: string }) => {
       onExitCode(await (await import("./commands/app-issues")).runAppIssues(query, text, options, context));
     });
 

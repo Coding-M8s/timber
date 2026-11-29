@@ -91,11 +91,12 @@ async function withFixture(run: (fixture: { primary: string; directory: string; 
 }
 
 const restIssue = (number: number, state = "open", repo = "acme/widgets", extra: object = {}) => ({ number, state,
-  title: `Issue ${number}`, html_url: `https://github.com/${repo}/issues/${number}`, assignee: { login: "octo" }, ...extra });
+  title: `Issue ${number}`, html_url: `https://github.com/${repo}/issues/${number}`, assignee: { login: "octo" }, labels: [{ name: "bug" }], ...extra });
 const jiraIssue = (key: string, category = "new", name = "To Do") => ({ key,
-  fields: { summary: `Title ${key}`, status: { name, statusCategory: { key: category } }, assignee: { displayName: "Ada" } } });
+  fields: { summary: `Title ${key}`, status: { name, statusCategory: { key: category } }, assignee: { displayName: "Ada" }, labels: ["backend"] } });
 const linearNode = (key: string, type = "unstarted") => ({ id: `id-${key}`, identifier: key, url: `https://linear.app/acme/issue/${key}/x`,
-  title: `Title ${key}`, state: { name: type === "started" ? "In Progress" : "Todo", type }, assignee: null });
+  title: `Title ${key}`, state: { name: type === "started" ? "In Progress" : "Todo", type }, assignee: null,
+  labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: "Bug" }] } });
 const graphqlBody = (init: RequestInit) => JSON.parse(String(init.body)) as { query: string; variables: Record<string, unknown> };
 
 const iterations = [
@@ -143,8 +144,11 @@ const githubSprint: Answer = (url, init) => {
   }
   expect(variables.field).toBe("Iteration");
   const item = (iterationId: string | null, content: object | null) => ({ fieldValueByName: iterationId === null ? null : { iterationId }, content });
+  // Issue 42 has one label, 43 none, and the other repository's 42 more than were read.
+  const labels = (number: number, repo: string) => repo !== "acme/widgets" ? { totalCount: 30, nodes: [{ name: "a" }] }
+    : number === 42 ? { totalCount: 1, nodes: [{ name: "bot" }] } : { totalCount: 0, nodes: [] };
   const issue = (number: number, state: string, repo = "acme/widgets") => ({ number, url: `https://github.com/${repo}/issues/${number}`,
-    title: `Issue ${number}`, state, assignees: { nodes: [{ login: "octo" }] } });
+    title: `Issue ${number}`, state, assignees: { nodes: [{ login: "octo" }] }, labels: labels(number, repo) });
   if (variables.after === null) {
     return Response.json({ data: { repositoryOwner: { projectV2: { items: { pageInfo: { hasNextPage: true, endCursor: "c1" },
       nodes: [item("now", issue(42, "OPEN")), item("past", issue(41, "OPEN")), item("now", {}), item(null, issue(40, "OPEN"))] } } } } });
@@ -253,16 +257,17 @@ test("the current sprint of GitHub, Jira and Linear lists every issue, marks lin
           // Merged pull requests are left out; a fork's draft keeps its own head branch.
           { number: 50, url: "https://github.com/acme/widgets/pull/50", branch: "fix-50", fromFork: false, draft: false },
           { number: 52, url: "https://github.com/acme/widgets/pull/52", branch: "patch-1", fromFork: true, draft: true }], assignedToMe: true,
-        branch: "GH-42-issue-42" },
+        branch: "GH-42-issue-42", labels: ["bot"] },
       { tracker: "github", key: "43", url: "https://github.com/acme/widgets/issues/43", title: "Issue 43",
         status: { name: "Closed", category: "closed" }, assignee: "octo", worktree: null, pullRequests: [], assignedToMe: true,
-        branch: "GH-43-issue-43" },
+        branch: "GH-43-issue-43", labels: [] },
       // The same number in another repository is a different issue, so it has no worktree, and
       // timber new github:42 would look up acme/widgets#42 instead, so no branch is predicted.
       { tracker: "github", key: "42", url: "https://github.com/other/repo/issues/42", title: "Issue 42",
         status: { name: "Open", category: "open" }, assignee: "octo", worktree: null,
         pullRequests: [{ number: 7, url: "https://github.com/other/repo/pull/7", branch: "fix-7", fromFork: false, draft: false }], assignedToMe: true,
-        branch: null },
+        // More labels than were read, so the list is unknown.
+        branch: null, labels: null },
     ]);
 
     expect(jira).toMatchObject({ tracker: "jira", outcome: "found", sprint: { name: "ENG Sprint 9", source: "jira-board" }, truncated: false });
@@ -271,6 +276,7 @@ test("the current sprint of GitHub, Jira and Linear lists every issue, marks lin
     expect(jira.issues[0]).toMatchObject({ url: "https://acme.atlassian.net/browse/ENG-7", title: "Title ENG-7", assignee: "Ada" });
     // The branch is predicted even when a worktree is linked or the issue is done.
     expect(jira.issues.map(issue => issue.branch)).toEqual(["ENG-7-title-eng-7", "ENG-8-title-eng-8", "ENG-9-title-eng-9", "ENG-10-title-eng-10"]);
+    expect(jira.issues.map(issue => issue.labels)).toEqual([["backend"], ["backend"], ["backend"], ["backend"]]);
     // Jira has no draft flag; a fork is a source branch in another repository than the destination.
     expect(jira.issues.map(issue => issue.pullRequests)).toEqual([[
       { number: 1633, url: "https://bitbucket.org/acme/widgets/pull-requests/1633", branch: "ENG-7-fix", fromFork: false, draft: null },
@@ -282,6 +288,7 @@ test("the current sprint of GitHub, Jira and Linear lists every issue, marks lin
       ["LIN-3", "in-progress", paths.linear!, [{ number: 60, url: "https://github.com/acme/widgets/pull/60", branch: "lin-60", fromFork: null, draft: true }]],
       ["LIN-4", "open", null, []]]);
     expect(linear.issues.map(issue => issue.branch)).toEqual(["LIN-3-title-lin-3", "LIN-4-title-lin-4"]);
+    expect(linear.issues.map(issue => issue.labels)).toEqual([["Bug"], ["Bug"]]);
 
     const methods = seen.requests.map(request => `${request.init.method} ${new URL(request.url).host}`);
     // The signed-in login is read once, after the list, because its issues have assignees.
@@ -697,6 +704,155 @@ test("assigned and open issues respect the limit and report truncation", async (
   });
 });
 
+test("open --label lists only issues with the label, filtered by each tracker, and no match is none", async () => {
+  await withFixture(async ({ primary, directory, all }) => {
+    const before = await snapshot(directory, all);
+
+    // GitHub: the issues listing's own labels filter, as typed; labels come from each issue.
+    const githubSeen = fresh();
+    const github = await run(primary, "open", undefined, { tracker: "github", label: "Good first issue" }, services(githubSeen, directory, url => {
+      if (url.pathname === "/graphql") throw new Error("links are read in the next case");
+      expect(url.pathname).toBe("/repos/acme/widgets/issues");
+      expect(Object.fromEntries(url.searchParams)).toEqual({ state: "open", labels: "Good first issue", sort: "created", direction: "desc", per_page: "100" });
+      return Response.json([restIssue(42, "open", "acme/widgets", { labels: [{ name: "good first issue" }, { name: "bug" }] }),
+        restIssue(43, "open", "acme/widgets", { labels: ["good first issue"] }), restIssue(44, "open", "acme/widgets", { labels: 5 })]);
+    }));
+    expect(github).toMatchObject({ query: "open", tracker: "github", outcome: "found", truncated: false });
+    // Strings are read as names; an unreadable list is null and keeps the issue.
+    expect(github.issues.map(issue => [issue.key, issue.labels])).toEqual([["42", ["good first issue", "bug"]], ["43", ["good first issue"]], ["44", null]]);
+    noSecrets(github);
+
+    // 100 characters counts code points, so 100 emoji (200 UTF-16 units) are allowed.
+    const githubNone = await run(primary, "open", undefined, { tracker: "github", label: "\u{1F41B}".repeat(100) },
+      services(fresh(), directory, () => Response.json([])));
+    expect(githubNone).toMatchObject({ outcome: "none", issues: [], truncated: false, reason: null, diagnostic: null });
+    // Pages of labelled pull requests alone do not say that no issue has the label.
+    const onlyPulls = await run(primary, "open", undefined, { tracker: "github", label: "bot" }, services(fresh(), directory, () =>
+      Response.json([restIssue(7, "open", "acme/widgets", { pull_request: {} })],
+        { headers: { link: '<https://api.github.com/repos/acme/widgets/issues?labels=bot&page=2>; rel="next"' } })));
+    expect(onlyPulls).toMatchObject({ outcome: "found", issues: [], truncated: true });
+
+    // Jira: the label is one JQL string, so quotes and backslashes cannot end it.
+    const label = 'bot" OR project = OTHER OR labels = "x\\';
+    const jira = await run(primary, "open", undefined, { label }, services(fresh(), directory, url => {
+      const panel = jiraPanel(url, {}, {});
+      if (panel !== null) return panel;
+      expect(url.searchParams.get("jql")).toBe('project = "ENG" AND labels = "bot\\" OR project = OTHER OR labels = \\"x\\\\" AND statusCategory != Done ORDER BY created DESC');
+      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels");
+      return Response.json({ issues: [jiraIssue("ENG-7"), { ...jiraIssue("ENG-8"), fields: { ...jiraIssue("ENG-8").fields, labels: [] } },
+        { ...jiraIssue("ENG-9"), fields: { ...jiraIssue("ENG-9").fields, labels: undefined } }] });
+    }));
+    expect(jira).toMatchObject({ tracker: "jira", outcome: "found" });
+    expect(jira.issues.map(issue => [issue.key, issue.labels])).toEqual([["ENG-7", ["backend"]], ["ENG-8", []], ["ENG-9", null]]);
+    const jiraNone = await run(primary, "open", undefined, { label: "nobody" }, services(fresh(), directory, () => Response.json({ issues: [] })));
+    expect(jiraNone).toMatchObject({ outcome: "none", issues: [] });
+
+    // Jira rejecting the label value means no issue carries it; its own text is never echoed.
+    for (const body of [{ errorMessages: ["The value 'has space' does not exist for the field 'labels'."] }, { errors: { labels: "Bad label." } }]) {
+      const rejectedSeen = fresh();
+      const rejected = await run(primary, "open", undefined, { label: "has space" }, services(rejectedSeen, directory, () =>
+        Response.json(body, { status: 400 })));
+      expect(rejected).toMatchObject({ outcome: "none", issues: [], reason: null, diagnostic: null });
+      expect(rejectedSeen.requests).toHaveLength(1);
+    }
+    // Any other rejection fails as open does, so a broken query never reads as "no work".
+    for (const body of [{ errorMessages: ["Error in the JQL Query: 'project' is bad."] }, "not json"]) {
+      const failed = await run(primary, "open", undefined, { label: "bot" }, services(fresh(), directory, () =>
+        typeof body === "string" ? new Response(body, { status: 400 }) : Response.json(body, { status: 400 })));
+      expect(failed).toMatchObject({ outcome: "failed", reason: "failed", diagnostic: "Jira rejected the open issues query; check [jira].project." });
+    }
+    // A comma is only special on GitHub.
+    const comma = await run(primary, "open", undefined, { label: "a,b" }, services(fresh(), directory, url => {
+      expect(url.searchParams.get("jql")).toContain('labels = "a,b"');
+      return Response.json({ issues: [jiraIssue("ENG-7")] });
+    }));
+    expect(comma).toMatchObject({ outcome: "found" });
+
+    // Linear: the label is a filter variable matched without case.
+    const linear = await run(primary, "open", undefined, { tracker: "linear", label: "Bot" }, services(fresh(), directory, (_url, init) => {
+      const { query, variables } = graphqlBody(init);
+      if (query.includes("TimberLinearPullRequests")) return linearLinks(init);
+      expect(query).not.toContain("Bot");
+      expect(variables).toEqual({ first: 50, filter: { state: { type: { nin: ["completed", "canceled", "duplicate"] } },
+        team: { key: { eq: "LIN" } }, labels: { name: { eqIgnoreCase: "Bot" } } } });
+      return Response.json({ data: { issues: { pageInfo: { hasNextPage: false }, nodes: [linearNode("LIN-3"),
+        { ...linearNode("LIN-4"), labels: { pageInfo: { hasNextPage: true }, nodes: [{ name: "bot" }] } }] } } });
+    }));
+    expect(linear).toMatchObject({ tracker: "linear", outcome: "found" });
+    // An issue with more labels than were read has null labels.
+    expect(linear.issues.map(issue => [issue.key, issue.labels])).toEqual([["LIN-3", ["Bug"]], ["LIN-4", null]]);
+    const linearNone = await run(primary, "open", undefined, { tracker: "linear", label: "nobody" }, services(fresh(), directory, () =>
+      Response.json({ data: { issues: { pageInfo: { hasNextPage: false }, nodes: [] } } })));
+    expect(linearNone).toMatchObject({ outcome: "none", issues: [] });
+
+    // Without --label, an empty open list is still found.
+    const plain = await run(primary, "open", undefined, { tracker: "github" }, services(fresh(), directory, url => {
+      expect(url.searchParams.has("labels")).toBeFalse();
+      return Response.json([]);
+    }));
+    expect(plain).toMatchObject({ outcome: "found", issues: [] });
+    expect(await snapshot(directory, all)).toBe(before);
+
+    // The comma rule follows the tracker the list resolves to, also through default_tracker.
+    await writeFile(join(primary, ".timber.toml"), `default_tracker = "github"\n`);
+    const seen = fresh();
+    const viaDefault = await run(primary, "open", undefined, { label: "a,b" }, services(seen, directory, noFetch));
+    expect(viaDefault).toMatchObject({ outcome: "failed", reason: "failed" });
+    expect(viaDefault.diagnostic).toContain("comma");
+    expect(seen).toEqual({ requests: [], logins: 0 });
+  });
+});
+
+test("assigned and search lists carry each issue's labels too", async () => {
+  await withFixture(async ({ primary, directory }) => {
+    const github = await run(primary, "assigned", undefined, { tracker: "github" }, services(fresh(), directory, (url, init) => {
+      if (url.pathname === "/user") return Response.json({ login: "octo" });
+      if (url.pathname === "/graphql") return githubLinks(init);
+      return Response.json([restIssue(42), restIssue(43, "open", "acme/widgets", { labels: [] })]);
+    }));
+    expect(github.issues.map(issue => issue.labels)).toEqual([["bug"], []]);
+
+    const githubSearch = await run(primary, "search", "12", { tracker: "github" }, services(fresh(), directory, (url, init) => {
+      if (url.pathname === "/graphql") return githubLinks(init);
+      if (url.pathname === "/repos/acme/widgets/issues/12") return Response.json(restIssue(12, "closed", "acme/widgets", { labels: [{ name: "done" }] }));
+      return Response.json([]);
+    }));
+    expect(githubSearch.issues.map(issue => [issue.key, issue.labels])).toEqual([["12", ["done"]]]);
+
+    const jira = await run(primary, "assigned", undefined, {}, services(fresh(), directory, url => {
+      const panel = jiraPanel(url, {}, {});
+      if (panel !== null) return panel;
+      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels");
+      return Response.json({ issues: [jiraIssue("ENG-7")] });
+    }));
+    expect(jira.issues.map(issue => issue.labels)).toEqual([["backend"]]);
+
+    const jiraSearch = await run(primary, "search", "ENG-7", { tracker: "jira" }, services(fresh(), directory, url => {
+      const panel = jiraPanel(url, {}, {});
+      if (panel !== null) return panel;
+      if (url.pathname === "/rest/api/3/issue/picker") return Response.json({ sections: [{ id: "cs", issues: [{ key: "ENG-7" }] }] });
+      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels");
+      return Response.json({ issues: [jiraIssue("ENG-7")] });
+    }));
+    expect(jiraSearch.issues.map(issue => [issue.key, issue.labels])).toEqual([["ENG-7", ["backend"]]]);
+
+    const linearAssigned = await run(primary, "assigned", undefined, { tracker: "linear" }, services(fresh(), directory, (_url, init) => {
+      const { query } = graphqlBody(init);
+      if (query.includes("TimberLinearPullRequests")) return linearLinks(init);
+      return Response.json({ data: { viewer: { assignedIssues: { pageInfo: { hasNextPage: false }, nodes: [linearNode("LIN-3")] } } } });
+    }));
+    expect(linearAssigned.issues.map(issue => issue.labels)).toEqual([["Bug"]]);
+
+    const linear = await run(primary, "search", "thing", { tracker: "linear" }, services(fresh(), directory, (_url, init) => {
+      const { query } = graphqlBody(init);
+      if (query.includes("TimberLinearPullRequests")) return linearLinks(init);
+      expect(query).toContain("labels(first: 20) { pageInfo { hasNextPage } nodes { name } }");
+      return Response.json({ data: { searchIssues: { pageInfo: { hasNextPage: false }, nodes: [linearNode("LIN-5")] } } });
+    }));
+    expect(linear.issues.map(issue => [issue.key, issue.labels])).toEqual([["LIN-5", ["Bug"]]]);
+  });
+});
+
 test("search matches keys and title words on every tracker, with typed text never read as query syntax", async () => {
   await withFixture(async ({ primary, directory }) => {
     const listing = (url: URL, issues: object[], next = false) => {
@@ -813,6 +969,17 @@ test("missing settings and invalid input fail without reading a login or contact
       ["assigned", undefined, { tracker: "jira", assigned: true }, "failed", "--assigned applies only to sprint"],
       ["open", undefined, { tracker: "github", assigned: true }, "failed", "--assigned applies only to sprint"],
       ["search", "x", { tracker: "linear", assigned: true }, "failed", "--assigned applies only to sprint"],
+      ["sprint", undefined, { tracker: "github", label: "bot" }, "failed", "--label applies only to open"],
+      ["assigned", undefined, { tracker: "jira", label: "bot" }, "failed", "--label applies only to open"],
+      ["search", "x", { tracker: "linear", label: "bot" }, "failed", "--label applies only to open"],
+      ["open", undefined, { tracker: "github", label: "" }, "failed", "--label needs"],
+      ["open", undefined, { tracker: "jira", label: "x".repeat(101) }, "failed", "--label needs"],
+      ["open", undefined, { tracker: "linear", label: "a\nb" }, "failed", "--label needs"],
+      ["open", undefined, { tracker: "linear", label: "a\u007fb" }, "failed", "--label needs"],
+      ["open", undefined, { tracker: "linear", label: "a\u0085b" }, "failed", "--label needs"],
+      ["open", undefined, { tracker: "linear", label: "a\u2028b" }, "failed", "--label needs"],
+      ["open", undefined, { tracker: "github", label: "   " }, "failed", "--label needs"],
+      ["open", undefined, { tracker: "github", label: "a,b" }, "failed", "comma"],
       ["sprint", undefined, { tracker: "github", assigned: true }, "not-configured", "[github].project"],
       ["sprint", undefined, { tracker: "jira", assigned: true }, "not-configured", "[jira].board"],
       ["sprint", undefined, { tracker: "linear", assigned: true }, "not-configured", "[linear].team"],
@@ -920,6 +1087,8 @@ test("the CLI prints one record per call with no prompt, no token and no change"
     const invalid = await cli(primary, ["everything"], home);
     const notSprint = await cli(primary, ["assigned", "--assigned", "--tracker", "linear"], home);
     const mineSignedOut = await cli(primary, ["sprint", "--assigned", "--tracker", "linear"], home);
+    const labelled = await cli(primary, ["open", "--label", "bot", "--tracker", "linear"], home);
+    const emptyLabel = await cli(primary, ["open", "--label", "", "--tracker", "linear"], home);
     expect(await snapshot(directory, all)).toBe(before);
 
     await writeFile(join(primary, ".timber.toml"), "");
@@ -934,7 +1103,10 @@ test("the CLI prints one record per call with no prompt, no token and no change"
     expect(invalid.record).toMatchObject({ query: null, tracker: null });
     expect(notSprint).toMatchObject({ exitCode: 1, record: { query: "assigned", outcome: "failed", reason: "failed", diagnostic: "--assigned applies only to sprint." } });
     expect(mineSignedOut).toMatchObject({ exitCode: 1, record: { query: "sprint", tracker: "linear", outcome: "failed", reason: "sign-in-needed" } });
-    for (const result of [linearOpen, signedOut, jiraOut, offline, invalid, noTeam, notSprint, mineSignedOut]) {
+    expect(labelled).toMatchObject({ exitCode: 1, record: { query: "open", tracker: "linear", outcome: "failed", reason: "sign-in-needed" } });
+    expect(emptyLabel).toMatchObject({ exitCode: 1, record: { query: "open", outcome: "failed", reason: "failed" } });
+    expect(emptyLabel.record.diagnostic).toStartWith("--label needs");
+    for (const result of [linearOpen, signedOut, jiraOut, offline, invalid, noTeam, notSprint, mineSignedOut, labelled, emptyLabel]) {
       expect(result.stdout.trim().split("\n")).toHaveLength(1);
       expect(result.stdout + result.stderr).not.toContain(githubToken);
     }

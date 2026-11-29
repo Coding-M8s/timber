@@ -9,10 +9,13 @@ export type SprintSource = "jira-board" | "jira-jql" | "github-iteration" | "git
 /** The current sprint a list came from. `name` is null for a saved Jira query, which has no sprint name. */
 export interface SprintInfo { name: string | null; source: SprintSource }
 
+/** A listed issue with the tracker's label names; null when they could not be read. */
+export type ListedSummary = IssueSummary & { labels: string[] | null };
+
 export interface IssueList {
   /** Non-null only for the sprint query. */
   sprint: SprintInfo | null;
-  issues: IssueSummary[];
+  issues: ListedSummary[];
   /** True when the tracker had more matching issues than the record holds. */
   truncated: boolean;
   /**
@@ -75,6 +78,8 @@ export interface ListContext {
   text: string;
   /** For sprint: keep only issues assigned to the signed-in account. */
   assignedOnly: boolean;
+  /** For open: keep only issues carrying this label; null for every other list. */
+  label: string | null;
   /** Today, for choosing a GitHub project's current iteration. */
   now: () => Date;
 }
