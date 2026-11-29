@@ -120,6 +120,36 @@ export async function assignJiraIssue(config: JiraConfig, key: string, accountId
   });
 }
 
+/** Leave one issue unassigned. */
+export async function unassignJiraIssue(config: JiraConfig, key: string,
+  runtime: JiraRuntime = defaultRuntime()): Promise<void> {
+  if (!isJiraTicketKey(key)) throw new Error("Invalid Jira ticket key.");
+  const request = await prepareRequest(config, runtime);
+  await withDeadline(runtime, async signal => {
+    let response: Response;
+    try {
+      response = await runtime.fetch(`${request.apiRoot}/rest/api/3/issue/${encodeURIComponent(key)}/assignee`, {
+        method: "PUT",
+        headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: request.authorization },
+        body: JSON.stringify({ accountId: null }),
+        redirect: "error",
+        signal,
+      });
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      throw new JiraLookupFailure("Jira request failed because of a network or redirect error; check connectivity and the configured site/token mode.");
+    }
+    await discardBody(response);
+    if (response.status >= 200 && response.status < 300) return;
+    if (response.status >= 300 && response.status < 400) {
+      throw new JiraLookupFailure("Jira request was redirected; check connectivity and the configured site/token mode.");
+    }
+    if (response.status === 400) throw new JiraLookupFailure("Jira refused to clear the assignee (400); the project may require one.");
+    if (response.status === 403) throw new JiraLookupFailure("Jira denied the unassignment (403); the login needs the Assign Issues permission and a write scope.");
+    throw httpFailure(response.status, false);
+  });
+}
+
 /** Validated site, API root and Basic authorization; throws a safe diagnostic when no usable login exists. */
 export async function prepareRequest(config: JiraConfig, runtime: JiraRuntime): Promise<JiraRequestContext> {
   const siteOrigin = validatedSiteOrigin(config);

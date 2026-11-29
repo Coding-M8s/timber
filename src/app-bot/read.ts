@@ -4,18 +4,24 @@ import { join } from "node:path";
 import { safeDiagnostic } from "../display";
 import { botNameError } from "../bots/file";
 import { BOT_FILE_LIMIT, BotDirectoryError, botsDirectory, botsDirectoryExists, listBotFileNames, loadBots, type LoadedBot } from "../bots/load";
+import { botWorkflowDigest } from "../bots/check";
 import { BOT_TEMPLATES, botTemplateText, isBotTemplate } from "../bots/templates";
 import { cleanLine } from "../bots/text";
-import type { RepositoryContext } from "../types";
+import type { RepositoryConfig, RepositoryContext } from "../types";
 
 export interface AppBotServices {
   discoverRepository(cwd: string): Promise<RepositoryContext>;
+  /** Settings for each bot's workflow digest; optional so `new`, which needs none, can be called without it. */
+  loadConfig?(repository: RepositoryContext): Promise<RepositoryConfig>;
 }
+
+/** A listed bot with the digest of the workflow settings it runs with; "" when they cannot be read. */
+export type AppBotEntry = LoadedBot & { workflowDigest: string };
 
 export interface AppBotListRecord {
   schemaVersion: 1;
   outcome: "found" | "failed";
-  bots: LoadedBot[];
+  bots: AppBotEntry[];
   diagnostic: string | null;
 }
 
@@ -37,11 +43,22 @@ export async function readAppBotList(cwd: string, services: AppBotServices): Pro
   let repository: RepositoryContext;
   try { repository = await services.discoverRepository(cwd); }
   catch (error) { return { ...record, outcome: "failed", diagnostic: safeDiagnostic(error instanceof Error ? error.message : "Cannot read the repository.") }; }
+  let bots: LoadedBot[];
   try {
-    record.bots = await loadBots(repository);
+    bots = await loadBots(repository);
   } catch (error) {
     return { ...record, outcome: "failed", diagnostic: message(error, "Cannot read .timber/bots in the primary checkout.") };
   }
+  // Settings that cannot be read leave every workflow digest "", so check and take fail with the reason; the list still lists.
+  const config = bots.some(bot => bot.settings !== null) && services.loadConfig !== undefined
+    ? await services.loadConfig(repository).catch(() => null) : null;
+  record.bots = bots.map(bot => {
+    let workflowDigest = "";
+    if (bot.settings !== null && config !== null) {
+      try { workflowDigest = botWorkflowDigest(config, bot.settings); } catch { workflowDigest = ""; }
+    }
+    return { ...bot, workflowDigest };
+  });
   return record;
 }
 

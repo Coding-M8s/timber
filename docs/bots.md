@@ -114,6 +114,28 @@ than guesses, because a bot runs unattended:
 A repository may hold at most 100 bot files; past that the whole list fails,
 and New bot refuses to add one.
 
+## Taking an issue
+
+On each check, an issue is offered to a bot only when it is open, matches the
+trigger, holds the signed-in account in `trigger.field` (when set), and is not
+already taken. Taken means a worktree in this repository is linked to it,
+someone else is assigned, or the bot's claim is set: the claim label is on it,
+or the claim field holds someone. With `claim: assignee`, any assignee counts,
+you included, so an issue is taken once. Timber reads the 100 newest matching
+issues per check.
+
+Taking an issue re-reads it, claims it, creates its worktree as `timber new`
+would (the generated branch name, the configured base, and the issue link),
+and then applies the `claimed` column, fields, and comment. Setup hooks do not
+run during the take; the app runs them in a terminal you can see. When the
+worktree cannot be created, the bot removes its own claim again. A
+`trigger.field` or a `claim: { field }` needs Jira, the only tracker with
+person fields.
+
+A bot runs only with the file and the `.timber.toml` settings that were
+approved: its workflow's agent (or the configured agent it falls back to) and
+setup hooks, and the repository's own setup hooks. When either changes, the bot waits for approval again.
+
 ## Templates
 
 The app's New bot writes one of these, with `timber __app-bot new`:

@@ -423,8 +423,12 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     });
 
   program.command("__app-bot <action> [operands...]", { hidden: true })
-    .action(async (action: string, operands: string[]) => {
-      onExitCode(await (await import("./commands/app-bot")).runAppBot(action, operands, context));
+    .option("--skip <key>", "", (value: string, previous: string[] | undefined) => [...(previous ?? []), value])
+    .option("--digest <hex>")
+    .option("--workflow-digest <hex>")
+    .action(async (action: string, operands: string[], options: { skip?: string[]; digest?: string; workflowDigest?: string }) => {
+      const bot = await import("./commands/app-bot");
+      onExitCode(await bot.runAppBot(action, operands, context, undefined, undefined, { options }));
     });
 
   program.command("__app-reviewers <worktree>", { hidden: true })

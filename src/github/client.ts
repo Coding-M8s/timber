@@ -13,7 +13,7 @@ const malformed = () => new Error("GitHub returned an invalid response; no works
 
 /** Per-call wording and verbs; defaults keep issue lookup behavior. */
 export interface GithubRequestOptions {
-  method?: "GET" | "POST" | "PATCH";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   body?: unknown;
   /** Diagnostic for a timeout; it says what this request leaves behind. */
   timeout?: string;
@@ -93,6 +93,28 @@ export async function resolveGithubTicket(repo: GithubRepository, number: number
     return { key: githubTicketKey(number), title: body.title,
       url: `https://github.com/${repo.owner}/${repo.name}/issues/${number}`,
       ...(assignees === undefined ? {} : { assignees }) };
+  });
+}
+
+/**
+ * Remove `me` from one issue's assignees, keeping everyone else. The answer
+ * must no longer list `me`.
+ */
+export async function unassignGithubIssue(repo: GithubRepository, number: number, me: string,
+  runtime: GithubRuntime = defaultGithubRuntime): Promise<void> {
+  const invalid = () => new Error("GitHub returned an invalid response to the unassignment.");
+  await request(`/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/issues/${number}/assignees`, runtime, body => {
+    const assignees = typeof body === "object" && body !== null && "assignees" in body ? githubAssignees(body.assignees) : undefined;
+    if (assignees === undefined) throw invalid();
+    if (assignees.some(user => user.id.toLowerCase() === me.toLowerCase())) throw new Error("GitHub did not unassign the issue.");
+  }, {
+    method: "DELETE",
+    body: { assignees: [me] },
+    timeout: "GitHub unassignment timed out.",
+    malformed: invalid,
+    rejected: status => status === 403 || status === 422
+      ? new Error(`GitHub refused the unassignment (${status}); check the login's write access to this repository's issues and rate limits.`)
+      : undefined,
   });
 }
 
