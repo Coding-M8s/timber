@@ -1197,7 +1197,7 @@ so the app never holds a token.
 ```sh
 timber __app-issues sprint   [--tracker github|jira|linear] [--assigned]
 timber __app-issues assigned [--tracker github|jira|linear] [--limit <1-100>]
-timber __app-issues open     [--tracker github|jira|linear] [--limit <1-100>]
+timber __app-issues open     [--tracker github|jira|linear] [--limit <1-100>] [--label <name>]
 timber __app-issues search    --tracker github|jira|linear  [--limit <1-100>] -- '<text>'
 ```
 
@@ -1207,6 +1207,8 @@ the default. The search text is one argument of at most 200 characters, after
 `--`. `--limit` defaults to 50, or 10 for `search`; a sprint is listed whole, up
 to 500 issues. `--assigned` limits `sprint` to the issues assigned to the
 signed-in account; see [My issues in the sprint](#my-issues-in-the-sprint).
+`--label` limits `open` to the issues carrying one label; see
+[Open issues with a label](#open-issues-with-a-label).
 Timber prints one JSON object plus newline to stdout and exits 0 when the outcome is `found` or `none`, or 1 when it is `failed`; the record is
 printed in both cases. It never prompts (run it with stdin closed), never writes
 files, never fetches or changes a ref, and never changes an issue. The network
@@ -1235,6 +1237,7 @@ type ListedIssue = Issue & {   // Issue as in __app-issue
   pullRequests: LinkedPullRequest[] | null; // open pull requests the tracker links to it; null when they could not be read
   assignedToMe: boolean | null; // assigned to the signed-in account; false when unassigned; null when unknown
   branch: string | null;       // the branch timber new would generate for it; null when it cannot say
+  labels: string[] | null;     // the tracker's label names; [] when it has none; null when they could not be read
 };
 
 type LinkedPullRequest = {
@@ -1249,8 +1252,14 @@ type LinkedPullRequest = {
 `pullRequests` is an additive v1 field: `schemaVersion` stays 1, and a
 consumer written before it ignores it like any other additional field. A
 consumer that reads it must accept a record without it from an older Timber
-and treat that like `null`. `assignedToMe` and `branch` are additive in the
-same way.
+and treat that like `null`. `assignedToMe`, `branch` and `labels` are additive
+in the same way.
+
+`labels` holds the issue's label names as the tracker spells them, in the
+tracker's order, for every list. It is `null` when Timber could not read them:
+the tracker left them out or sent them in a shape Timber does not know, or the
+issue has more labels than Timber reads (20 on a GitHub project item and on
+Linear; GitHub REST lists and Jira return them all). That never fails the list.
 
 `branch` is the name `timber new <tracker>:<key>` would generate for the issue
 with the repository's current settings and the listed title:
@@ -1300,6 +1309,7 @@ Each list reads:
 | `sprint --assigned` | The same iteration or milestone, keeping only issues the login is assigned to | The same sprint query with `assignee = currentUser()` added | The same cycle, keeping only issues assigned to the viewer |
 | `assigned` | Open issues in the selected remote's repository assigned to the login, recently updated first | Issues assigned to the login and not done, in `[jira].project` when set, recently updated first | Issues assigned to the login and not closed, in `[linear].team` when set, recently updated first |
 | `open` | Open issues in the selected remote's repository, newest first | Issues in `[jira].project` that are not done, newest first | Issues in `[linear].team` that are not closed, newest first |
+| `open --label` | The same, keeping issues GitHub's `labels` filter matches | The same query with `labels = "<name>"` added | The same, keeping issues with a label of that name |
 | `search` | Issue `12` in any state for `12` or `#12`, then open issues whose number starts with `12`, then open issues whose titles contain every word, also as part of a word | Jira's issue picker, which matches key prefixes such as `ENG-4` and title words; an exact key comes first | The exact key, then Linear's issue search |
 
 Settings live in the repository's `.timber.toml`, beside the existing `[jira]`
@@ -1321,7 +1331,9 @@ team = "ENG"           # needed for sprint and open; narrows assigned and search
 
 - `none` means the sprint is configured but nothing is current: no active Jira
   sprint, no GitHub iteration whose dates include today, or no active Linear
-  cycle. Show it as "no current sprint".
+  cycle. Show it as "no current sprint". For `open --label`, `none` instead
+  means no open issue carries the label; see
+  [Open issues with a label](#open-issues-with-a-label).
 - `not-configured` means a setting the list needs is missing, there is no
   tracker to use, a Jira board does not use sprints, or a GitHub project has
   no iteration field. Timber reads no login and contacts nothing when a
@@ -1333,8 +1345,10 @@ team = "ENG"           # needed for sprint and open; narrows assigned and search
   the `read:project` scope; without it the reason is `forbidden`. `failed`
   also covers invalid input, such as an unknown query or tracker, a bad
   `--limit`, text for a list other than `search`, `--assigned` with a list
-  other than `sprint`, and a GitHub list whose selected remote is not on
-  github.com.
+  other than `sprint`, `--label` with a list other than `open`, an empty
+  `--label`, one of only spaces, one longer than 100 characters or holding a
+  control character or line break, a GitHub `--label` holding a comma, and a
+  GitHub list whose selected remote is not on github.com.
 - `worktree` is set when a registered worktree's saved issue link names the
   same issue: the same repository and number for GitHub, the same site and key
   for Jira, the same key for Linear. Invalid or stale links count as no link.
@@ -1372,8 +1386,8 @@ team = "ENG"           # needed for sprint and open; narrows assigned and search
   colons, brackets and `#` are ignored when matching words.
 - Linear lists are implemented against Linear's published schema but have not
   yet been tested against a real Linear workspace; treat them as unverified.
-- Titles, status names and assignee names are untrusted text from the tracker,
-  as in `__app-issue`.
+- Titles, status names, assignee names and label names are untrusted text from
+  the tracker, as in `__app-issue`.
 
 ### My issues in the sprint
 
@@ -1399,6 +1413,50 @@ milestone is found. When GitHub cannot say who the login is, the list fails
 rather than listing everyone's issues. A Timber older than this option rejects
 `--assigned` as an unknown option: it exits 1 and prints no record, so an app
 should treat a missing record as "not supported" and fall back.
+
+### Open issues with a label
+
+`timber __app-issues open --label <name>` lists the open issues that carry one
+label, for example the issues someone tagged for a bot. One label per call;
+when `--label` is given more than once, the last one counts, as for `--tracker`
+and `--limit`. The name is one argument of 1 to 100 characters (Unicode code
+points), not only spaces, with no control characters (Unicode `Cc`) or line
+and paragraph separators. It is passed as given, never trimmed, and checked
+before any login is read or tracker contacted. `--label` with
+`sprint`, `assigned` or `search` is a usage error (`failed`, as above).
+
+The list is the `open` list with the label added, with the same settings,
+`--limit` (default 50), order (newest first) and `truncated` rule:
+
+- GitHub: the issues API's `labels` filter on the selected remote's repository.
+  GitHub matches the name without case. It reads a comma as a list of labels
+  that must all be present, so a name holding a comma is refused (`failed`)
+  instead of being split.
+- Jira: `labels = "<name>"` added to the open query of `[jira].project`, as one
+  JQL string with `\` and `"` escaped by a backslash, so a name holding quotes
+  or JQL syntax cannot change the query. Jira's JQL matches labels without
+  case, although it stores labels that differ only in case as different
+  labels, so both are listed (Atlassian's issue JRACLOUD-41181). This has not
+  been tested against a real Jira site. When Jira rejects the query and its
+  error names the `labels` field, as for a label value it does not know, the
+  outcome is `none`; Jira's text is only matched, never shown. Any other
+  rejection fails as `open` does.
+- Linear: issues in `[linear].team` that are not closed and have a label whose
+  name equals the given one without case (`eqIgnoreCase`). The name is sent as
+  a GraphQL variable. Like the other Linear lists, this is unverified against
+  a real workspace.
+
+When no open issue carries the label, the outcome is `none` with no issues:
+a label the tracker does not know and a known label no open issue carries look
+the same, since Jira labels exist only on issues. A labelled list never returns
+`found` with no issues, except when `truncated` is true: GitHub pages can hold
+only pull requests, so Timber cannot tell that no issue has the label. Other
+reasons mean what they mean for `open`. Each issue's `labels` shows the
+tracker's own spelling, which can differ in case from the name asked for.
+
+A Timber older than this option rejects `--label` as an unknown option: it
+exits 1 and prints no record, so an app should treat a missing record as "not
+supported" and fall back, as for `--assigned`.
 
 ## Backups for app consumers (experimental v1)
 

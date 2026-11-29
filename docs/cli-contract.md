@@ -1276,6 +1276,18 @@ both scopes like every other key, kept by `timber setup`, and used by nothing
 else; `github = false` or `linear = false` clears them. See
 [issue lists](ide-contract.md#issue-lists-for-app-consumers-experimental-v1).
 
+`timber __app-issues open --label <name>` keeps only the open issues carrying
+one label of 1 to 100 characters, not only spaces and with no control
+characters or line breaks, checked before any request; `--label` with another
+list is a usage error. A label no open issue carries gives `outcome: "none"`,
+except that a GitHub list cut short after pages of pull requests alone stays
+`found` with `truncated: true`, since it cannot tell. GitHub uses its issues
+API `labels` filter and refuses a name holding a comma; Jira adds
+`labels = "<name>"` as one escaped JQL string; Linear filters on the label
+name. All three match without case. Every listed issue carries `labels: string[] | null`, the tracker's label names, `[]` when
+it has none and `null` when they could not be read. See
+[open issues with a label](ide-contract.md#open-issues-with-a-label).
+
 ## Default issue tracker
 
 Optional `default_tracker = "github"`, `"linear"`, `"jira"`, or `"none"` selects

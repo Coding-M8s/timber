@@ -28,6 +28,8 @@ export interface ListedIssue extends IssueSummary {
    * without asking, or when the issue is not the one `new` would look up.
    */
   branch: string | null;
+  /** The tracker's label names on this issue; empty when it has none, null when they could not be read. */
+  labels: string[] | null;
 }
 
 export interface AppIssuesRecord {
@@ -46,7 +48,7 @@ export interface AppIssuesRecord {
   diagnostic: string | null;
 }
 
-export interface AppIssuesOptions { tracker?: string; limit?: string; assigned?: boolean }
+export interface AppIssuesOptions { tracker?: string; limit?: string; assigned?: boolean; label?: string }
 
 /** Local reads are real Git; tracker access is the seam. `timeoutMs` bounds the login read and every request together. */
 export interface AppIssuesServices {
@@ -65,6 +67,8 @@ const trackers: readonly LinkedTracker[] = ["github", "jira", "linear"];
 export const defaultListLimit = 50;
 export const defaultSearchLimit = 10;
 export const maxListLimit = 100;
+/** Longest `--label`, in characters (code points). */
+export const maxLabelLength = 100;
 
 class InvalidInput extends Error {}
 
@@ -82,7 +86,7 @@ export function issueIdentity(issue: { tracker: LinkedTracker; key: string; url:
 }
 
 function parseInput(query: string, text: string | undefined, options: AppIssuesOptions, config: RepositoryConfig):
-{ query: IssueQuery; tracker: LinkedTracker | null; limit: number; text: string; assignedOnly: boolean } {
+{ query: IssueQuery; tracker: LinkedTracker | null; limit: number; text: string; assignedOnly: boolean; label: string | null } {
   if (!queries.includes(query as IssueQuery)) throw new InvalidInput("Unknown list. Use sprint, assigned, open or search.");
   const known = query as IssueQuery;
   if (options.tracker !== undefined && !trackers.includes(options.tracker as LinkedTracker)) {
@@ -91,6 +95,13 @@ function parseInput(query: string, text: string | undefined, options: AppIssuesO
   if (known === "search" && options.tracker === undefined) throw new InvalidInput("A search needs --tracker github, jira or linear.");
   if (known !== "search" && text !== undefined) throw new InvalidInput("Only search takes text.");
   if (options.assigned === true && known !== "sprint") throw new InvalidInput("--assigned applies only to sprint.");
+  if (options.label !== undefined) {
+    if (known !== "open") throw new InvalidInput("--label applies only to open.");
+    // The label is never echoed, and it is not trimmed: trackers compare it as given.
+    if (options.label.trim().length === 0 || [...options.label].length > maxLabelLength || /[\p{Cc}\u2028\u2029]/u.test(options.label)) {
+      throw new InvalidInput(`--label needs a label name of 1 to ${maxLabelLength} characters, not only spaces, without control characters or line breaks.`);
+    }
+  }
   if (known === "search" && (text === undefined || text.length > 200)) throw new InvalidInput("A search needs text of at most 200 characters after --.");
   let limit = known === "search" ? defaultSearchLimit : defaultListLimit;
   if (options.limit !== undefined) {
@@ -101,8 +112,11 @@ function parseInput(query: string, text: string | undefined, options: AppIssuesO
     limit = Number(options.limit);
   }
   const fallback = config.defaultTracker === undefined || config.defaultTracker === "none" ? null : config.defaultTracker;
-  return { query: known, tracker: (options.tracker as LinkedTracker | undefined) ?? fallback, limit, text: text ?? "",
-    assignedOnly: options.assigned === true };
+  const tracker = (options.tracker as LinkedTracker | undefined) ?? fallback;
+  if (tracker === "github" && options.label?.includes(",")) {
+    throw new InvalidInput("GitHub reads a comma in a label filter as a list of labels, so --label cannot hold one on GitHub.");
+  }
+  return { query: known, tracker, limit, text: text ?? "", assignedOnly: options.assigned === true, label: options.label ?? null };
 }
 
 async function linkedWorktrees(repository: RepositoryContext, trees: readonly WorktreeInventory[],
@@ -176,6 +190,7 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
     limit: input.limit,
     text: input.text,
     assignedOnly: input.assignedOnly,
+    label: input.label,
     now: services.now,
   };
   const list = { github: listGithub, jira: listJira, linear: listLinear }[input.tracker];
@@ -199,7 +214,11 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
     clearTimeout(timer);
     controller.abort();
   }
-  if (result === null) return Object.assign(record, { outcome: "none" });
+  // A labelled list with no issue is none, whether the label is unknown or just unused; a list cut
+  // short (GitHub pages can hold only pull requests) does not know that, so it stays found.
+  if (result === null || (input.label !== null && result.issues.length === 0 && !result.truncated)) {
+    return Object.assign(record, { outcome: "none" });
+  }
   const linked = result.issues.length === 0 ? new Map<string, ListedIssue["worktree"]>()
     : await linkedWorktrees(repository, trees, services);
   // `timber new github:<n>` looks the number up in the selected remote's repository, so an issue
