@@ -9,8 +9,21 @@ export type SprintSource = "jira-board" | "jira-jql" | "github-iteration" | "git
 /** The current sprint a list came from. `name` is null for a saved Jira query, which has no sprint name. */
 export interface SprintInfo { name: string | null; source: SprintSource }
 
-/** A listed issue with the tracker's label names; null when they could not be read. */
-export type ListedSummary = IssueSummary & { labels: string[] | null };
+/**
+ * A person field's value on one issue. `me` is null when the signed-in account
+ * or a listed person's account cannot be read; false when the field is empty.
+ */
+export interface PersonField { me: boolean | null; names: string[] }
+
+/** Person fields by the name asked for; null for a field the tracker does not know on that issue's project. */
+export type PersonFields = Record<string, PersonField | null>;
+
+/**
+ * A listed issue with the tracker's label names; null when they could not be read.
+ * `projectStatus` and `personFields` are set only by trackers that read them;
+ * the record fills in null for the rest.
+ */
+export type ListedSummary = IssueSummary & { labels: string[] | null; projectStatus?: string | null; personFields?: PersonFields };
 
 export interface IssueList {
   /** Non-null only for the sprint query. */
@@ -80,6 +93,10 @@ export interface ListContext {
   assignedOnly: boolean;
   /** For open: keep only issues carrying this label; null for every other list. */
   label: string | null;
+  /** For open: keep only issues in this status (a GitHub Project Status option); null for every other list. */
+  status: string | null;
+  /** Person fields to read on every issue, by name; empty when none were asked for. */
+  personFields: readonly string[];
   /** Today, for choosing a GitHub project's current iteration. */
   now: () => Date;
 }

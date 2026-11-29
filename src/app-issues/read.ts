@@ -11,7 +11,7 @@ import { listGithub } from "./github";
 import { listJira } from "./jira";
 import { listLinear } from "./linear";
 import { NotConfigured } from "./lists";
-import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, PullRequestLinks, SprintInfo } from "./lists";
+import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, PersonFields, PullRequestLinks, SprintInfo } from "./lists";
 
 export type IssueListReason = IssueReadReason | "not-configured";
 
@@ -30,6 +30,13 @@ export interface ListedIssue extends IssueSummary {
   branch: string | null;
   /** The tracker's label names on this issue; empty when it has none, null when they could not be read. */
   labels: string[] | null;
+  /**
+   * On GitHub, the Status option of this issue's item on `[github].project`, for lists read from
+   * the project; null otherwise, and always null on Jira and Linear, whose `status.name` is the column.
+   */
+  projectStatus: string | null;
+  /** Each `--person-field` by name; null when the tracker does not know the field on this issue's project. */
+  personFields: PersonFields;
 }
 
 export interface AppIssuesRecord {
@@ -48,7 +55,11 @@ export interface AppIssuesRecord {
   diagnostic: string | null;
 }
 
-export interface AppIssuesOptions { tracker?: string; limit?: string; assigned?: boolean; label?: string }
+export interface AppIssuesOptions {
+  tracker?: string; limit?: string; assigned?: boolean; label?: string; status?: string;
+  /** Repeated `--person-field` values, in the order given. */
+  personField?: readonly string[];
+}
 
 /** Local reads are real Git; tracker access is the seam. `timeoutMs` bounds the login read and every request together. */
 export interface AppIssuesServices {
@@ -67,8 +78,10 @@ const trackers: readonly LinkedTracker[] = ["github", "jira", "linear"];
 export const defaultListLimit = 50;
 export const defaultSearchLimit = 10;
 export const maxListLimit = 100;
-/** Longest `--label`, in characters (code points). */
+/** Longest `--label`, `--status` or `--person-field`, in characters (code points). */
 export const maxLabelLength = 100;
+/** Most `--person-field` options in one call, counted as given. */
+export const maxPersonFields = 5;
 
 class InvalidInput extends Error {}
 
@@ -85,8 +98,19 @@ export function issueIdentity(issue: { tracker: LinkedTracker; key: string; url:
   return `linear:${issue.key.toUpperCase()}`;
 }
 
-function parseInput(query: string, text: string | undefined, options: AppIssuesOptions, config: RepositoryConfig):
-{ query: IssueQuery; tracker: LinkedTracker | null; limit: number; text: string; assignedOnly: boolean; label: string | null } {
+/** A tracker name from the command line: never echoed and never trimmed, since trackers compare it as given. */
+function checkName(option: string, value: string, what: string): void {
+  if (value.trim().length === 0 || [...value].length > maxLabelLength || /[\p{Cc}\u2028\u2029]/u.test(value)) {
+    throw new InvalidInput(`${option} needs ${what} of 1 to ${maxLabelLength} characters, not only spaces, without control characters or line breaks.`);
+  }
+}
+
+interface ParsedInput {
+  query: IssueQuery; tracker: LinkedTracker | null; limit: number; text: string; assignedOnly: boolean;
+  label: string | null; status: string | null; personFields: string[];
+}
+
+function parseInput(query: string, text: string | undefined, options: AppIssuesOptions, config: RepositoryConfig): ParsedInput {
   if (!queries.includes(query as IssueQuery)) throw new InvalidInput("Unknown list. Use sprint, assigned, open or search.");
   const known = query as IssueQuery;
   if (options.tracker !== undefined && !trackers.includes(options.tracker as LinkedTracker)) {
@@ -97,11 +121,15 @@ function parseInput(query: string, text: string | undefined, options: AppIssuesO
   if (options.assigned === true && known !== "sprint") throw new InvalidInput("--assigned applies only to sprint.");
   if (options.label !== undefined) {
     if (known !== "open") throw new InvalidInput("--label applies only to open.");
-    // The label is never echoed, and it is not trimmed: trackers compare it as given.
-    if (options.label.trim().length === 0 || [...options.label].length > maxLabelLength || /[\p{Cc}\u2028\u2029]/u.test(options.label)) {
-      throw new InvalidInput(`--label needs a label name of 1 to ${maxLabelLength} characters, not only spaces, without control characters or line breaks.`);
-    }
+    checkName("--label", options.label, "a label name");
   }
+  if (options.status !== undefined) {
+    if (known !== "open") throw new InvalidInput("--status applies only to open.");
+    checkName("--status", options.status, "a status name");
+  }
+  const personFields = options.personField ?? [];
+  if (personFields.length > maxPersonFields) throw new InvalidInput(`At most ${maxPersonFields} --person-field options are allowed.`);
+  for (const name of personFields) checkName("--person-field", name, "a field name");
   if (known === "search" && (text === undefined || text.length > 200)) throw new InvalidInput("A search needs text of at most 200 characters after --.");
   let limit = known === "search" ? defaultSearchLimit : defaultListLimit;
   if (options.limit !== undefined) {
@@ -116,7 +144,8 @@ function parseInput(query: string, text: string | undefined, options: AppIssuesO
   if (tracker === "github" && options.label?.includes(",")) {
     throw new InvalidInput("GitHub reads a comma in a label filter as a list of labels, so --label cannot hold one on GitHub.");
   }
-  return { query: known, tracker, limit, text: text ?? "", assignedOnly: options.assigned === true, label: options.label ?? null };
+  return { query: known, tracker, limit, text: text ?? "", assignedOnly: options.assigned === true, label: options.label ?? null,
+    status: options.status ?? null, personFields: [...new Set(personFields)] };
 }
 
 async function linkedWorktrees(repository: RepositoryContext, trees: readonly WorktreeInventory[],
@@ -191,6 +220,8 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
     text: input.text,
     assignedOnly: input.assignedOnly,
     label: input.label,
+    status: input.status,
+    personFields: input.personFields,
     now: services.now,
   };
   const list = { github: listGithub, jira: listJira, linear: listLinear }[input.tracker];
@@ -214,9 +245,9 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
     clearTimeout(timer);
     controller.abort();
   }
-  // A labelled list with no issue is none, whether the label is unknown or just unused; a list cut
-  // short (GitHub pages can hold only pull requests) does not know that, so it stays found.
-  if (result === null || (input.label !== null && result.issues.length === 0 && !result.truncated)) {
+  // A labelled or status list with no issue is none, whether the label is unknown or just unused; a
+  // list cut short (GitHub pages can hold only pull requests) does not know that, so it stays found.
+  if (result === null || ((input.label !== null || input.status !== null) && result.issues.length === 0 && !result.truncated)) {
     return Object.assign(record, { outcome: "none" });
   }
   const linked = result.issues.length === 0 ? new Map<string, ListedIssue["worktree"]>()
@@ -234,11 +265,13 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
     if (ownGithub === null || identity !== `${ownGithub}${issue.key}`) return null;
     return predictTicketBranch(githubTicketKey(issue.key), issue.title, maximum);
   };
+  // Built from entries, so a field named like an Object property, such as __proto__, stays a plain key.
+  const unknownFields = (): PersonFields => Object.fromEntries(input.personFields.map(name => [name, null]));
   return Object.assign(record, { outcome: "found", sprint: result.sprint, truncated: result.truncated,
     issues: result.issues.map(issue => {
       const identity = issueIdentity(issue);
       return { ...issue, worktree: identity === null ? null : linked.get(identity) ?? null,
         pullRequests: pullRequests.get(issue.url) ?? null, assignedToMe: result.assignedToMe?.(issue) ?? null,
-        branch: branch(issue, identity) };
+        branch: branch(issue, identity), projectStatus: issue.projectStatus ?? null, personFields: issue.personFields ?? unknownFields() };
     }) });
 }

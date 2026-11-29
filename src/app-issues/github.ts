@@ -42,10 +42,10 @@ function graphqlLabels(value: unknown): string[] | null {
 }
 
 function summary(number: number, url: string, title: string, open: boolean, assignee: string | null,
-  assignees: readonly string[] | undefined, labels: string[] | null): ListedSummary {
+  assignees: readonly string[] | undefined, labels: string[] | null, projectStatus: string | null = null): ListedSummary {
   if (!issueUrl.test(url)) throw unusable("github");
   const result: ListedSummary = { tracker: "github", key: String(number), url, title, assignee,
-    status: open ? { name: "Open", category: "open" } : { name: "Closed", category: "closed" }, labels };
+    status: open ? { name: "Open", category: "open" } : { name: "Closed", category: "closed" }, labels, projectStatus };
   assigneeLogins.set(result, assignees);
   return result;
 }
@@ -216,6 +216,7 @@ const itemsQuery = `query TimberProjectItems($owner: String!, $number: Int!, $fi
       pageInfo { hasNextPage endCursor }
       nodes {
         fieldValueByName(name: $field) { ... on ProjectV2ItemFieldIterationValue { iterationId } }
+        status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
         content { ... on Issue { number url title state assignees(first: 10) { totalCount nodes { login } } labels(first: 20) { totalCount nodes { name } } } }
       }
     }
@@ -230,10 +231,15 @@ const iterationField = z.object({ name: z.string(), configuration: z.object({ it
   id: z.string(), title: z.string(), startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u), duration: z.number().int().nonnegative(),
 })) }) });
 
+/** A project item's Status option name; null when it has none or GitHub sent no name. */
+const statusValue = z.object({ name: z.string().optional() }).nullable().optional().catch(null);
+const statusName = (value: z.infer<typeof statusValue>) => value?.name ?? null;
+
 const itemsPage = z.object({ items: z.object({
   pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
   nodes: z.array(z.object({
     fieldValueByName: z.object({ iterationId: z.string().optional() }).nullable().optional(),
+    status: statusValue,
     content: z.object({ number: z.number().optional(), url: z.string().optional(), title: z.string().optional(),
       state: z.string().optional(), assignees: z.object({ totalCount: z.number().optional(), nodes: z.array(z.object({ login: z.string() })) }).optional(),
       labels: z.unknown().optional() }).nullable().optional(),
@@ -282,13 +288,80 @@ async function iterationSprint(ctx: ListContext, token: string, setting: string)
       // A list cut short could leave the login out, so it counts as unknown.
       const complete = assignees !== undefined && (assignees.totalCount === undefined || assignees.totalCount <= assignees.nodes.length);
       issues.push(summary(content.number, content.url, content.title, content.state === "OPEN", assignees?.nodes[0]?.login ?? null,
-        complete ? assignees.nodes.map(user => user.login) : undefined, graphqlLabels(content.labels)));
+        complete ? assignees.nodes.map(user => user.login) : undefined, graphqlLabels(content.labels), statusName(node.status)));
     }
     more = items.pageInfo.hasNextPage;
     after = items.pageInfo.endCursor;
   }
   return { sprint: { name: iteration.title, source: "github-iteration" },
     issues: issues.slice(0, maxSprintIssues), truncated: issues.length > maxSprintIssues || more };
+}
+
+// The Status field is read with every page, so a project without one is known from the first answer.
+const statusItemsQuery = `query TimberProjectStatus($owner: String!, $number: Int!, $after: String) {
+  repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $number) {
+    field(name: "Status") { ... on ProjectV2SingleSelectField { name options { name } } }
+    items(first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+        content { ... on Issue { number url title state assignees(first: 10) { totalCount nodes { login } } labels(first: 100) { totalCount nodes { name } } } }
+      }
+    }
+  } } }
+}`;
+
+const statusItemsPage = itemsPage.extend({
+  field: z.object({ name: z.string().optional(), options: z.array(z.object({ name: z.string() })).optional() }).nullable().optional(),
+});
+
+/**
+ * Open issues of the selected remote's repository whose item on `[github].project`
+ * has the Status option `ctx.status`, compared without case, and with `--label`
+ * also that label. Timber reads up to 2000 items and filters them itself rather
+ * than pass the name into the items search syntax; the newest (highest number) come first.
+ */
+async function statusList(ctx: ListContext, token: string, setting: string, repo: GithubRepository): Promise<IssueList> {
+  const [owner, numberText] = setting.split("/") as [string, string];
+  const variables = { owner, number: Number(numberText) };
+  const wanted = ctx.status!.toLowerCase();
+  const label = ctx.label?.toLowerCase() ?? null;
+  const own = `https://github.com/${repo.owner}/${repo.name}/issues/`.toLowerCase();
+  const issues: ListedSummary[] = [];
+  let after: string | null = null;
+  let more = true;
+  for (let page = 0; more && page < maxProjectPages; page++) {
+    const parsed = project(statusItemsPage).safeParse(await graphql(ctx, token, statusItemsQuery, { ...variables, after }));
+    if (!parsed.success) throw unusable("github");
+    const board = parsed.data.data.repositoryOwner?.projectV2;
+    if (!board) throw new IssueReadFailure("not-found", "GitHub has no project at [github].project, or it is hidden from this login.");
+    if (page === 0) {
+      // A field of another type named Status answers as an empty object.
+      if (board.field?.options === undefined) throw new NotConfigured("The GitHub project at [github].project has no single select field named Status.");
+      if (!board.field.options.some(option => option.name.toLowerCase() === wanted)) {
+        throw new IssueReadFailure("not-found", "The Status field of the GitHub project at [github].project has no option with the --status name; check its spelling.");
+      }
+    }
+    for (const node of board.items.nodes) {
+      const content = node?.content;
+      // Pull requests and draft items have no issue number; they are not issues.
+      if (content?.number === undefined || statusName(node!.status)?.toLowerCase() !== wanted) continue;
+      if (content.url === undefined || content.title === undefined || content.state === undefined) throw unusable("github");
+      // `open` lists the selected remote's repository; a project can hold issues from others.
+      if (content.state !== "OPEN" || !content.url.toLowerCase().startsWith(own)) continue;
+      const labels = graphqlLabels(content.labels);
+      // An issue whose labels could not all be read cannot be shown to carry the label.
+      if (label !== null && !labels?.some(name => name.toLowerCase() === label)) continue;
+      const assignees = content.assignees;
+      const complete = assignees !== undefined && (assignees.totalCount === undefined || assignees.totalCount <= assignees.nodes.length);
+      issues.push(summary(content.number, content.url, content.title, true, assignees?.nodes[0]?.login ?? null,
+        complete ? assignees.nodes.map(user => user.login) : undefined, labels, statusName(node!.status)));
+    }
+    more = board.items.pageInfo.hasNextPage;
+    after = board.items.pageInfo.endCursor;
+  }
+  issues.sort((a, b) => Number(b.key) - Number(a.key));
+  return { sprint: null, issues: issues.slice(0, ctx.limit), truncated: more || issues.length > ctx.limit };
 }
 
 /** A github.com pull request address. */
@@ -363,6 +436,9 @@ export async function listGithub(query: IssueQuery, ctx: ListContext): Promise<I
   if (query === "sprint" && projectSetting === undefined && milestone === undefined) {
     throw new NotConfigured("No GitHub sprint is configured. Set [github].project to a Projects board with an iteration field, or [github].milestone.");
   }
+  if (query === "open" && ctx.status !== null && projectSetting === undefined) {
+    throw new NotConfigured("--status on GitHub reads the Status field of a Projects board. Set [github].project to one.");
+  }
   // The repository is local Git state, read before the login so a bad remote never reads one.
   const repo = query === "sprint" && projectSetting !== undefined ? null : await ctx.githubRepository();
   const token = await githubLogin(ctx.runtime, ctx.signal);
@@ -371,7 +447,7 @@ export async function listGithub(query: IssueQuery, ctx: ListContext): Promise<I
       return projectSetting !== undefined ? iterationSprint(ctx, token, projectSetting) : milestoneSprint(ctx, token, repo!, milestone!);
     }
     if (query === "assigned") return assigned(ctx, token, repo!);
-    if (query === "open") return open(ctx, token, repo!);
+    if (query === "open") return ctx.status !== null ? statusList(ctx, token, projectSetting!, repo!) : open(ctx, token, repo!);
     return search(ctx, token, repo!);
   };
   const list = await read();

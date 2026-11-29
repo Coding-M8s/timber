@@ -8,6 +8,7 @@ import { version } from "../package.json";
 import { FormattedError, safeDiagnostic } from "./display";
 import type { CommandContext, CommandHandlers, NewOptions, OpenOptions } from "./services";
 import type { CleanupOptions } from "./types";
+import type { AppIssuesOptions } from "./app-issues/read";
 import { formatBashCandidate, parseBashCompletion } from "./completion/bash";
 import { completionCandidates } from "./completion/candidates";
 import { completionScript } from "./completion/shells";
@@ -436,7 +437,9 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--limit <count>")
     .option("--assigned")
     .option("--label <name>")
-    .action(async (query: string, text: string | undefined, options: { tracker?: string; limit?: string; assigned?: boolean; label?: string }) => {
+    .option("--status <name>")
+    .option("--person-field <name>", "", (value: string, previous: string[] | undefined) => [...(previous ?? []), value])
+    .action(async (query: string, text: string | undefined, options: AppIssuesOptions) => {
       onExitCode(await (await import("./commands/app-issues")).runAppIssues(query, text, options, context));
     });
 

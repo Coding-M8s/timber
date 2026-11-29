@@ -2,15 +2,21 @@ import { z } from "zod";
 import { IssueReadFailure, jiraCategories, jiraLogin, json, send, unusable } from "../app-issue/trackers";
 import type { IssueSummary, MissingWording } from "../app-issue/trackers";
 import { isJiraTicketKey } from "../jira/branch";
+import { jiraFieldCandidates, jiraFields, resolveJiraField } from "../jira/fields";
+import type { JiraFieldDefinition } from "../jira/fields";
 import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured } from "./lists";
-import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PullRequestLinks } from "./lists";
+import type { IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PersonField, PullRequestLinks } from "./lists";
 
-type JiraRequest = Awaited<ReturnType<typeof jiraLogin>>;
+/** A Jira login with the fields every list search asks for. */
+type JiraRequest = Awaited<ReturnType<typeof jiraLogin>> & { fields: string };
 
-const fields = "summary,status,assignee,labels";
+const baseFields = "summary,status,assignee,labels";
+/** Fields read per person field name, so a name shared by many team-managed projects stays one search. */
+const maxFieldCandidates = 10;
 const listIssue = z.object({
   key: z.string().refine(isJiraTicketKey),
-  fields: z.object({
+  // Loose, so the person fields and the project asked for beside these stay readable.
+  fields: z.looseObject({
     summary: z.string(),
     status: z.object({ name: z.string(), statusCategory: z.object({ key: z.string() }) }),
     assignee: z.object({ displayName: z.string(), accountId: z.string().optional() }).nullable().optional(),
@@ -21,6 +27,8 @@ const listIssue = z.object({
 
 /** Assignee account IDs per listed issue; undefined when Jira left an account ID out. */
 const assigneeIds = new WeakMap<IssueSummary, readonly string[] | undefined>();
+/** Each listed issue's fields as Jira sent them, for the person fields. */
+const issueFields = new WeakMap<IssueSummary, Record<string, unknown>>();
 
 const siteWording: MissingWording = {
   forbidden: "The Jira login cannot read these issues; check its access to the project.",
@@ -40,7 +48,42 @@ function summary(request: JiraRequest, issue: z.infer<typeof listIssue>): Listed
   const { assignee } = value;
   assigneeIds.set(result, assignee === undefined ? undefined : assignee === null ? []
     : assignee.accountId === undefined ? undefined : [assignee.accountId]);
+  issueFields.set(result, value);
   return result;
+}
+
+const fieldWording: MissingWording = {
+  forbidden: "The Jira login cannot read the site's field list, which --person-field needs; check the token's scopes.",
+  notFound: "Jira did not answer for the site's field list, which --person-field needs.",
+};
+
+const person = z.object({ accountId: z.string().min(1).optional(), displayName: z.string().optional() });
+
+/** One person field's people as Jira sent them; `ids` is undefined when someone has no account ID. */
+interface People { people: { name: string }[]; ids: readonly string[] | undefined }
+
+/**
+ * Each asked-for person field on one issue: null when the field is not a person field on the issue's project,
+ * Jira left it out, or its value is unreadable; no one when it is empty.
+ */
+function personValues(ctx: ListContext, definitions: readonly JiraFieldDefinition[], issue: IssueSummary): Map<string, People | null> {
+  const raw = issueFields.get(issue) ?? {};
+  const project = z.object({ id: z.string().min(1) }).safeParse(raw.project);
+  // A map, so a name such as __proto__ stays a plain key.
+  const values = new Map<string, People | null>();
+  for (const name of ctx.personFields) {
+    const field = resolveJiraField(definitions, name, project.success ? project.data.id : null, "users");
+    const set = (value: People | null) => values.set(name, value);
+    if (field === null || field.type !== "users" || !Object.hasOwn(raw, field.id)) { set(null); continue; }
+    const value = raw[field.id];
+    const parsed = value === null ? { success: true as const, data: [] } : z.union([person.transform(one => [one]), z.array(person)]).safeParse(value);
+    if (!parsed.success) { set(null); continue; }
+    // A blank display name still names someone, so the account ID stands in for it.
+    const people = parsed.data.map(one => ({ name: one.displayName?.trim() || one.accountId || "" }));
+    if (people.some(one => one.name === "")) { set(null); continue; }
+    set({ people, ids: parsed.data.every(one => one.accountId !== undefined) ? parsed.data.map(one => one.accountId!) : undefined });
+  }
+  return values;
 }
 
 /** The signed-in account ID; null when Jira does not say, which some scoped tokens cause. */
@@ -50,8 +93,8 @@ async function myself(ctx: ListContext, request: JiraRequest): Promise<string | 
   return parsed.success ? parsed.data.accountId : null;
 }
 
-async function get(ctx: ListContext, request: JiraRequest, url: URL, allowStatus?: (status: number) => boolean,
-  readAllowed = false): Promise<{ status: number; body: unknown }> {
+async function get(ctx: ListContext, request: Pick<JiraRequest, "authorization">, url: URL, allowStatus?: (status: number) => boolean,
+  readAllowed = false, wording = siteWording): Promise<{ status: number; body: unknown }> {
   const response = await send("jira", ctx.runtime, url.href, { method: "GET",
     headers: { Accept: "application/json", Authorization: request.authorization } }, ctx.signal);
   if (!response.ok && allowStatus?.(response.status)) {
@@ -61,35 +104,46 @@ async function get(ctx: ListContext, request: JiraRequest, url: URL, allowStatus
     void response.body?.cancel().catch(() => {});
     return { status: response.status, body: null };
   }
-  return { status: response.status, body: await json("jira", response, undefined, siteWording) };
+  return { status: response.status, body: await json("jira", response, undefined, wording) };
 }
 
 const searchPage = z.object({ issues: z.array(listIssue), nextPageToken: z.string().nullable().optional() });
 
-/** Whether a rejected search names the labels field, as Jira does for a label value it does not know. */
-function rejectsLabel(body: unknown): boolean {
+/**
+ * Whether a rejected search names one field, as Jira does for a label or status value it does not know.
+ * Jira words its messages in the login's language, so this match is best effort.
+ */
+function rejectsField(body: unknown, field: "labels" | "status"): boolean {
   const parsed = z.object({ errorMessages: z.array(z.string()).optional(), errors: z.record(z.string(), z.unknown()).optional() }).safeParse(body);
   if (!parsed.success) return false;
-  return "labels" in (parsed.data.errors ?? {}) || (parsed.data.errorMessages ?? []).some(message => /does not exist for the field 'labels'/u.test(message));
+  return field in (parsed.data.errors ?? {}) || (parsed.data.errorMessages ?? []).some(message => message.includes(`does not exist for the field '${field}'`));
 }
+
+/** Which values the caller gave a search, so a rejection of one of them can be told apart. */
+interface Filtered { label: boolean; status: boolean }
 
 /**
  * Runs a JQL search, paging until `limit` issues are known to exist. A rejected query is reported as `rejected`,
- * except that a `labelled` query Jira rejects for its label value lists no issues.
+ * except that a query Jira rejects for its status value is not-found, and one rejected for its label value lists no issues.
  */
 async function search(ctx: ListContext, request: JiraRequest, jql: string, limit: number, rejected: string,
-  labelled = false): Promise<IssueList> {
+  filtered: Filtered = { label: false, status: false }): Promise<IssueList> {
+  const readBody = filtered.label || filtered.status;
   const issues: ListedSummary[] = [];
   let token: string | null | undefined;
   do {
     const url = new URL(`${request.apiRoot}/rest/api/3/search/jql`);
     url.searchParams.set("jql", jql);
-    url.searchParams.set("fields", fields);
+    url.searchParams.set("fields", request.fields);
     url.searchParams.set("maxResults", String(Math.min(100, limit + 1)));
     if (token) url.searchParams.set("nextPageToken", token);
-    const result = await get(ctx, request, url, status => status === 400, labelled);
+    const result = await get(ctx, request, url, status => status === 400, readBody);
     if (result.status === 400) {
-      if (labelled && rejectsLabel(result.body)) return { sprint: null, issues: [], truncated: false };
+      // Status first: an unknown status is a setting to fix, while an unknown label only means no issue has it.
+      if (filtered.status && rejectsField(result.body, "status")) {
+        throw new IssueReadFailure("not-found", "Jira has no status with the --status name; check its spelling.");
+      }
+      if (filtered.label && rejectsField(result.body, "labels")) return { sprint: null, issues: [], truncated: false };
       throw new IssueReadFailure("failed", rejected);
     }
     const page = searchPage.safeParse(result.body);
@@ -283,7 +337,15 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
     }
     if (query === "open" && project === undefined) throw new NotConfigured("No Jira project is configured. Set [jira].project to a project key.");
   }
-  const request = await jiraLogin(ctx.jira, ctx.runtime, ctx.signal);
+  const login = await jiraLogin(ctx.jira, ctx.runtime, ctx.signal);
+  // Field definitions are read first, since the search must ask for each candidate field by its ID.
+  const definitions = ctx.personFields.length === 0 ? [] : await jiraFields({ runtime: ctx.runtime.fetch, site: login.apiRoot,
+    read: async () => (await get(ctx, login, new URL(`${login.apiRoot}/rest/api/3/field`), undefined, false, fieldWording)).body })
+    // A field list in a shape Timber does not know fails like any unusable answer.
+    .catch(error => { if (error instanceof IssueReadFailure || ctx.signal.aborted) throw error; throw unusable("jira"); });
+  const candidates = [...new Set(ctx.personFields.flatMap(name => jiraFieldCandidates(definitions, name, "users")
+    .slice(0, maxFieldCandidates).map(field => field.id)))];
+  const request: JiraRequest = { ...login, fields: ctx.personFields.length === 0 ? baseFields : [baseFields, "project", ...candidates].join(",") };
   const scope = project === undefined ? "" : `project = "${project}" AND `;
   const read = async (): Promise<IssueList | null> => {
     if (query === "sprint") {
@@ -296,20 +358,29 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
         "Jira rejected the assigned issues query; check [jira].project.");
     }
     if (query === "open") {
-      const rejected = "Jira rejected the open issues query; check [jira].project.";
-      if (ctx.label === null) return search(ctx, request, `${scope}statusCategory != Done ORDER BY created DESC`, ctx.limit, rejected);
+      const rejected = ctx.status === null ? "Jira rejected the open issues query; check [jira].project."
+        : "Jira rejected the open issues query; check [jira].project and the --status name.";
       // Atlassian notes JQL matches labels without case (JRACLOUD-41181); untested against a real site.
-      return search(ctx, request, `${scope}labels = ${jqlString(ctx.label)} AND statusCategory != Done ORDER BY created DESC`,
-        ctx.limit, rejected, true);
+      const label = ctx.label === null ? "" : `labels = ${jqlString(ctx.label)} AND `;
+      const status = ctx.status === null ? "" : `status = ${jqlString(ctx.status)} AND `;
+      return search(ctx, request, `${scope}${label}${status}statusCategory != Done ORDER BY created DESC`, ctx.limit, rejected,
+        { label: ctx.label !== null, status: ctx.status !== null });
     }
     return pickerSearch(ctx, request, project);
   };
   const list = await read();
-  // The account is read only when an issue has an assignee to compare; every issue in an assigned list is the login's.
+  const people = new Map((list?.issues ?? []).map(issue => [issue, personValues(ctx, definitions, issue)]));
+  // The account is read only when an issue has an assignee or a person field to compare; every issue
+  // in an assigned list is the login's, so there only a person field needs it.
   const allMine = query === "assigned" || ctx.assignedOnly;
-  const account = list === null || allMine
-    || !list.issues.some(issue => (assigneeIds.get(issue)?.length ?? 0) > 0) ? null
+  const needed = (list?.issues ?? []).some(issue => (!allMine && (assigneeIds.get(issue)?.length ?? 0) > 0)
+    || [...people.get(issue)!.values()].some(value => value !== null && value.people.length > 0));
+  const account = !needed ? null
     : await myself(ctx, request).catch(error => { if (ctx.signal.aborted) throw error; return null; });
+  for (const [issue, values] of people) {
+    issue.personFields = Object.fromEntries([...values].map(([name, value]) => [name, value === null ? null
+      : { names: value.people.map(person => person.name), me: mine(value.ids, account, (a, b) => a === b) } satisfies PersonField]));
+  }
   return list && { ...list, pullRequests: (issues, links) => jiraPullRequests(ctx, request, issues, links),
     assignedToMe: issue => allMine ? true : mine(assigneeIds.get(issue), account, (a, b) => a === b) };
 }

@@ -1199,9 +1199,12 @@ so the app never holds a token.
 ```sh
 timber __app-issues sprint   [--tracker github|jira|linear] [--assigned]
 timber __app-issues assigned [--tracker github|jira|linear] [--limit <1-100>]
-timber __app-issues open     [--tracker github|jira|linear] [--limit <1-100>] [--label <name>]
+timber __app-issues open     [--tracker github|jira|linear] [--limit <1-100>] [--label <name>] [--status <name>]
 timber __app-issues search    --tracker github|jira|linear  [--limit <1-100>] -- '<text>'
 ```
+
+Every query also takes `--person-field <name>`, up to five times; see
+[Person fields](#person-fields).
 
 Without `--tracker`, `sprint`, `assigned` and `open` use the repository's
 `default_tracker`. `search` always names its tracker, so it does not depend on
@@ -1210,7 +1213,9 @@ the default. The search text is one argument of at most 200 characters, after
 to 500 issues. `--assigned` limits `sprint` to the issues assigned to the
 signed-in account; see [My issues in the sprint](#my-issues-in-the-sprint).
 `--label` limits `open` to the issues carrying one label; see
-[Open issues with a label](#open-issues-with-a-label).
+[Open issues with a label](#open-issues-with-a-label). `--status` limits `open`
+to the issues in one status or board column; see
+[Open issues in a status](#open-issues-in-a-status).
 Timber prints one JSON object plus newline to stdout and exits 0 when the outcome is `found` or `none`, or 1 when it is `failed`; the record is
 printed in both cases. It never prompts (run it with stdin closed), never writes
 files, never fetches or changes a ref, and never changes an issue. The network
@@ -1240,6 +1245,13 @@ type ListedIssue = Issue & {   // Issue as in __app-issue
   assignedToMe: boolean | null; // assigned to the signed-in account; false when unassigned; null when unknown
   branch: string | null;       // the branch timber new would generate for it; null when it cannot say
   labels: string[] | null;     // the tracker's label names; [] when it has none; null when they could not be read
+  projectStatus: string | null; // GitHub: the Status option of the issue's [github].project item, on lists read from the project; else null
+  personFields: Record<string, PersonField | null>; // one entry per --person-field name; {} without the option
+};
+
+type PersonField = {
+  me: boolean | null;          // the signed-in account is among names; false when empty; null when unknown
+  names: string[];             // display names, or account IDs where a name is blank; [] when the field is empty
 };
 
 type LinkedPullRequest = {
@@ -1254,8 +1266,9 @@ type LinkedPullRequest = {
 `pullRequests` is an additive v1 field: `schemaVersion` stays 1, and a
 consumer written before it ignores it like any other additional field. A
 consumer that reads it must accept a record without it from an older Timber
-and treat that like `null`. `assignedToMe`, `branch` and `labels` are additive
-in the same way.
+and treat that like `null`. `assignedToMe`, `branch`, `labels`, `projectStatus`
+and `personFields` are additive in the same way; a newer Timber always sets
+`projectStatus` and `personFields`, as `null` and `{}` when they do not apply.
 
 `labels` holds the issue's label names as the tracker spells them, in the
 tracker's order, for every list. It is `null` when Timber could not read them:
@@ -1312,6 +1325,7 @@ Each list reads:
 | `assigned` | Open issues in the selected remote's repository assigned to the login, recently updated first | Issues assigned to the login and not done, in `[jira].project` when set, recently updated first | Issues assigned to the login and not closed, in `[linear].team` when set, recently updated first |
 | `open` | Open issues in the selected remote's repository, newest first | Issues in `[jira].project` that are not done, newest first | Issues in `[linear].team` that are not closed, newest first |
 | `open --label` | The same, keeping issues GitHub's `labels` filter matches | The same query with `labels = "<name>"` added | The same, keeping issues with a label of that name |
+| `open --status` | Open issues of the selected remote's repository whose `[github].project` item has that Status, newest first | The same query with `status = "<name>"` added | The same, keeping issues whose workflow state has that name |
 | `search` | Issue `12` in any state for `12` or `#12`, then open issues whose number starts with `12`, then open issues whose titles contain every word, also as part of a word | Jira's issue picker, which matches key prefixes such as `ENG-4` and title words; an exact key comes first | The exact key, then Linear's issue search |
 
 Settings live in the repository's `.timber.toml`, beside the existing `[jira]`
@@ -1337,11 +1351,13 @@ team = "ENG"           # needed for sprint and open; narrows assigned and search
   means no open issue carries the label; see
   [Open issues with a label](#open-issues-with-a-label).
 - `not-configured` means a setting the list needs is missing, there is no
-  tracker to use, a Jira board does not use sprints, or a GitHub project has
-  no iteration field. Timber reads no login and contacts nothing when a
+  tracker to use, a Jira board does not use sprints, a GitHub project has
+  no iteration field, or, for `open --status` on GitHub, `[github].project` is
+  unset or its project has no single select field named `Status`. Timber reads no login and contacts nothing when a
   setting is missing. Hide the list or show a quiet reason.
 - `not-found` means the configured board, project, milestone or team does not
-  exist or is hidden from this login.
+  exist or is hidden from this login, or that the tracker does not know the
+  `--status` name; see [Open issues in a status](#open-issues-in-a-status).
 - `sign-in-needed`, `offline`, `forbidden` and `failed` mean what they mean for
   `__app-issue`, with the same logins. A GitHub project also needs
   the `read:project` scope; without it the reason is `forbidden`. `failed`
@@ -1349,8 +1365,10 @@ team = "ENG"           # needed for sprint and open; narrows assigned and search
   `--limit`, text for a list other than `search`, `--assigned` with a list
   other than `sprint`, `--label` with a list other than `open`, an empty
   `--label`, one of only spaces, one longer than 100 characters or holding a
-  control character or line break, a GitHub `--label` holding a comma, and a
-  GitHub list whose selected remote is not on github.com.
+  control character or line break, a GitHub `--label` holding a comma, the
+  same checks on `--status` and each `--person-field`, `--status` with a list
+  other than `open`, more than five `--person-field` options, and a GitHub
+  list whose selected remote is not on github.com.
 - `worktree` is set when a registered worktree's saved issue link names the
   same issue: the same repository and number for GitHub, the same site and key
   for Jira, the same key for Linear. Invalid or stale links count as no link.
@@ -1459,6 +1477,97 @@ tracker's own spelling, which can differ in case from the name asked for.
 A Timber older than this option rejects `--label` as an unknown option: it
 exits 1 and prints no record, so an app should treat a missing record as "not
 supported" and fall back, as for `--assigned`.
+
+### Open issues in a status
+
+`timber __app-issues open --status <name>` lists the open issues in one status,
+the board column a bot can watch, such as `Ready for dev`. The name follows the
+rules for `--label`: one argument of 1 to 100 characters, not only spaces, no
+control characters or line breaks, never trimmed, checked before any login is
+read or tracker contacted; the last one counts when given twice. `--status`
+with `sprint`, `assigned` or `search` is a usage error (`failed`). It combines
+with `--label`: both must match.
+
+The list is the `open` list with the status added, with the same settings,
+`--limit` (default 50) and `truncated` rule. Since `open` lists issues that are
+not done, a status in Jira's done category or a closed Linear state lists
+nothing.
+
+- Jira: `status = "<name>"` added to the open query of `[jira].project`, escaped
+  as for `--label`, so a name holding quotes or JQL syntax cannot change the
+  query. Jira is expected to match status names without case; this has not
+  been tested against a real Jira site. When Jira rejects the query
+  and its error names the `status` field, as for a status the site does not
+  have, the reason is `not-found`; this is checked before the label rule, and
+  Jira's text is only matched, never shown. Jira words that error in the
+  login's language, so outside English it is `failed` instead. A status the
+  site has but no open issue of the project is in gives `none`.
+- GitHub: the Status column of the project in `[github].project`, the same
+  project `sprint` reads. Without `[github].project` the reason is
+  `not-configured`, with no login read and nothing contacted. The project must
+  have a single select field named `Status` (GitHub's default), or the reason
+  is `not-configured`; a name none of its options has, compared without case,
+  is `not-found`. Timber does not pass the name into GitHub's item search syntax; it reads
+  up to 2000 items (20 pages of 100) and keeps open issues of the selected
+  remote's repository whose Status matches without case; `truncated` is true
+  when the project has more items. Issues come newest first, by number. With
+  `--label`, an issue's labels must hold the name, compared without case; an
+  issue with more than 100 labels is left out. Issues from other repositories
+  on the project are left out, as for `open`; after a repository rename, the
+  project's addresses may name the new repository while the remote keeps the
+  old one, which lists nothing.
+- Linear: issues in `[linear].team` that are not closed, whose workflow state
+  name equals the given one without case (`eqIgnoreCase`), sent as a GraphQL
+  variable. The same request asks whether the team has a state of that name;
+  when it has none, the reason is `not-found`. Unverified against a real
+  workspace, like the other Linear lists.
+
+When no open issue is in the status, the outcome is `none`, with the same
+`truncated` exception as for `--label`. On GitHub, each issue's
+`projectStatus` holds the option as the project spells it, which can differ in
+case from the name asked for. `projectStatus` is also set on a GitHub `sprint`
+read from a project iteration, from the same project's `Status` field (`null`
+for an item with no Status). Every other GitHub list reads the repository, not
+the project, so its `projectStatus` is `null`; it is always `null` on Jira and
+Linear, where `status.name` is the column.
+
+A Timber older than this option rejects `--status` as an unknown option, as
+for `--label`.
+
+### Person fields
+
+`--person-field <name>` reads a field that holds people, such as Jira's
+`Initial Reviewer`, on every listed issue, for every query. It can be given up
+to five times, counted as given; each name follows the rules for `--label`, and
+a repeated name is read once. Each issue's `personFields` has one entry per
+name, keyed by the name as given:
+
+- Jira: the field list `GET /rest/api/3/field` is read once per run and site,
+  before the list, and each named field is asked for by its ID in the same
+  search, so the option adds one request before the list. A name matches a field of
+  exactly that name, or, when none has it, one differing only in case. A
+  team-managed project has its own fields, so a name can match several; each
+  issue uses its own project's field, else the one field shared across the
+  site. Only user and user list fields count, so a text field of the same name
+  never hides one. At most 10 such fields are read per name; on a site where
+  more team-managed projects share the name, an issue whose project's field
+  was not read gets `null`. The entry is `null` when no such
+  person field is known for the issue's project, the name is ambiguous there,
+  Jira left the field out of the answer, or its value is unreadable. An empty
+  field is `{ me: false, names: [] }`. Whether Jira leaves out, or sends empty,
+  a field outside an issue's project has not been tested against a real site,
+  so an empty entry may also mean the field does not apply. `me` compares account IDs with the
+  signed-in account from `GET /rest/api/3/myself`, read once after the list
+  when some issue has someone in a field, also on `assigned` and
+  `sprint --assigned` lists. It is `null` when that account cannot be read, or
+  someone in the field has no account ID; that never fails the list. When the
+  field list cannot be read, the list fails with the usual reason.
+- GitHub: Projects have no custom person fields (only the built-in assignees
+  and reviewers), so every entry is `null`.
+- Linear: issues have no custom person fields, so every entry is `null`.
+
+Names are untrusted text from the tracker. A Timber older than this option
+rejects `--person-field` as an unknown option, as for `--label`.
 
 ## Backups for app consumers (experimental v1)
 

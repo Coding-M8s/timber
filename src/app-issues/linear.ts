@@ -90,11 +90,25 @@ async function cycle(ctx: ListContext, token: string, team: string, summary: Sum
 async function listed(ctx: ListContext, token: string, kind: "assigned" | "open", team: string | undefined, summary: Summarize): Promise<IssueList> {
   // The label travels as a variable, so it is never read as query syntax. Linear matches it without case.
   const label = kind === "open" && ctx.label !== null ? { labels: { name: { eqIgnoreCase: ctx.label } } } : {};
-  const filter = { state: { type: { nin: closedTypes } }, ...teamFilter(team), ...label };
+  // The status travels as a variable too. The same request asks whether the team has a state of that
+  // name, so a misspelled status fails instead of looking like no work.
+  const status = kind === "open" ? ctx.status : null;
+  const filter = { state: { type: { nin: closedTypes }, ...(status === null ? {} : { name: { eqIgnoreCase: status } }) }, ...teamFilter(team), ...label };
   const query = kind === "assigned"
     ? `query TimberLinearAssigned($first: Int!, $filter: IssueFilter) { viewer { assignedIssues(first: $first, orderBy: updatedAt, filter: $filter) { pageInfo { hasNextPage } nodes { ${issueFields} } } } }`
-    : `query TimberLinearOpen($first: Int!, $filter: IssueFilter) { issues(first: $first, orderBy: createdAt, filter: $filter) { pageInfo { hasNextPage } nodes { ${issueFields} } } }`;
-  const body = await graphql(ctx, token, query, { first: ctx.limit, filter });
+    : status === null
+      ? `query TimberLinearOpen($first: Int!, $filter: IssueFilter) { issues(first: $first, orderBy: createdAt, filter: $filter) { pageInfo { hasNextPage } nodes { ${issueFields} } } }`
+      : `query TimberLinearOpenStatus($first: Int!, $filter: IssueFilter, $team: String!, $status: String!) {
+      states: workflowStates(first: 1, filter: { team: { key: { eq: $team } }, name: { eqIgnoreCase: $status } }) { nodes { id } }
+      issues(first: $first, orderBy: createdAt, filter: $filter) { pageInfo { hasNextPage } nodes { ${issueFields} } } }`;
+  const body = await graphql(ctx, token, query, status === null ? { first: ctx.limit, filter } : { first: ctx.limit, filter, team, status });
+  if (status !== null) {
+    const states = data(z.object({ states: z.object({ nodes: z.array(z.unknown()) }) })).safeParse(body);
+    if (!states.success) throw unusable("linear");
+    if (states.data.data.states.nodes.length === 0) {
+      throw new IssueReadFailure("not-found", "Linear has no workflow state with the --status name in [linear].team; check its spelling.");
+    }
+  }
   const parsed = kind === "assigned"
     ? data(z.object({ viewer: z.object({ assignedIssues: connection }) })).safeParse(body)
     : data(z.object({ issues: connection })).safeParse(body);

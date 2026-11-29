@@ -1288,6 +1288,17 @@ name. All three match without case. Every listed issue carries `labels: string[]
 it has none and `null` when they could not be read. See
 [open issues with a label](ide-contract.md#open-issues-with-a-label).
 
+`timber __app-issues open --status <name>` keeps only the open issues in one
+status, with the same name rules as `--label`, combinable with it; `--status`
+with another list is a usage error. Jira adds `status = "<name>"` as one
+escaped JQL string, Linear filters on the workflow state name, and GitHub
+reads the Status field of `[github].project` (`not-configured` without one)
+and reports each issue's option as `projectStatus`. A status the tracker does
+not know is `not-found`. `--person-field <name>`, up to five times on every
+list, reports each named person field as `personFields`; only Jira has such
+fields. See [open issues in a status](ide-contract.md#open-issues-in-a-status)
+and [person fields](ide-contract.md#person-fields).
+
 ## Default issue tracker
 
 Optional `default_tracker = "github"`, `"linear"`, `"jira"`, or `"none"` selects
