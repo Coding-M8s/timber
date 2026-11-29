@@ -54,10 +54,10 @@ const signIn = {
   bitbucket: "No usable Bitbucket login. Run timber setup to save an Atlassian email and Bitbucket API token, or set BITBUCKET_EMAIL and BITBUCKET_API_TOKEN.",
 } as const;
 
-class NoRemote extends Error {}
+export class NoRemote extends Error {}
 
 /** The saved base's remote, as `timber pr` uses it; without a saved remote branch, the selected remote. */
-function baseRemote(repository: RepositoryContext, config: RepositoryConfig, saved: BaseAssociationRead): string {
+export function baseRemote(repository: RepositoryContext, config: RepositoryConfig, saved: BaseAssociationRead): string {
   if (saved.kind === "assigned" && saved.ref.startsWith("refs/remotes/")) {
     const split = splitRemote(repository, saved.ref.slice("refs/remotes/".length));
     if (split) return split.remote;

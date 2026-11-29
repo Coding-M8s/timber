@@ -43,6 +43,7 @@ timber __app-arena list
 timber __app-arena launch '<arena>' --attempt '<label>'
 timber __app-bot list
 timber __app-bot new -- '<template>' '<name>'
+timber __app-bot verify -- '<name>' '/absolute/worktree path'
 timber arena new '<name>' --prompt-file /private/temp/task.txt --tool codex --runs 2 --no-editor --no-agent --result-file /private/temp/arena.json
 timber arena pick '<arena>' --inspect --json
 timber arena pick '<arena>' --winner '<label>' --result-file /private/temp/pick.json
@@ -1877,8 +1878,9 @@ it; repeat none of them. Every record has `schemaVersion: 1`; reject other
 versions and ignore unknown fields. Run each command in any worktree of the
 repository with stdin closed. Bot files are always those in the primary
 checkout's working tree, `<primaryWorktreeRoot>/.timber/bots/<name>.md`, since
-that is the text a person approves. Neither command prompts, takes a lock,
-changes a ref, or contacts a tracker, and neither shows the first-use hint.
+that is the text a person approves. No command prompts or changes a ref, and
+none shows the first-use hint. `list` and `new` contact no
+tracker; `verify` reads GitHub and fetches from the base remote.
 
 ### Listing bots
 
@@ -1969,6 +1971,61 @@ It fails for an unknown template, an invalid name, an existing bot, a folder
 that already holds 100 bot files, or a `.timber` or `.timber/bots` that is not
 a real folder (a symbolic link is never followed). Read `__app-bot list` again
 after a create; every template is a valid bot.
+
+### Verifying a merged pull request
+
+A bot's work is done only after its pull request merged and every file it
+changed landed as expected. `timber __app-bot verify <name> <worktree>` checks
+that for the pull request of one worktree, named by absolute path or exact
+branch. `<name>` must be a valid bot in `.timber/bots`; a missing or invalid
+bot fails before GitHub is contacted. It prints one `BotVerifyRecord` plus
+newline to stdout and exits 1 only when the outcome is `failed`.
+
+```ts
+type BotVerifyRecord = {
+  schemaVersion: 1;
+  outcome: "verified" | "mismatch" | "not-merged" | "failed";
+  pullRequest: { number: number; url: string; mergeCommit: string | null } | null;
+  mismatched: { path: string; expected: "content" | "deleted" }[]; // sorted by path; empty unless mismatch
+  diagnostic: string | null;  // terminal-safe text, not a stable code; non-null only when failed
+};
+```
+
+- The pull request is looked up in the repository of the worktree's saved
+  base remote (the selected remote otherwise), as `__app-reviewers` picks it,
+  from the worktree's branch on its upstream's github.com repository (the
+  base repository otherwise). An open one wins; otherwise the newest, as on
+  the `__app-pr` card. Only github.com is supported; a Bitbucket remote fails.
+- `not-merged`: there is no pull request (`pullRequest` is `null`), or it is
+  open or closed without merging (`mergeCommit` is `null`). Poll again later.
+- For a merged pull request Timber fetches `mergeCommit` by its object ID,
+  with the base history behind it, and `refs/pull/<number>/head` from the base
+  remote into the object store only: no ref, tracking ref, or `FETCH_HEAD`
+  changes, and no automatic maintenance starts. A base branch deleted since
+  the merge does not matter. When both commits are already present it does
+  not fetch. It then compares, for every
+  path GitHub lists as changed (and the old path of a rename), the tree entry
+  (mode and object) at the pull request's head with the one at `mergeCommit`.
+  Merge commits, squash merges, and rebase merges all verify this way.
+- A path that differs is `mismatched`: `expected: "deleted"` when the head has
+  no such path but the merge commit does, `"content"` otherwise. When a branch
+  was behind its base and the base also changed a changed file, the merged file
+  differs from the head even though nothing was lost. Timber then rebuilds the
+  merge it expected with `git merge-tree` from the base just before the merge
+  (the merge commit's first parent, or as many commits back as the pull
+  request had, for a rebase merge) and the head; when that merges cleanly and
+  its whole tree equals the tree of `mergeCommit`, the outcome is `verified`.
+  It never guesses: a conflicted merge, or a configured custom merge driver,
+  leaves `mismatch`, and the paths reported are those that differ from the
+  head.
+- `failed` covers a missing or invalid bot, an unknown worktree, a remote
+  that is not on github.com, no usable GitHub login, a GitHub error, a fetch
+  failure (such as a remote that no longer holds the merge commit), and a file
+  list GitHub cannot give whole (more than 3,000 files, or fewer listed than
+  the pull request changed). `pullRequest` is filled when it was read before
+  the failure.
+- Time limits: the GitHub reads share 30 seconds and the fetch has its own 120
+  seconds, so one run may take about two and a half minutes.
 
 As for `__app-arena`, a usage error (an unknown action, a wrong number of
 operands, or an operand Commander reads as an option, such as a name starting
