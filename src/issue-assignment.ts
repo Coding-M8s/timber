@@ -1,7 +1,7 @@
-import { assignGithubIssue, checkGithubConnection } from "./github/client";
+import { assignGithubIssue, checkGithubConnection, unassignGithubIssue } from "./github/client";
 import type { GithubRepository } from "./github/repository";
-import { assignJiraIssue, checkJiraConnection, jiraRuntime } from "./jira/client";
-import { assignLinearIssue, checkLinearConnection, linearRuntime } from "./linear/client";
+import { assignJiraIssue, checkJiraConnection, jiraRuntime, unassignJiraIssue } from "./jira/client";
+import { assignLinearIssue, checkLinearConnection, linearRuntime, unassignLinearIssue } from "./linear/client";
 import type { LinkedTracker } from "./git/issue-link";
 import type { JiraConfig, TrackerUser } from "./types";
 
@@ -65,4 +65,11 @@ export async function assignIssue(target: AssignTarget, me: TrackerUser, replace
   if (target.tracker === "github") return assignGithubIssue(target.repository, target.number, me.id, replace);
   if (target.tracker === "jira") return assignJiraIssue(target.config, target.key, me.id, jiraRuntime(target.commonGitDir));
   return assignLinearIssue(target.id ?? target.key, me.id, linearRuntime(target.commonGitDir));
+}
+
+/** Undo `assignIssue` without `replace`: remove `me`, keeping anyone else on GitHub. */
+export async function unassignIssue(target: AssignTarget, me: TrackerUser): Promise<void> {
+  if (target.tracker === "github") return unassignGithubIssue(target.repository, target.number, me.id);
+  if (target.tracker === "jira") return unassignJiraIssue(target.config, target.key, jiraRuntime(target.commonGitDir));
+  return unassignLinearIssue(target.id ?? target.key, linearRuntime(target.commonGitDir));
 }

@@ -1307,6 +1307,11 @@ everything first and writes nothing when the status cannot be reached or a
 field cannot be written. See
 [issue updates](ide-contract.md#issue-updates-for-app-consumers-experimental-v1).
 
+`timber __app-bot check <name>` lists the open issues a bot may take, and
+`timber __app-bot take <name> <key>` claims one and creates its worktree, with
+no setup hooks, editor, or agent. See
+[bots for app consumers](ide-contract.md#bots-for-app-consumers-experimental-v1).
+
 ## Default issue tracker
 
 Optional `default_tracker = "github"`, `"linear"`, `"jira"`, or `"none"` selects

@@ -168,3 +168,15 @@ export async function assignLinearIssue(issue: string, userId: string, runtime: 
       if (!parsed.data.success || parsed.data.issue?.assignee?.id !== userId) throw new Error("Linear did not assign the issue.");
     }, undefined, false, assignWording);
 }
+
+/** Leave one issue unassigned. `issue` is Linear's issue ID, or the key. */
+export async function unassignLinearIssue(issue: string, runtime: LinearRuntime = defaultRuntime): Promise<void> {
+  if (!/^[A-Za-z0-9-]{1,64}$/u.test(issue)) throw new Error("Invalid Linear issue ID.");
+  await request("mutation TimberLinearUnassign($id: String!) { issueUpdate(id: $id, input: { assigneeId: null }) { success issue { assignee { id } } } }",
+    { id: issue }, runtime, data => {
+      const parsed = z.object({ success: z.boolean(), issue: z.object({ assignee: z.object({ id: z.string() }).nullable() }).nullable() })
+        .safeParse(data.issueUpdate);
+      if (!parsed.success) throw assignWording.malformed();
+      if (!parsed.data.success || parsed.data.issue?.assignee !== null) throw new Error("Linear did not unassign the issue.");
+    }, undefined, false, assignWording);
+}

@@ -54,7 +54,7 @@ test("list reports one invalid file beside valid ones with its error, and change
     expect(record).toMatchObject({ schemaVersion: 1, outcome: "found", diagnostic: null });
     expect(record.bots.map((bot: { name: string }) => bot.name)).toEqual(["alpha", "zeta"]);
     expect(record.bots[0]).toEqual({ name: "alpha", path: join(bots(primary), "alpha.md"),
-      digest: sha256(VALID.replace("label: bot:bug", "colum: Ready")), settings: null,
+      digest: sha256(VALID.replace("label: bot:bug", "colum: Ready")), settings: null, workflowDigest: "",
       error: 'Unknown key "colum" in trigger. Use label, column, field.' });
     expect(record.bots[1]).toMatchObject({ name: "zeta", path: join(bots(primary), "zeta.md"), digest: sha256(VALID), error: null,
       settings: { name: "zeta", level: "start", trigger: { label: "bot:bug" }, instructions: "Fix it." } });
@@ -109,7 +109,7 @@ test.skipIf(windows)("list never follows a symbolic link to a bot file or folder
     await mkdir(bots(primary), { recursive: true });
     await symlink(secret, join(bots(primary), "linked.md"));
     const { record } = await app(primary)("list");
-    expect(record.bots).toEqual([{ name: "linked", path: join(bots(primary), "linked.md"), digest: "", settings: null,
+    expect(record.bots).toEqual([{ name: "linked", path: join(bots(primary), "linked.md"), digest: "", settings: null, workflowDigest: "",
       error: "The bot file is not a regular file; a symbolic link is not followed." }]);
 
     await rm(join(primary, ".timber"), { recursive: true });
@@ -196,7 +196,7 @@ test("an unknown action or wrong operand count is a usage error", async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "timber bot ")));
   try {
     const context: CommandContext = { cwd: directory, io: { stdout() {}, stderr() {} } };
-    await expect(runAppBot("check", [], context)).rejects.toThrow("Unknown __app-bot action");
+    await expect(runAppBot("nope", [], context)).rejects.toThrow("Unknown __app-bot action");
     await expect(runAppBot("list", ["x"], context)).rejects.toThrow("takes no arguments");
     await expect(runAppBot("new", ["planner"], context)).rejects.toThrow("new <template> <name>");
   } finally {
@@ -264,7 +264,7 @@ test.skipIf(windows)("list refuses a symbolic link .timber/bots and a FIFO bot f
     await mkdir(bots(primary), { recursive: true });
     await execa("mkfifo", [join(bots(primary), "pipe.md")]);
     const { record } = await app(primary)("list");
-    expect(record.bots).toEqual([{ name: "pipe", path: join(bots(primary), "pipe.md"), digest: "", settings: null,
+    expect(record.bots).toEqual([{ name: "pipe", path: join(bots(primary), "pipe.md"), digest: "", settings: null, workflowDigest: "",
       error: "The bot file is not a regular file; a symbolic link is not followed." }]);
 
     await rm(bots(primary), { recursive: true });

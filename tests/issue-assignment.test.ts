@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { assignGithubIssue, resolveGithubTicket } from "../src/github/client";
-import { assignJiraIssue, checkJiraConnection, resolveJiraTicket } from "../src/jira/client";
+import { assignGithubIssue, resolveGithubTicket, unassignGithubIssue } from "../src/github/client";
+import { assignJiraIssue, checkJiraConnection, resolveJiraTicket, unassignJiraIssue } from "../src/jira/client";
 import type { JiraRuntime } from "../src/jira/client";
-import { assignLinearIssue, checkLinearConnection, resolveLinearTicket } from "../src/linear/client";
+import { assignLinearIssue, checkLinearConnection, resolveLinearTicket, unassignLinearIssue } from "../src/linear/client";
 import { planAssignment } from "../src/issue-assignment";
 
 const secret = "canary-secret";
@@ -143,4 +143,32 @@ test("Linear assignment updates the assignee and checks Linear's answer", async 
   }
   expect(await message(assignLinearIssue("ENG-1", "user-1", { ...linearRuntime(() => new Promise(() => {})), timeoutMs: 10 })))
     .toBe("Linear assignment timed out.");
+});
+
+test("unassigning removes only the account, and checks the tracker's answer", async () => {
+  const github = recorder(() => Response.json({ assignees: [{ login: "someone" }] }));
+  await unassignGithubIssue(repo, 7, "me", { token: async () => secret, fetch: github.fetch, timeoutMs: 100 });
+  expect(github.calls.map(call => [call.method, call.url, call.body])).toEqual([
+    ["DELETE", "https://api.github.com/repos/team/project/issues/7/assignees", { assignees: ["me"] }]]);
+  expect(await message(unassignGithubIssue(repo, 7, "me", { token: async () => secret, timeoutMs: 100,
+    fetch: async () => Response.json({ assignees: [{ login: "ME" }] }) }))).toBe("GitHub did not unassign the issue.");
+  const refused = await message(unassignGithubIssue(repo, 7, "me", { token: async () => secret, timeoutMs: 100,
+    fetch: async () => Response.json({ message: secret }, { status: 403 }) }));
+  expect(refused).toContain("unassignment");
+  expect(refused).not.toContain(secret);
+
+  const jira = recorder(() => new Response(null, { status: 204 }));
+  await unassignJiraIssue(jiraConfig, "ENG-1", jiraRuntime(jira.fetch));
+  expect(jira.calls.map(call => [call.method, call.url, call.body])).toEqual([
+    ["PUT", "https://example.atlassian.net/rest/api/3/issue/ENG-1/assignee", { accountId: null }]]);
+  expect(await message(unassignJiraIssue(jiraConfig, "ENG-1", jiraRuntime(async () => new Response(null, { status: 403 }))))).toContain("unassignment");
+
+  const linear = recorder(() => Response.json({ data: { issueUpdate: { success: true, issue: { assignee: null } } } }));
+  await unassignLinearIssue("ENG-1", linearRuntime(linear.fetch));
+  const body = linear.calls[0]!.body as { query: string; variables: unknown };
+  expect(body.query).toStartWith("mutation TimberLinearUnassign(");
+  expect(body.query).toContain("assigneeId: null");
+  expect(body.variables).toEqual({ id: "ENG-1" });
+  expect(await message(unassignLinearIssue("ENG-1", linearRuntime(async () =>
+    Response.json({ data: { issueUpdate: { success: true, issue: { assignee: { id: "user-1" } } } } }))))).toBe("Linear did not unassign the issue.");
 });

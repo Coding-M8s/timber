@@ -46,6 +46,8 @@ timber __app-arena launch '<arena>' --attempt '<label>'
 timber __app-bot list
 timber __app-bot new -- '<template>' '<name>'
 timber __app-bot verify -- '<name>' '/absolute/worktree path'
+timber __app-bot check --skip '<key>' -- '<name>'
+timber __app-bot take --digest '<hex>' --workflow-digest '<hex>' -- '<name>' '<key>'
 timber arena new '<name>' --prompt-file /private/temp/task.txt --tool codex --runs 2 --no-editor --no-agent --result-file /private/temp/arena.json
 timber arena pick '<arena>' --inspect --json
 timber arena pick '<arena>' --winner '<label>' --result-file /private/temp/pick.json
@@ -2072,9 +2074,10 @@ it; repeat none of them. Every record has `schemaVersion: 1`; reject other
 versions and ignore unknown fields. Run each command in any worktree of the
 repository with stdin closed. Bot files are always those in the primary
 checkout's working tree, `<primaryWorktreeRoot>/.timber/bots/<name>.md`, since
-that is the text a person approves. No command prompts or changes a ref, and
-none shows the first-use hint. `list` and `new` contact no
-tracker; `verify` reads GitHub and fetches from the base remote.
+that is the text a person approves. No command prompts or shows the first-use
+hint. `list` and `new` contact no tracker; `verify` reads GitHub and fetches
+from the base remote; `check` reads the tracker; and `take` is the only command
+that writes the tracker or creates a branch and worktree.
 
 ### Listing bots
 
@@ -2092,8 +2095,8 @@ type BotListRecord = {
 };
 
 type BotEntry =
-  | { name: string; path: string; digest: string; settings: BotSettings; error: null }
-  | { name: string; path: string; digest: string; settings: null; error: string };
+  | { name: string; path: string; digest: string; workflowDigest: string; settings: BotSettings; error: null }
+  | { name: string; path: string; digest: string; workflowDigest: string; settings: null; error: string };
 
 type BotSettings = {
   name: string;                            // the file name without .md
@@ -2121,8 +2124,17 @@ type BotSettings = {
 
 - `path` is absolute. `digest` is the lowercase hex SHA-256 of the file's exact
   bytes, the same bytes `settings` came from; it is `""` when the file could
-  not be read (too large, a symbolic link, an invalid name). The approval
-  digest adds the workflow's agent command to it app-side.
+  not be read (too large, a symbolic link, an invalid name).
+- `workflowDigest` is the lowercase hex SHA-256 of what `.timber.toml` adds
+  when the bot runs: the workflow's name, the agent `timber open --agent`
+  would fall back to (the workflow's `agent`, else the configured `[agent]`
+  command and arguments), the repository's `[hooks] post_create`, and the
+  workflow's `post_create`. A
+  change to any of them changes it, also for bots that name no workflow,
+  since ordinary hooks run for every worktree. It is `""` for an invalid
+  entry, for a workflow `.timber.toml` does not define, and when the settings
+  cannot be read. Treat both digests as opaque: approve the pair, and pass
+  both to `take`, which refuses when either no longer matches.
 - An entry with `error` is invalid and must never run; show the error. It is
   terminal-safe text, not a stable code, and never quotes the file's YAML, but
   it may name a key, field, or placeholder from it, cut short. `name` of an
@@ -2221,8 +2233,121 @@ type BotVerifyRecord = {
 - Time limits: the GitHub reads share 30 seconds and the fetch has its own 120
   seconds, so one run may take about two and a half minutes.
 
+### Checking a bot
+
+`timber __app-bot check <name> [--skip <key>]...` lists the open issues a
+valid bot may take, or, for a `notify` bot, the issues that match. It reads the
+tracker and changes nothing. It prints one `BotCheckRecord` plus newline and
+exits 1 only when the outcome is `failed`.
+
+```ts
+type BotCheckRecord = {
+  schemaVersion: 1;
+  bot: string;                 // the name as given, made terminal-safe
+  digest: string;              // as in BotEntry; "" when the bot could not be read
+  workflowDigest: string;      // as in BotEntry
+  outcome: "found" | "none" | "failed";
+  candidates: BotIssue[];      // issues take may claim, newest first; [] for notify
+  matches: BotIssue[];         // notify only: matching issues, newest first
+  skipped: { key: string; reason: "claimed" | "skip-list" | "closed" }[]; // newest first
+  truncated: boolean;          // more matching issues than the 100 read
+  reason: "offline" | "sign-in-needed" | "not-configured" | "not-found" | "forbidden" | "failed" | null; // non-null only when failed
+  diagnostic: string | null;   // terminal-safe text, not a stable code; non-null only when failed
+};
+type BotIssue = { key: string; title: string; url: string }; // key: a GitHub number without #, or a Jira or Linear key
+```
+
+- The tracker is the bot's `tracker`, otherwise the repository's
+  `default_tracker` (`not-configured` without either). Timber reads it as
+  `__app-issues open --label <trigger.label> --status <trigger.column>
+  --limit 100`, with `--person-field` for `trigger.field` and a claim field,
+  so the same settings, time limit, and failure reasons apply.
+- An issue whose `trigger.field` does not hold the signed-in account
+  (`me` is not `true`) does not match and is not listed anywhere.
+- `claimed`: a worktree of this repository is linked to the issue; someone
+  other than the signed-in account is assigned; or the claim is set, which
+  means the claim label is on the issue, or the claim field holds anyone. With
+  `claim: assignee`, any assignee counts, the account included, so a taken
+  issue is never offered again. What Timber cannot read (labels, the field,
+  whether an assignee is the account) counts as claimed.
+- `skip-list`: an unclaimed issue whose key is among the `--skip` keys, given
+  in the tracker's key form (`12` or `#12` on GitHub, any case on Jira and
+  Linear). At most 100 keys; an invalid key fails the check.
+- `found` means at least one candidate or match; `none` otherwise.
+- `trigger.field` and `claim: { field }` read Jira person fields, so a bot on
+  GitHub or Linear with either fails before any request. A missing or
+  invalid bot, or a workflow `.timber.toml` does not define, also fails
+  before any request.
+
+### Taking an issue
+
+`timber __app-bot take <name> <key> --digest <hex> --workflow-digest <hex>`
+claims one issue for a `stage`, `start`, or `pr` bot and creates its worktree.
+Run it inside the repository's turn, as New worktree, once per free slot. It
+runs no setup hook, editor, or agent. It prints one `BotTakeRecord` plus
+newline and exits 1 only when the outcome is `failed`.
+
+```ts
+type BotTakeRecord = {
+  schemaVersion: 1;
+  bot: string;                 // the name as given, made terminal-safe
+  key: string;                 // as checked, as in BotIssue; the given text cleaned when it is invalid
+  outcome: "taken" | "already-claimed" | "stale-digest" | "failed";
+  worktree: { path: string; branch: string } | null; // set on taken, and on failed after the worktree was created
+  setupSkipped: boolean;       // the worktree has setup hooks that take did not run
+  update: IssueUpdateRecord | null; // the claimed event; null when it writes nothing
+  released: boolean;           // take removed its own claim after a failure
+  diagnostic: string | null;   // terminal-safe text, not a stable code; null when taken or already-claimed
+};
+```
+
+In order:
+
+1. `--digest` and `--workflow-digest` are required, each 64 lowercase hex
+   characters, from the approved `BotEntry`. When either no longer matches the
+   bot file or `.timber.toml`, the outcome is `stale-digest` and nothing is
+   read from the tracker, written, or created. Approve again first.
+2. The issue is read again with the check's list. It must still be open and
+   match; otherwise `failed`, with nothing written (an issue past the 100
+   newest matches cannot be taken either). When it is claimed by the check's
+   rules, the outcome is `already-claimed` and nothing is written.
+3. The claim, through `__app-issue-update`: the claim label is added, or the
+   claim field is set to `me`; for `claim: assignee`, the issue's assignees
+   are read again and the signed-in account is added only when there are
+   none, otherwise `already-claimed`. `claim: none` writes nothing. A claim the
+   tracker refuses is `failed` with nothing created. A claim write that timed
+   out (`reason: "offline"` in `__app-issue-update`) or an assignment that
+   failed may still have landed, so take tries to remove it, and reports
+   `released: true` when that worked. Between two machines,
+   the same second's race is accepted: both may claim a label or field, and
+   on GitHub both may be added as assignees.
+4. The worktree, as `timber new <issue>` without prompts: the generated
+   branch name (shortened to `max_generated_branch_name_length` without
+   asking), the configured base, the saved base, and the issue link. An
+   existing branch of that name, locally or on a remote, refuses. When the
+   creation fails, take removes its own claim (label off, field cleared, the
+   account unassigned) and reports `released: true` when that worked. When the
+   saved base or the issue link cannot be written after creation, the outcome
+   is `failed`, `worktree` names the worktree, which is kept, and the claim is
+   still released.
+5. The `claimed` event, as one `__app-issue-update` with the column, fields,
+   and comment. Timber fills the placeholders: `{bot}`, `{issue.key}` (as in
+   `key`), `{worktree.branch}`, `{machine}` (the host name), and `{pr.url}` as
+   `""`. A comment left blank once filled is not sent; a filled text over
+   4,000 characters fails the event. The event's outcome is in `update`, and a
+   failed event does not undo the take: the outcome stays `taken`.
+
+When `setupSkipped` is true, run `timber open --setup --workflow <name> --
+<path>` (without `--workflow` when the bot names none) in a terminal the person
+can see before starting the agent. A bot whose tracker is not Jira fails for a
+field trigger or claim as in check, and a `notify` bot fails, before any
+request. Time limits: each read and each tracker write (the claim, the event,
+a release) has its own, so one take may take about two minutes; a take the
+app stops mid-way may leave its claim, so put that issue on the skip list.
+
 As for `__app-arena`, a usage error (an unknown action, a wrong number of
-operands, or an operand Commander reads as an option, such as a name starting
-with `-`) prints a message to stderr and exits 1 with no record. Pass the
+operands, an option another action does not take, or an operand Commander
+reads as an option, such as a name starting with `-`) prints a message to
+stderr and exits 1 with no record. Pass the
 template and name after `--` to be safe:
 `timber __app-bot new -- '<template>' '<name>'`.
