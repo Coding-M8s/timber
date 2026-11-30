@@ -305,6 +305,36 @@ so the app chooses which agent starts. Read only `*.json` regular files, once,
 and delete them; dot-files are still being written. Treat every field as
 untrusted: open a session only in a worktree the app already lists.
 
+### Leaving setup to the app
+
+An app that runs setup in its own session sets `TIMBER_APP_HANDOFF_SETUP=1`
+beside `TIMBER_APP_HANDOFF`. Only the exact value `1` opts in; anything else,
+or an older app that does not set it, keeps setup in the invoking terminal, so
+setup is never lost. With both set, a handoff that creates a worktree skips the
+configured setup scripts as `--no-setup` would, still starts the editor, and
+then writes the record with a `setup` field:
+
+```json
+{
+  "schemaVersion": 1,
+  "command": "new",
+  "repository": { "primaryWorktreeRoot": "/abs/repo" },
+  "worktree": { "path": "/abs/repo-worktrees/feature", "branch": "feature" },
+  "agent": true,
+  "setup": { "skipped": true, "workflow": null }
+}
+```
+
+`setup` is present only when configured scripts (repository `post_create` hooks
+or the picked workflow's) were skipped for the app. `workflow` is the
+`--workflow` name of the invocation, or null. Run them with
+`timber open --setup --no-editor --no-agent [--workflow <name>] -- <path>` in
+the new worktree's setup session, so the editor and agent do not start twice. Without the field there is nothing to run: no scripts are configured,
+the user passed `--no-setup`, or setup already ran in the terminal.
+`schemaVersion` stays 1, since the field is optional. Editor-owned terminals,
+opening an existing worktree, and runs without an interactive terminal are
+unaffected.
+
 ## Saved base
 
 An app can show which base each worktree rebases onto and is cleaned up against

@@ -41,8 +41,9 @@ const appHandoff = (process.argv[2] === "new" || process.argv[2] === "open")
   && !process.argv.slice(3).some(argument => argument === "--result-file" || argument.startsWith("--result-file=")
     || argument === "-h" || argument === "--help")
   ? await (async () => {
-    const { APP_HANDOFF_VARIABLE, resolveAppHandoff } = await import("./app-handoff");
-    return resolveAppHandoff({ value: process.env[APP_HANDOFF_VARIABLE], interactive, uid: process.getuid?.() },
+    const { APP_HANDOFF_SETUP_VARIABLE, APP_HANDOFF_VARIABLE, resolveAppHandoff } = await import("./app-handoff");
+    return resolveAppHandoff({ value: process.env[APP_HANDOFF_VARIABLE], setup: process.env[APP_HANDOFF_SETUP_VARIABLE],
+      interactive, uid: process.getuid?.() },
       { stderr: text => { process.stderr.write(text); } });
   })()
   : null;

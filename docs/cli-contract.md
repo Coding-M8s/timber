@@ -1817,7 +1817,11 @@ app watches. When it is set, stdin and stdout are terminals and CI is off, a
 the agent in the invoking terminal, so the app opens the worktree's session:
 its own first saved agent when Timber would have started one, else a shell.
 Setup and editor startup still run first, in the invoking terminal, with
-their usual failures. Orca integration takes precedence. An `open` of a worktree
+their usual failures, unless the app also sets `TIMBER_APP_HANDOFF_SETUP` to
+exactly `1`. Then configured setup scripts are skipped as with `--no-setup`,
+without the skipped-setup notice, and left to the app; only the editor runs
+first. An explicit `--no-setup` still means no setup. Orca integration takes
+precedence. An `open` of a worktree
 that already existed, a run with `--result-file`, and every noninteractive run,
 behave as above.
 
@@ -1831,10 +1835,13 @@ The handoff writes one record, `<millis>-<pid>-<random>.json`, mode 0600,
 renamed into place after a temporary dot-file so the app never reads it half
 written. See the [record](ide-contract.md#handing-off-from-app-terminals-experimental-v1).
 Success prints `Opening <path> in the Timber app.` (with `with its agent` when
-one was wanted) and returns 0. A write failure returns 1, retains the
-worktree, never starts the agent in place, and names the retry
+one was wanted) and returns 0. When setup was left to the app, a second line
+says `Setup will run in the Timber app.` A write failure returns 1, retains the
+worktree, never starts the agent or setup in place, and names the retry
 `timber open --agent --no-editor -- '<absolute-worktree-path>'` when an agent
-was wanted.
+was wanted. When setup was left to the app, the write failure and an editor
+failure before the handoff end with a line of their own:
+`Setup has not run. Run it with: timber open --setup [--workflow <name>] -- '<absolute-worktree-path>'`.
 
 ## Guided configuration (TIM-18)
 

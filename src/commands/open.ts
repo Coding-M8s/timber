@@ -1,4 +1,4 @@
-import { handOffToApp } from "../app-handoff";
+import { handOffToApp, leavesSetupToApp, withSetupNotRun } from "../app-handoff";
 import { reportAgentResult, resolveAgentCommand } from "../agent";
 import type { CommandHandlers, CommandServices } from "../services";
 import type { Branch, OpenTarget, RepositoryContext, Worktree } from "../types";
@@ -231,7 +231,9 @@ export function createOpenHandler(
       return;
     }
 
-    if (runsSetup && hasSetup) {
+    // Only a worktree this run created moves to the Timber app, so only its setup can be left to an app that runs it.
+    const setupInApp = { left: created && leavesSetupToApp(context.appHandoff, hasSetup, runsSetup), workflow: workflowName };
+    if (runsSetup && hasSetup && !setupInApp.left) {
       await services.runSetup(repository, worktree, config, context.io,
         workflowName ?? undefined, workflow?.postCreate);
     }
@@ -240,13 +242,16 @@ export function createOpenHandler(
     const editor = await services.launchEditor(worktree, editorConfig, options.editor === false);
     if (editor.kind === "failed") {
       const failure = retryNamingWorkflow(editor, workflowName);
-      context.io.stderr(`error: ${failureWithRetry(failure.message, failure.retryCommand, worktree.path, `--editor${workflowRetryFlag(workflowName)}`)}\n`);
+      const message = failureWithRetry(failure.message, failure.retryCommand, worktree.path, `--editor${workflowRetryFlag(workflowName)}`);
+      context.io.stderr(`error: ${withSetupNotRun(message, setupInApp, worktree.path)}\n`);
     }
 
     context.io.stdout(`${created ? "Created" : "Opened existing"} worktree at ${safeDisplay(worktree.path)}\n`);
     if (editor.kind === "failed") return;
     // Only a worktree this run created moves to the Timber app; opening an existing one stays here.
-    if (created && context.appHandoff) return handOffToApp(context.appHandoff, "open", repository, worktree, agentCommand !== null, context.io);
+    if (created && context.appHandoff) {
+      return handOffToApp(context.appHandoff, "open", repository, worktree, agentCommand !== null, setupInApp, context.io);
+    }
     if (agentCommand === null) return;
     return reportAgentResult(await services.launchAgent(worktree, agentCommand), worktree, context.io, workflowName);
   };

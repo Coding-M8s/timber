@@ -1,4 +1,4 @@
-import { handOffToApp } from "../app-handoff";
+import { handOffToApp, leavesSetupToApp, withSetupNotRun } from "../app-handoff";
 import { reportAgentResult } from "../agent";
 import { FormattedError, failureWithRetry, retryNamingWorkflow, safeDiagnostic, safeDisplay, shellQuoteForDisplay, workflowRetryFlag } from "../display";
 import type { CommandContext, CommandHandlers, CommandServices, OpenOptions } from "../services";
@@ -319,7 +319,9 @@ export function createNewHandler(services: NewServices): CommandHandlers["new"] 
       return;
     }
 
-    if (hasSetup && options.setup !== false) {
+    // An app that runs setup itself gets it in its own session in the new worktree.
+    const setupInApp = { left: leavesSetupToApp(context.appHandoff, hasSetup, options.setup !== false), workflow: options.workflow };
+    if (hasSetup && options.setup !== false && !setupInApp.left) {
       await services.runSetup(repository, worktree, config, context.io,
         options.workflow, workflow?.postCreate);
     }
@@ -328,10 +330,13 @@ export function createNewHandler(services: NewServices): CommandHandlers["new"] 
     const editor = await services.launchEditor(worktree, editorConfig, options.editor === false);
     if (editor.kind === "failed") {
       const failure = retryNamingWorkflow(editor, options.workflow);
-      throw new Error(failureWithRetry(failure.message, failure.retryCommand, worktree.path, `--editor${workflowRetryFlag(options.workflow)}`));
+      throw new FormattedError(withSetupNotRun(failureWithRetry(failure.message, failure.retryCommand, worktree.path,
+        `--editor${workflowRetryFlag(options.workflow)}`), setupInApp, worktree.path));
     }
     // In the Timber app, the app opens the new worktree's session: the agent, or a shell.
-    if (context.appHandoff) return handOffToApp(context.appHandoff, "new", repository, worktree, agentCommand !== null, context.io);
+    if (context.appHandoff) {
+      return handOffToApp(context.appHandoff, "new", repository, worktree, agentCommand !== null, setupInApp, context.io);
+    }
     if (agentCommand === null) return;
     return reportAgentResult(await services.launchAgent(worktree, agentCommand), worktree, context.io, options.workflow);
   };

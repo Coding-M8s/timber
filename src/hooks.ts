@@ -5,8 +5,8 @@ import { retryForDisplay, shellQuoteForDisplay, workflowRetryFlag } from "./disp
 import type { CommandContext, CommandIO } from "./services";
 import type { CleanupOptions, RepositoryConfig, RepositoryContext, Worktree } from "./types";
 
-/** Ordinary paths use POSIX quoting; control characters use a printable Bash command. */
-function retryCommand(path: string, workflow?: string): string {
+/** The command that reruns setup. Ordinary paths use POSIX quoting; control characters use a printable Bash command. */
+export function setupRetryCommand(path: string, workflow?: string): string {
   const flags = `--setup${workflowRetryFlag(workflow)}`;
   return retryForDisplay(path, `timber open ${flags} -- '${path.replaceAll("'", "'\\''")}'`, flags);
 }
@@ -30,14 +30,14 @@ function failureReason(error: unknown): string {
 export function reportSkippedSetup(hasSetup: boolean, skipped: boolean, path: string, workflow: string | null | undefined, context: CommandContext): void {
   if (!hasSetup || !skipped) return;
   context.machine?.setupSkipped();
-  context.io.stdout(`Setup skipped (--no-setup). Run it with: ${retryCommand(path, workflow ?? undefined)}\n`);
+  context.io.stdout(`Setup skipped (--no-setup). Run it with: ${setupRetryCommand(path, workflow ?? undefined)}\n`);
 }
 
 export class SetupFailure extends Error {
   constructor(public readonly step: number, public readonly phase: string, public readonly reason: string, path: string, workflow?: string) {
     super(`${phase === "ordinary" ? "Setup" : "Setup workflow"} post_create step ${step} failed (${reason}). ` +
       `The branch/worktree and setup files are retained at ${displayPath(path)}. ` +
-      `Fix the hook or its prerequisites, then retry all setup steps with: ${retryCommand(path, workflow)}`);
+      `Fix the hook or its prerequisites, then retry all setup steps with: ${setupRetryCommand(path, workflow)}`);
   }
 }
 
