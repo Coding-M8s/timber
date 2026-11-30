@@ -10,6 +10,7 @@ process.env.XDG_STATE_HOME = join(root, "state");
 // Inside a Timber app terminal this names the app's real handoff folder; PTY
 // tests running `new` would otherwise hand their worktrees to the live app.
 delete process.env.TIMBER_APP_HANDOFF;
+delete process.env.TIMBER_APP_HANDOFF_SETUP;
 mkdirSync(join(root, "state/timber"), { recursive: true });
 writeFileSync(join(root, "state/timber/setup-hint-shown"), "1\n");
 process.once("exit", () => { rmSync(root, { recursive: true, force: true }); });

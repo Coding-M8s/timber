@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { lstat, open, rename, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { safeDisplay, shellQuoteForDisplay } from "./display";
+import { setupRetryCommand } from "./hooks";
 import type { CommandIO } from "./services";
 import type { RepositoryContext, Worktree } from "./types";
 
@@ -10,9 +11,13 @@ import type { RepositoryContext, Worktree } from "./types";
  * TIMBER_APP_HANDOFF to a private folder it watches. In an interactive one,
  * `new` and `open` that create a worktree write one record there in place of
  * running the agent in the invoking terminal, and the app opens the worktree's
- * session: the agent, or a shell. Setup and the editor still run here first.
+ * session: the agent, or a shell. The editor still runs here first, and so
+ * does setup unless the app also sets TIMBER_APP_HANDOFF_SETUP to 1, saying it
+ * runs setup itself in its own session.
  */
 export const APP_HANDOFF_VARIABLE = "TIMBER_APP_HANDOFF";
+/** Set to exactly "1" beside TIMBER_APP_HANDOFF by an app that runs setup itself. */
+export const APP_HANDOFF_SETUP_VARIABLE = "TIMBER_APP_HANDOFF_SETUP";
 
 /** The one record a handoff writes. Field names follow the --result-file record. */
 export interface AppHandoffRecord {
@@ -22,15 +27,24 @@ export interface AppHandoffRecord {
   worktree: { path: string; branch: string | null };
   /** Whether Timber would have started its configured agent. The app chooses which agent starts. */
   agent: boolean;
+  /**
+   * Present only when configured setup scripts were skipped for the app to run.
+   * `workflow` is the invocation's --workflow name, or null.
+   */
+  setup?: { skipped: true; workflow: string | null };
 }
 
 export interface AppHandoff {
+  /** Whether the app runs setup itself, so a handoff that creates a worktree skips it here. */
+  readonly setupInApp: boolean;
   /** Write the record once. Throws when it cannot be written. */
   handOff(record: AppHandoffRecord): Promise<void>;
 }
 
 export interface AppHandoffEnvironment {
   value: string | undefined;
+  /** The raw TIMBER_APP_HANDOFF_SETUP value; only "1" opts in. */
+  setup: string | undefined;
   interactive: boolean;
   /** The current user's id, or undefined where the platform has none. */
   uid: number | undefined;
@@ -50,7 +64,7 @@ export async function resolveAppHandoff(environment: AppHandoffEnvironment, io: 
     io.stderr(`warning: ${APP_HANDOFF_VARIABLE} ${problem}; running as outside the Timber app.\n`);
     return null;
   }
-  return { handOff: record => writeRecord(directory, record) };
+  return { setupInApp: environment.setup === "1", handOff: record => writeRecord(directory, record) };
 }
 
 async function folderProblem(directory: string, uid: number | undefined): Promise<string | null> {
@@ -84,24 +98,42 @@ async function writeRecord(directory: string, record: AppHandoffRecord): Promise
   }
 }
 
+/** Whether a handoff that creates a worktree leaves its configured setup to the app. */
+export function leavesSetupToApp(handoff: AppHandoff | undefined, hasSetup: boolean, runsSetup: boolean): boolean {
+  return handoff?.setupInApp === true && hasSetup && runsSetup;
+}
+
+/** Setup the invocation left to the app; `left` is false when it ran here or there was none. */
+interface LeftSetup {
+  left: boolean;
+  workflow: string | null | undefined;
+}
+
+/** A failure after setup was left to the app also names, on a line of its own, the setup that has not run. */
+export function withSetupNotRun(message: string, setup: LeftSetup, path: string): string {
+  return setup.left ? `${message}\nSetup has not run. Run it with: ${setupRetryCommand(path, setup.workflow ?? undefined)}` : message;
+}
+
 /**
  * Hand a worktree to the app and say so. A failure keeps the worktree and
- * never starts the agent here instead: it reports the command that opens it.
- * Answers the exit status.
+ * never starts the agent or setup here instead: it reports the commands that
+ * run them. Answers the exit status.
  */
 export async function handOffToApp(
   handoff: AppHandoff, command: AppHandoffRecord["command"], repository: RepositoryContext, worktree: Worktree,
-  agent: boolean, io: CommandIO,
+  agent: boolean, setup: LeftSetup, io: CommandIO,
 ): Promise<number> {
   try {
     await handoff.handOff({ schemaVersion: 1, command, repository: { primaryWorktreeRoot: repository.primaryWorktreeRoot },
-      worktree: { path: worktree.path, branch: worktree.branch }, agent });
+      worktree: { path: worktree.path, branch: worktree.branch }, agent,
+      ...(setup.left ? { setup: { skipped: true, workflow: setup.workflow ?? null } } : {}) });
   } catch (error) {
     const reason = error instanceof Error && "code" in error ? ` (${String(error.code)})` : "";
     const retry = agent ? ` Start the agent with: timber open --agent --no-editor -- ${shellQuoteForDisplay(worktree.path)}` : "";
-    io.stderr(`error: Could not hand the worktree to the Timber app${reason}. Workspace retained at ${safeDisplay(worktree.path)}.${retry}\n`);
+    io.stderr(`${withSetupNotRun(`error: Could not hand the worktree to the Timber app${reason}. Workspace retained at ${safeDisplay(worktree.path)}.${retry}`, setup, worktree.path)}\n`);
     return 1;
   }
   io.stdout(`Opening ${safeDisplay(worktree.path)} in the Timber app${agent ? " with its agent" : ""}.\n`);
+  if (setup.left) io.stdout("Setup will run in the Timber app.\n");
   return 0;
 }

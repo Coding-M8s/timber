@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
@@ -17,12 +17,20 @@ async function pty(cwd: string, directory: string, args: string[], env: Record<s
   return JSON.parse(result.stdout);
 }
 
-async function configure(primary: string, capture: string) {
+async function configure(primary: string, capture: string, extra: string[] = []) {
   await writeFile(join(primary, ".timber.toml"), [
-    'base_branch = "trunk"', "[agent]", "enabled = true",
+    'base_branch = "trunk"', ...extra, "[agent]", "enabled = true",
     `command = ${JSON.stringify(process.execPath)}`, `args = ${JSON.stringify([stub, "capture", capture])}`,
   ].join("\n"));
 }
+
+async function onlyRecord(folder: string): Promise<Record<string, unknown>> {
+  const names = await readdir(folder);
+  expect(names).toHaveLength(1);
+  return JSON.parse(await readFile(join(folder, names[0]!), "utf8"));
+}
+
+const setupHooks = ["[hooks]", 'post_create = ["touch hook-ran"]', "[workflows.web]", 'post_create = ["touch web-ran"]'];
 
 async function handoffFolder(directory: string): Promise<string> {
   const folder = join(directory, "handoff");
@@ -98,5 +106,57 @@ test.skipIf(!posix)("open of an existing worktree stays in this terminal in the 
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(await readFile(capture, "utf8")).cwd).toBe(tree);
     expect(await readdir(folder)).toEqual([]);
+  });
+});
+
+test.skipIf(!posix)("an app that runs setup gets the created worktree before its setup, which runs only without the opt-in", async () => {
+  await withRepository(async (primary, directory) => {
+    await configure(primary, join(directory, "capture.json"), setupHooks);
+    const folder = await handoffFolder(directory);
+    const app = { TIMBER_APP_HANDOFF: folder, TIMBER_APP_HANDOFF_SETUP: "1" };
+    const trees = join(directory, "primary repo-worktrees");
+
+    const skipped = await pty(primary, directory, ["new", "skipped", "--no-editor"], app);
+    expect(skipped.exitCode).toBe(0);
+    expect(skipped.output).toContain("Setup will run in the Timber app.");
+    expect(skipped.output).not.toContain("Setup skipped");
+    expect(await Bun.file(join(trees, "skipped", "hook-ran")).exists()).toBe(false);
+    expect(await onlyRecord(folder)).toMatchObject({ command: "new", worktree: { path: join(trees, "skipped") }, setup: { skipped: true, workflow: null } });
+    await rm(folder, { recursive: true });
+    await handoffFolder(directory);
+
+    await git(primary, "branch", "opened");
+    const opened = await pty(primary, directory, ["open", "opened", "--no-editor"], app);
+    expect(opened.exitCode).toBe(0);
+    expect(await Bun.file(join(trees, "opened", "hook-ran")).exists()).toBe(false);
+    expect(await onlyRecord(folder)).toMatchObject({ command: "open", setup: { skipped: true, workflow: null } });
+    await rm(folder, { recursive: true });
+    await handoffFolder(directory);
+
+    const here = await pty(primary, directory, ["new", "here", "--no-editor"], { TIMBER_APP_HANDOFF: folder });
+    expect(here.exitCode).toBe(0);
+    expect(await Bun.file(join(trees, "here", "hook-ran")).exists()).toBe(true);
+    expect(await onlyRecord(folder)).not.toHaveProperty("setup");
+  });
+});
+
+test.skipIf(!posix)("an app that runs setup records the picked workflow, and nothing with --no-setup", async () => {
+  await withRepository(async (primary, directory) => {
+    await configure(primary, join(directory, "capture.json"), setupHooks.slice(2));
+    const folder = await handoffFolder(directory);
+    const app = { TIMBER_APP_HANDOFF: folder, TIMBER_APP_HANDOFF_SETUP: "1" };
+    const trees = join(directory, "primary repo-worktrees");
+
+    const web = await pty(primary, directory, ["new", "web", "--workflow", "web", "--no-editor"], app);
+    expect(web.exitCode).toBe(0);
+    expect(await Bun.file(join(trees, "web", "web-ran")).exists()).toBe(false);
+    expect(await onlyRecord(folder)).toMatchObject({ setup: { skipped: true, workflow: "web" } });
+    await rm(folder, { recursive: true });
+    await handoffFolder(directory);
+
+    const none = await pty(primary, directory, ["new", "none", "--workflow", "web", "--no-setup", "--no-editor"], app);
+    expect(none.exitCode).toBe(0);
+    expect(await Bun.file(join(trees, "none", "web-ran")).exists()).toBe(false);
+    expect(await onlyRecord(folder)).not.toHaveProperty("setup");
   });
 });
