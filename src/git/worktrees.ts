@@ -3,6 +3,7 @@ import { samePath } from "../platform/paths";
 import { readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { execa } from "execa";
+import { takeDiscoveredWorktreeList } from "./repository";
 import type { GitReadOptions, RepositoryContext, Worktree, WorktreeInventory, WorktreeStatus } from "../types";
 import { gitCommand } from "../platform/git-command";
 
@@ -231,16 +232,24 @@ export async function inspectWorktree(
   return tree;
 }
 
-/** Read Git's registered paths/branches without visiting worktrees or scanning files. */
+/**
+ * Read Git's registered paths/branches without visiting worktrees or scanning files.
+ * With reuseDiscovery, use the list that discovery of this repository read, if nothing used
+ * it yet. Only a caller that changed nothing and waited on nothing since discovery may ask.
+ */
 export async function listWorktreeInventory(
-  repository: RepositoryContext, options?: GitReadOptions,
+  repository: RepositoryContext, options?: GitReadOptions & { reuseDiscovery?: boolean },
 ): Promise<readonly WorktreeInventory[]> {
-  const result = await runGit(repository.currentWorktreeRoot, ["worktree", "list", "--porcelain", "-z"], options);
-  if (result.exitCode !== 0) {
-    throw new Error("Cannot list Git worktrees; check repository access and that Git is installed.");
+  let output = options?.reuseDiscovery === true ? takeDiscoveredWorktreeList(repository) : undefined;
+  if (output === undefined) {
+    const result = await runGit(repository.currentWorktreeRoot, ["worktree", "list", "--porcelain", "-z"], options);
+    if (result.exitCode !== 0) {
+      throw new Error("Cannot list Git worktrees; check repository access and that Git is installed.");
+    }
+    output = result.stdout;
   }
   const trees: WorktreeInventory[] = [];
-  for (const record of result.stdout.split("\0\0")) {
+  for (const record of output.split("\0\0")) {
     if (!record) continue;
     const fields = record.split("\0");
     const pathField = fields[0];
@@ -299,9 +308,9 @@ export async function mapWithLimit<T, R>(
 /** Git's inventory is authoritative; per-worktree failures remain visible as unknown rows. */
 export async function listWorktrees(
   repository: RepositoryContext,
-  options: { inspectStatus?: boolean; includeIgnored?: boolean; phase?: WorktreeReadPhase } = {},
+  options: { inspectStatus?: boolean; includeIgnored?: boolean; phase?: WorktreeReadPhase; reuseDiscovery?: boolean } = {},
 ): Promise<readonly Worktree[]> {
-  const trees = await listWorktreeInventory(repository);
+  const trees = await listWorktreeInventory(repository, options.reuseDiscovery === true ? { reuseDiscovery: true } : undefined);
   return mapWithLimit(trees, WORKTREE_INSPECTION_LIMIT, tree => inspectWorktree(
     repository, tree, options.phase, options.inspectStatus !== false, options.includeIgnored !== false));
 }

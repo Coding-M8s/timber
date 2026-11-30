@@ -119,3 +119,32 @@ test("unborn branch has a name and remote defaults come only from local Git refs
     ]);
   });
 });
+
+test("remote defaults match symbolic-ref for every kind of remote HEAD", async () => {
+  await withTempDir(async directory => {
+    const repository = join(directory, "repo");
+    await mkdir(repository);
+    await git(repository, "init", "-b", "trunk");
+    await git(repository, "-c", "user.name=Timber Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "init");
+    for (const name of ["origin", "dangling", "plain", "team/fork", "bare-name"]) {
+      await git(repository, "remote", "add", name, join(directory, `${name.replace("/", "-")}.git`));
+    }
+    await git(repository, "update-ref", "refs/remotes/origin/trunk", "HEAD");
+    await git(repository, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+    // A branch named foo/HEAD on origin must not be read as the HEAD of a remote named origin/foo.
+    await git(repository, "update-ref", "refs/remotes/origin/foo/HEAD", "HEAD");
+    await git(repository, "symbolic-ref", "refs/remotes/dangling/HEAD", "refs/remotes/dangling/gone");
+    await git(repository, "update-ref", "refs/remotes/plain/HEAD", "HEAD");
+    await git(repository, "update-ref", "refs/remotes/team/fork/main", "HEAD");
+    await git(repository, "symbolic-ref", "refs/remotes/team/fork/HEAD", "refs/remotes/team/fork/main");
+
+    const expected = await Promise.all((await git(repository, "remote")).split("\n").map(async name => {
+      const result = await execa("git", ["symbolic-ref", "--quiet", `refs/remotes/${name}/HEAD`], { cwd: repository, reject: false });
+      return { name, defaultBranchRef: result.exitCode === 0 ? result.stdout : null };
+    }));
+    expect(expected.map(remote => remote.defaultBranchRef)).toEqual([
+      null, "refs/remotes/dangling/gone", "refs/remotes/origin/trunk", null, "refs/remotes/team/fork/main",
+    ]);
+    expect((await discoverRepository(repository)).remotes).toEqual(expected);
+  });
+});

@@ -1,6 +1,6 @@
-// App and machine-only commands load inside their actions so ordinary commands skip them.
+// App, machine-only, completion and arena parsing code loads inside its actions, so a
+// command such as `ls --json` loads only what it runs.
 import { runMachineCommand } from "./machine";
-import { parseArenaGroups } from "./arena/participants";
 import type { ArenaGroupToken } from "./arena/types";
 import type { ArenaNewOptions, ArenaResumeOptions, ArenaPickOptions } from "./arena/types";
 import { Command, CommanderError } from "commander";
@@ -10,9 +10,6 @@ import type { CommandContext, CommandHandlers, NewOptions, OpenOptions } from ".
 import type { CleanupOptions } from "./types";
 import type { AppIssuesOptions } from "./app-issues/read";
 import type { IssueUpdateOptions } from "./app-issue-update/read";
-import { formatBashCandidate, parseBashCompletion } from "./completion/bash";
-import { completionCandidates } from "./completion/candidates";
-import { completionScript } from "./completion/shells";
 
 function requireSuppressedLaunches(options: { editor?: boolean; agent?: boolean }): void {
   if (options.editor !== false || options.agent !== false) {
@@ -308,7 +305,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
         ...(options.defaultEffort === undefined ? {} : { defaultEffort: options.defaultEffort }),
         ...(options.promptFile === undefined ? {} : { taskFile: options.promptFile }),
         ...(options.prompt === undefined ? {} : { prompt: options.prompt }),
-        ...(arenaTokens.length ? { groups: parseArenaGroups(arenaTokens) } : {}),
+        ...(arenaTokens.length ? { groups: (await import("./arena/participants")).parseArenaGroups(arenaTokens) } : {}),
         ...(options.name === undefined ? {} : { name: options.name }),
         ...(options.base === undefined ? {} : { base: options.base }),
         ...(options.agent === false ? { agent: false as const } : {}),
@@ -503,7 +500,8 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
 
   program.command("completion <shell>")
     .description("Print a completion script for Bash, Zsh, or Fish; does not modify shell startup files")
-    .action((shell: string) => {
+    .action(async (shell: string) => {
+      const { completionScript } = await import("./completion/shells");
       const script = completionScript(shell);
       if (script === undefined) {
         throw new Error("Supported completion shells: Bash, Zsh, and Fish. Run timber completion bash, timber completion zsh, or timber completion fish.");
@@ -513,6 +511,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
 
   program.command("__complete-words <prefix> [words...]", { hidden: true })
     .action(async (prefix: string, words: string[]) => {
+      const { completionCandidates } = await import("./completion/candidates");
       for (const candidate of await completionCandidates(program, { cwd: context.cwd, words, prefix })) {
         context.io.stdout(candidate + "\0");
       }
@@ -524,6 +523,9 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--word-breaks <characters>", "Bash Readline word separators")
     .action(async (input: string, words: string[], options: { bash?: boolean; fish?: boolean; wordBreaks?: string }) => {
       if (options.bash && options.fish) throw new Error("Cannot combine --bash and --fish.");
+      const [{ completionCandidates }, { formatBashCandidate, parseBashCompletion }] = await Promise.all([
+        import("./completion/candidates"), import("./completion/bash"),
+      ]);
       if (options.fish) {
         for (const candidate of await completionCandidates(program, { cwd: context.cwd, words, prefix: input })) {
           // Fish treats a tab as a description separator, which would truncate a path.

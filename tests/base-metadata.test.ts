@@ -48,6 +48,13 @@ test("invalid metadata fails closed and an explicit assignment repairs it", asyn
     await expect(writeBaseAssociation(repository, tree, "refs/heads/trunk")).rejects.toThrow(/malformed/);
     await writeFile(metadata, JSON.stringify({ ...record, version: 999 }));
     expect(await readBaseAssociation(repository, tree)).toEqual({ kind: "invalid", reason: "malformed" });
+    // These pass the refs/heads or refs/remotes prefix check but Git refuses the names.
+    for (const ref of ["refs/heads/a..b", "refs/heads/x.lock", "refs/remotes/origin/a b", "refs/heads/a@{1}"]) {
+      await writeFile(metadata, JSON.stringify({ ...record, ref }));
+      expect(await readBaseAssociation(repository, tree)).toEqual({ kind: "invalid", reason: "malformed" });
+      await writeFile(metadata, JSON.stringify(record));
+      await expect(writeBaseAssociation(repository, tree, ref)).rejects.toThrow(/Invalid base ref/);
+    }
     await writeFile(metadata, JSON.stringify(record));
     await rename(metadata, join(admin, "timber", "record-backup"));
     await symlink(join(admin, "timber", "record-backup"), metadata);

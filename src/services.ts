@@ -37,9 +37,11 @@ export interface CommandServices {
   /** Resolve one configured Jira Cloud issue; never fall back to a literal branch. */
   resolveJiraTicket(config: JiraConfig, key: string, allowClosed?: boolean, repository?: RepositoryContext): Promise<JiraTicket>;
   /** Installed Git is authoritative; include manual, detached, stale entries.
-   * includeIgnored: false leaves status.ignored empty; use it only for listing. */
+   * includeIgnored: false leaves status.ignored empty; use it only for listing.
+   * reuseDiscovery uses the worktree list discovery read; only `ls` asks, as nothing changes between. */
   listWorktrees(
-    repository: RepositoryContext, options?: { inspectStatus?: boolean; includeIgnored?: boolean; phase?: WorktreeReadPhase },
+    repository: RepositoryContext,
+    options?: { inspectStatus?: boolean; includeIgnored?: boolean; phase?: WorktreeReadPhase; reuseDiscovery?: boolean },
   ): Promise<readonly Worktree[]>;
   /** Local and cached remote branches, without fetching. */
   listBranches(repository: RepositoryContext): Promise<readonly Branch[]>;
