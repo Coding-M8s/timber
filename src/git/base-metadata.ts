@@ -1,13 +1,12 @@
 import { samePath } from "../platform/paths";
 import { unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { execa } from "execa";
 import { shellQuoteForDisplay } from "../display";
 import type { RepositoryContext, Worktree } from "../types";
 import { WorktreeReadPhase, type WorktreeMetadataLocation } from "./worktree-read-phase";
 import { preparePrivateDirectory, readPrivateRecord, replacePrivateFile } from "./private-record";
 import { isFullCommitHash } from "./commit-base";
-import { gitCommand } from "../platform/git-command";
+import { isValidRefName } from "./ref-format";
 
 export type BaseAssociationRead =
   | { kind: "assigned"; ref: string }
@@ -53,7 +52,7 @@ async function readAt(place: Location): Promise<BaseAssociationRead> {
   if (read.kind === "invalid") return read;
   try {
     if (!validRecord(read.value)) return { kind: "invalid", reason: "malformed" };
-    if ("ref" in read.value && !await validRef(place.worktreePath, read.value.ref)) return { kind: "invalid", reason: "malformed" };
+    if ("ref" in read.value && !validRef(read.value.ref)) return { kind: "invalid", reason: "malformed" };
   } catch { return { kind: "invalid", reason: "unreadable" }; }
   const record = read.value;
   if (!samePath(record.worktreePath, place.worktreePath) || !samePath(record.commonGitDir, place.commonGitDir)
@@ -61,12 +60,9 @@ async function readAt(place: Location): Promise<BaseAssociationRead> {
   return "commit" in record ? { kind: "commit", commit: record.commit } : { kind: "assigned", ref: record.ref };
 }
 
-async function validRef(cwd: string, ref: string): Promise<boolean> {
-  if (!refPattern.test(ref)) return false;
-  const checked = await execa(gitCommand(), ["check-ref-format", ref], {
-    cwd, reject: false, stdin: "ignore", env: { GIT_OPTIONAL_LOCKS: "0" },
-  });
-  return checked.exitCode === 0;
+/** Git's own ref name rules, checked in process so reading many bases starts no Git. */
+function validRef(ref: string): boolean {
+  return refPattern.test(ref) && isValidRefName(ref);
 }
 
 function assignmentRetry(path: string, ref: string): string {
@@ -89,7 +85,7 @@ export async function writeBaseAssociation(
   repository: RepositoryContext, worktree: Worktree, ref: string,
 ): Promise<void> {
   const commit = isFullCommitHash(ref) ? ref.toLowerCase() : null;
-  if (commit === null && !await validRef(worktree.path, ref)) throw new Error("Invalid base ref; no association saved.");
+  if (commit === null && !validRef(ref)) throw new Error("Invalid base ref; no association saved.");
   let place: Location;
   try { place = await location(repository, worktree); }
   catch { throw new Error("Cannot verify this Git worktree; no base association saved."); }

@@ -37,18 +37,20 @@ export function createListHandler(
     await services.loadConfig(repository);
     const phase = new WorktreeReadPhase(repository);
     // Listing never reads ignored files: large ignored folders made every run slow.
-    const trees = await services.listWorktrees(repository, { phase, includeIgnored: false });
+    // Nothing changed since discovery, so its worktree list is still current.
+    const trees = await services.listWorktrees(repository, { phase, includeIgnored: false, reuseDiscovery: true });
     if (trees.length === 0 && !context.machine) {
       context.io.stdout("No worktrees found.\n");
       return;
     }
     const sorted = [...trees].sort((a, b) =>
       Number(b.isPrimary) - Number(a.isPrimary) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    // Saved base reads start Git, and on Windows each record check starts PowerShell,
-    // so rows read their metadata a few at a time, like statuses.
+    // Rows read their saved records a few at a time, like statuses, and each row reads its
+    // base and issue link together.
     const rows = await mapWithLimit(sorted, WORKTREE_INSPECTION_LIMIT, async tree => {
-      const base = await services.readBaseAssociation(repository, tree, phase);
-      const issue = await services.readIssueLink(repository, tree, phase);
+      const [base, issue] = await Promise.all([
+        services.readBaseAssociation(repository, tree, phase), services.readIssueLink(repository, tree, phase),
+      ]);
       const warnings = [
         ...(base.kind === "invalid"
           ? [`warning: Cannot read base association for ${display(tree.path)} (${base.reason}); Git worktree remains listed.\n`] : []),
