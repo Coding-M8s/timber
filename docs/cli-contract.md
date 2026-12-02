@@ -1299,6 +1299,12 @@ list, reports each named person field as `personFields`; only Jira has such
 fields. See [open issues in a status](ide-contract.md#open-issues-in-a-status)
 and [person fields](ide-contract.md#person-fields).
 
+`timber __app-issues filters` lists the Jira login's starred and owned saved
+filters, and `timber __app-issues filter <id>` lists one filter's issues;
+`filter --sprint` narrows them to the current sprint from the same `[jira]`
+`board` or `sprint_jql` setting. See
+[saved Jira filters](ide-contract.md#saved-jira-filters).
+
 Every listed issue carries `blockedBy`, the open issues the tracker links as
 blocking it (GitHub issue dependencies, Jira `is blocked by` links, Linear
 `blocks` relations; a closed or done blocker does not count), `[]` when none

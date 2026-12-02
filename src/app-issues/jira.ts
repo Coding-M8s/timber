@@ -4,8 +4,9 @@ import type { IssueSummary, MissingWording } from "../app-issue/trackers";
 import { isJiraTicketKey } from "../jira/branch";
 import { jiraFieldCandidates, jiraFields, resolveJiraField } from "../jira/fields";
 import type { JiraFieldDefinition } from "../jira/fields";
+import { savedFilters } from "./jira-filters";
 import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured } from "./lists";
-import type { Blocker, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PersonField, PullRequestLinks } from "./lists";
+import type { Blocker, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PersonField, PullRequestLinks, SprintInfo } from "./lists";
 
 /** A Jira login with the fields every list search asks for. */
 type JiraRequest = Awaited<ReturnType<typeof jiraLogin>> & { fields: string };
@@ -178,7 +179,8 @@ async function search(ctx: ListContext, request: JiraRequest, jql: string, limit
   return { sprint: null, issues: issues.slice(0, limit), truncated: issues.length > limit || !!token };
 }
 
-async function boardSprint(ctx: ListContext, request: JiraRequest, board: number): Promise<IssueList | null> {
+/** The active sprints of a Scrum board; empty when none is active. */
+async function activeSprints(ctx: ListContext, request: JiraRequest, board: number): Promise<{ id: number; name: string }[]> {
   const url = new URL(`${request.apiRoot}/rest/agile/1.0/board/${board}/sprint`);
   url.searchParams.set("state", "active");
   url.searchParams.set("maxResults", "50");
@@ -187,7 +189,11 @@ async function boardSprint(ctx: ListContext, request: JiraRequest, board: number
   if (result.status === 400) throw new NotConfigured(`Jira board ${board} does not use sprints; set [jira].board to a Scrum board or use [jira].sprint_jql.`);
   const parsed = z.object({ values: z.array(z.object({ id: z.number().int().positive(), name: z.string() })) }).safeParse(result.body);
   if (!parsed.success) throw unusable("jira");
-  const sprints = parsed.data.values;
+  return parsed.data.values;
+}
+
+async function boardSprint(ctx: ListContext, request: JiraRequest, board: number): Promise<IssueList | null> {
+  const sprints = await activeSprints(ctx, request, board);
   if (sprints.length === 0) return null;
   const mine = ctx.assignedOnly ? " AND assignee = currentUser()" : "";
   const list = await search(ctx, request, `sprint in (${sprints.map(sprint => sprint.id).join(", ")})${mine} ORDER BY Rank ASC`,
@@ -335,33 +341,104 @@ export function jqlString(text: string): string {
 }
 
 /**
- * Adds `assignee = currentUser()` to a saved sprint query, keeping its ORDER BY
- * clause last. Quoted text is skipped, so ORDER BY inside a string never splits
+ * Splits a JQL query into its search part and its ORDER BY clause, either empty
+ * when absent. Quoted text is skipped, so ORDER BY inside a string never splits
  * the query; unquoted, `order` and `by` are reserved words and only start the clause.
  */
-export function assignedJql(jql: string): string {
+function splitOrder(jql: string): { filter: string; order: string } {
   let split = jql.length;
   for (const match of jql.matchAll(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\border\s+by\b/giu)) {
     if (match[0].startsWith("\"") || match[0].startsWith("'")) continue;
     split = match.index;
     break;
   }
-  const filter = jql.slice(0, split).trim();
-  const order = jql.slice(split).trim();
+  return { filter: jql.slice(0, split).trim(), order: jql.slice(split).trim() };
+}
+
+/** Adds `assignee = currentUser()` to a saved sprint query, keeping its ORDER BY clause last. */
+export function assignedJql(jql: string): string {
+  const { filter, order } = splitOrder(jql);
   const mine = filter.length === 0 ? "assignee = currentUser()" : `(${filter}) AND assignee = currentUser()`;
   return order.length === 0 ? mine : `${mine} ${order}`;
+}
+
+const missingFilter = "Jira has no saved filter with this ID, or it is no longer shared with this login.";
+const filterWording: MissingWording = {
+  forbidden: "The Jira login cannot read this saved filter; check the token's scopes.",
+  notFound: missingFilter,
+};
+const savedFilter = z.object({ id: z.string(), name: z.string().refine(value => value.trim().length > 0), jql: z.string().optional() });
+
+/** The filter's narrowing to the current sprint: a JQL clause and the sprint it names; null when no sprint is active. */
+async function sprintClause(ctx: ListContext, request: JiraRequest): Promise<{ clause: string; sprint: SprintInfo } | null> {
+  const { board, sprintJql } = ctx.settings.jira;
+  if (board !== undefined) {
+    const sprints = await activeSprints(ctx, request, board);
+    if (sprints.length === 0) return null;
+    return { clause: `sprint in (${sprints.map(sprint => sprint.id).join(", ")})`,
+      sprint: { name: sprints.map(sprint => sprint.name).join(", "), source: "jira-board" } };
+  }
+  // The saved query's own order gives way to the filter's.
+  const { filter } = splitOrder(sprintJql!);
+  return { clause: filter.length === 0 ? "" : `(${filter})`, sprint: { name: null, source: "jira-jql" } };
+}
+
+/** One saved filter's name and query. */
+async function readSavedFilter(ctx: ListContext, request: JiraRequest, id: string): Promise<z.infer<typeof savedFilter>> {
+  // Jira answers 400 for a filter that is missing or not shared with the login; the ID is already a number.
+  const read = await get(ctx, request, new URL(`${request.apiRoot}/rest/api/3/filter/${id}`), status => status === 400, false, filterWording);
+  if (read.status === 400) throw new IssueReadFailure("not-found", missingFilter);
+  const parsed = savedFilter.safeParse(read.body);
+  if (!parsed.success || parsed.data.id !== id) throw unusable("jira");
+  return parsed.data;
+}
+
+/**
+ * One saved filter's issues, read with `filter = <id>` so its current definition counts, in the
+ * filter's own order. The filter is read first, so a gone filter is not-found even when no sprint is active.
+ */
+async function filterList(ctx: ListContext, request: JiraRequest): Promise<IssueList | null> {
+  const id = ctx.text;
+  const saved = await readSavedFilter(ctx, request, id);
+  const current = ctx.sprintOnly ? await sprintClause(ctx, request) : { clause: "", sprint: null };
+  if (current === null) return null;
+  const clauses = [`filter = ${id}`, current.clause, ctx.assignedOnly ? "assignee = currentUser()" : ""].filter(clause => clause.length > 0);
+  const order = splitOrder(saved.jql ?? "").order || "ORDER BY created DESC";
+  const rejected = current.sprint?.source === "jira-jql" ? "Jira rejected the saved filter's query with [jira].sprint_jql; check both."
+    : "Jira rejected the saved filter's query; check the filter in Jira.";
+  const list = await search(ctx, request, `${clauses.join(" AND ")} ${order}`, ctx.limit, rejected);
+  return { ...list, sprint: current.sprint, filter: { id, name: saved.name } };
+}
+
+/** Open issues of `[jira].project`, with the `--label` and `--status` values added as escaped JQL strings. */
+function openList(ctx: ListContext, request: JiraRequest, scope: string): Promise<IssueList> {
+  const rejected = ctx.status === null ? "Jira rejected the open issues query; check [jira].project."
+    : "Jira rejected the open issues query; check [jira].project and the --status name.";
+  // Atlassian notes JQL matches labels without case (JRACLOUD-41181); untested against a real site.
+  const label = ctx.label === null ? "" : `labels = ${jqlString(ctx.label)} AND `;
+  const status = ctx.status === null ? "" : `status = ${jqlString(ctx.status)} AND `;
+  return search(ctx, request, `${scope}${label}${status}statusCategory != Done ORDER BY created DESC`, ctx.limit, rejected,
+    { label: ctx.label !== null, status: ctx.status !== null });
+}
+
+/** Refuses a list whose settings are missing, before any login is read. Without a Jira site the login read reports that. */
+function checkSettings(query: IssueQuery, ctx: ListContext): void {
+  if (ctx.jira === undefined) return;
+  const { board, sprintJql, project } = ctx.settings.jira;
+  const needsSprint = query === "sprint" || (query === "filter" && ctx.sprintOnly);
+  if (needsSprint && board === undefined && sprintJql === undefined) {
+    throw new NotConfigured("No Jira sprint is configured. Set [jira].board to a Scrum board, or [jira].sprint_jql.");
+  }
+  if (query === "open" && project === undefined) throw new NotConfigured("No Jira project is configured. Set [jira].project to a project key.");
 }
 
 /** One read-only Jira list. Returns null when a board is configured but has no active sprint. */
 export async function listJira(query: IssueQuery, ctx: ListContext): Promise<IssueList | null> {
   const { board, sprintJql, project } = ctx.settings.jira;
-  if (ctx.jira !== undefined) {
-    if (query === "sprint" && board === undefined && sprintJql === undefined) {
-      throw new NotConfigured("No Jira sprint is configured. Set [jira].board to a Scrum board, or [jira].sprint_jql.");
-    }
-    if (query === "open" && project === undefined) throw new NotConfigured("No Jira project is configured. Set [jira].project to a project key.");
-  }
+  checkSettings(query, ctx);
   const login = await jiraLogin(ctx.jira, ctx.runtime, ctx.signal);
+  if (query === "filters") return { sprint: null, issues: [], truncated: false, filters: await savedFilters(async (path, wording) =>
+    (await get(ctx, login, new URL(`${login.apiRoot}/rest/api/3/filter/${path}`), undefined, false, wording)).body) };
   // Field definitions are read first, since the search must ask for each candidate field by its ID.
   const definitions = ctx.personFields.length === 0 ? [] : await jiraFields({ runtime: ctx.runtime.fetch, site: login.apiRoot,
     read: async () => (await get(ctx, login, new URL(`${login.apiRoot}/rest/api/3/field`), undefined, false, fieldWording)).body })
@@ -377,19 +454,12 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
       const list = await search(ctx, request, ctx.assignedOnly ? assignedJql(sprintJql!) : sprintJql!, maxSprintIssues, "Jira rejected [jira].sprint_jql; check the query.");
       return { ...list, sprint: { name: null, source: "jira-jql" } };
     }
+    if (query === "filter") return filterList(ctx, request);
     if (query === "assigned") {
       return search(ctx, request, `${scope}assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`, ctx.limit,
         "Jira rejected the assigned issues query; check [jira].project.");
     }
-    if (query === "open") {
-      const rejected = ctx.status === null ? "Jira rejected the open issues query; check [jira].project."
-        : "Jira rejected the open issues query; check [jira].project and the --status name.";
-      // Atlassian notes JQL matches labels without case (JRACLOUD-41181); untested against a real site.
-      const label = ctx.label === null ? "" : `labels = ${jqlString(ctx.label)} AND `;
-      const status = ctx.status === null ? "" : `status = ${jqlString(ctx.status)} AND `;
-      return search(ctx, request, `${scope}${label}${status}statusCategory != Done ORDER BY created DESC`, ctx.limit, rejected,
-        { label: ctx.label !== null, status: ctx.status !== null });
-    }
+    if (query === "open") return openList(ctx, request, scope);
     return pickerSearch(ctx, request, project);
   };
   const list = await read();
