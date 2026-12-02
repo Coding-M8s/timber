@@ -1,0 +1,49 @@
+name: Discord notify
+
+# Posts every push to main (merged pull requests included) to a Discord channel.
+# Needs the repository secret DISCORD_WEBHOOK_URL; without it the job does nothing.
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post the pushed commits to Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "DISCORD_WEBHOOK_URL is not set; skipping."
+            exit 0
+          fi
+          if [ "$(jq '.commits | length' "$GITHUB_EVENT_PATH")" -eq 0 ]; then
+            echo "No commits in this push; skipping."
+            exit 0
+          fi
+          jq '
+            (.commits | length) as $n
+            | {
+                username: "GitHub",
+                allowed_mentions: { parse: [] },
+                embeds: [{
+                  title: "\($n) new commit\(if $n == 1 then "" else "s" end) on \(.repository.name) main",
+                  url: .compare,
+                  color: 3066993,
+                  description: (
+                    [ .commits[-10:][]
+                      | (.message | split("\n")[0]) as $line
+                      | "[`\(.id[0:7])`](\(.url)) \(if ($line | length) > 150 then $line[0:147] + "..." else $line end) (\(.author.name))"
+                    ]
+                    + (if $n > 10 then ["and \($n - 10) earlier"] else [] end)
+                    | join("\n")
+                  ),
+                  timestamp: .head_commit.timestamp
+                }]
+              }
+          ' "$GITHUB_EVENT_PATH" > payload.json
+          curl -fsS -H 'Content-Type: application/json' --data @payload.json "$WEBHOOK"
