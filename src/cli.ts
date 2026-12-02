@@ -438,6 +438,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--tracker <tracker>")
     .option("--limit <count>")
     .option("--assigned")
+    .option("--sprint")
     .option("--label <name>")
     .option("--status <name>")
     .option("--unblocked")

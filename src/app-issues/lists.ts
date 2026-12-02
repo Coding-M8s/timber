@@ -2,12 +2,28 @@ import type { GithubRepository } from "../github/repository";
 import type { IssueSummary, IssueTrackerRuntime } from "../app-issue/trackers";
 import type { IssueListSettings, JiraConfig } from "../types";
 
-export type IssueQuery = "sprint" | "assigned" | "open" | "search";
+export type IssueQuery = "sprint" | "assigned" | "open" | "search" | "filters" | "filter";
 
 export type SprintSource = "jira-board" | "jira-jql" | "github-iteration" | "github-milestone" | "linear-cycle";
 
 /** The current sprint a list came from. `name` is null for a saved Jira query, which has no sprint name. */
 export interface SprintInfo { name: string | null; source: SprintSource }
+
+/** A saved Jira filter ID as `filter <id>` takes it: a positive whole number. */
+export const filterIdPattern = /^[1-9][0-9]{0,17}$/u;
+
+/** The saved Jira filter a `filter` list came from. */
+export interface FilterInfo { id: string; name: string }
+
+/** One saved Jira filter the signed-in account starred or owns. */
+export interface SavedFilter {
+  id: string;
+  name: string;
+  /** The owner's display name, or account ID where the name is blank; null when Jira did not say. */
+  owner: string | null;
+  starred: boolean;
+  ownedByMe: boolean;
+}
 
 /**
  * A person field's value on one issue. `me` is null when the signed-in account
@@ -34,9 +50,13 @@ export interface Blocker { key: string; title: string; url: string }
 export type BlockerLinks = Map<string, Blocker[] | null>;
 
 export interface IssueList {
-  /** Non-null only for the sprint query. */
+  /** Non-null only for the sprint query, and for a filter list narrowed to the current sprint. */
   sprint: SprintInfo | null;
   issues: ListedSummary[];
+  /** The saved filter a filter list came from; absent for every other list. */
+  filter?: FilterInfo;
+  /** The saved filters a filters list found; absent for every other list. */
+  filters?: SavedFilter[];
   /** True when the tracker had more matching issues than the record holds. */
   truncated: boolean;
   /**
@@ -100,12 +120,14 @@ export interface ListContext {
   jira: JiraConfig | undefined;
   /** The github.com repository of the selected remote; read lazily so other trackers never need one. */
   githubRepository: () => Promise<GithubRepository>;
-  /** Most issues to return for assigned, open and search. */
+  /** Most issues to return for assigned, open, search and filter. */
   limit: number;
-  /** Search text; empty for the other queries. */
+  /** Search text, or the filter ID for filter; empty for the other queries. */
   text: string;
-  /** For sprint: keep only issues assigned to the signed-in account. */
+  /** For sprint and filter: keep only issues assigned to the signed-in account. */
   assignedOnly: boolean;
+  /** For filter: keep only issues in the current sprint. */
+  sprintOnly: boolean;
   /** For open: keep only issues carrying this label; null for every other list. */
   label: string | null;
   /** For open: keep only issues in this status (a GitHub Project Status option); null for every other list. */
