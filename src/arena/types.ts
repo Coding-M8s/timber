@@ -156,6 +156,21 @@ export interface ArenaPickOptions {
   inspect?: boolean;
   /** With inspect: print the comparison as one JSON record instead. */
   json?: boolean;
+  /** Once every other attempt is gone, rename the winner's branch and folder to the arena's. */
+  takeName?: boolean;
+}
+
+/** Where a worktree is: its branch and folder. */
+export interface ArenaLocation {
+  branch: string;
+  path: string;
+}
+
+export interface ArenaPickRename {
+  fromBranch: string;
+  toBranch: string;
+  fromPath: string;
+  toPath: string;
 }
 
 export interface ArenaPickArchive {
@@ -169,4 +184,6 @@ export interface ArenaPickRecord {
   arenaId: string;
   winnerId: string;
   archives: ArenaPickArchive[];
+  /** The winner taking the arena's name: planned once saved, finished when done is true. */
+  rename?: ArenaPickRename & { done: boolean };
 }

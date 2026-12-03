@@ -2397,7 +2397,7 @@ Status: incomplete beta under active testing, not a finished stable feature.
 Display this status in command help and invocation output. Interface and behavior
 may change before stable release; the preservation rules below are enforced now.
 
-`timber arena pick <name> [--inspect | --winner <label>] [--keep-branch] [--keep-ignored]`
+`timber arena pick <name> [--inspect | --winner <label>] [--keep-branch] [--keep-ignored] [--take-name]`
 compares recorded attempts, records an explicit human winner, and removes the
 other attempts after archiving their work. `--inspect --json` and
 `--result-file <path>` give apps the comparison and each attempt's outcome; see
@@ -2425,7 +2425,8 @@ Cancel as the default. Cancellation changes no files, refs, or records and takes
 no lock. `--winner <exact-label>` authorizes selection and cleanup without
 prompts; an unknown label is rejected with the valid labels. The winner must be
 inactive and pass reciprocal Git/UUID identity validation. Its branch and
-workspace are never modified, including local edits. Nothing is merged or pushed.
+workspace are never modified, including local edits, unless `--take-name` is
+given (see below). Nothing is merged or pushed.
 
 The winner may be changed by a later pick while it still has a worktree. The
 previous winner is then an ordinary loser and is archived before removal.
@@ -2467,6 +2468,35 @@ before archiving, before removal (after hooks), and before branch deletion.
 Primary, winner, running or interrupted attempts, and unrelated or replaced
 worktrees are kept with a reason. Never steal locks or recreate arenas.
 
+### Taking the arena's name
+
+With `--take-name`, once every other attempt is removed or already removed, the
+winner takes the arena's name: `git branch -m arena/<name>/<label> <name>`, then
+`git worktree move` to the folder `timber new <name>` would plan, with the same
+path rules. Files, index, ignored files, stash entries, reflog and branch config
+stay intact. Nothing is merged or pushed and no remote branch is renamed. Archive
+refs are unchanged.
+
+- Before anything changes, an existing local branch `<name>`, a known remote
+  branch `<remote>/<name>`, or an existing destination folder refuses the pick
+  with the reason; nothing is renamed, archived or removed. The check repeats
+  right before the rename.
+- If any attempt is kept, the winner keeps its branch and folder, the reason is
+  printed, and the pick exits nonzero. Rerunning the printed command (which
+  includes `--take-name`) finishes the pick and the rename.
+- The planned rename is saved in `pick.json` before Git changes anything and
+  marked done afterwards. A pick interrupted between the branch rename and the
+  move is finished by rerunning (a killed process leaves the arena's invocation
+  lock, which is inspected and removed first, as for any arena command); the
+  winner is found by its private identity marker, never by name. If the move
+  fails cleanly, the branch name is put back and the plan dropped. A winner that
+  already took the arena's name is a no-op.
+- After the rename, `--inspect`, `--inspect --json` and `__app-arena list` show the
+  winner at its new branch and path. A different winner can no longer be picked.
+- Timber cannot see processes running in the winner. It must be inactive: stop
+  its terminals and agents before the rename and reopen them in the new folder.
+  `arena resume` does not follow a renamed winner; open it like any worktree.
+
 ### Outcomes and repeat
 
 Each loser prints `Removed`, `Partly removed` (worktree gone, branch kept), or
@@ -2474,7 +2504,8 @@ Each loser prints `Removed`, `Partly removed` (worktree gone, branch kept), or
 exact rerun command. A repeat reads live Git state: attempts whose worktree is
 gone are shown as removed and skipped, and recreated branches or paths are never
 adopted or deleted. Original V1/V2 manifests and lifecycle records are never
-rewritten; private versioned `pick.json` holds only the winner UUID and archives.
+rewritten; private versioned `pick.json` holds only the winner UUID, archives,
+and the winner's rename when `--take-name` was used.
 
 Never kill processes, manage background agents, merge, publish, stash, or reset.
 Removal frees disk; RAM is released when agent processes exit, and lifecycle

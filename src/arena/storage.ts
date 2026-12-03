@@ -14,6 +14,7 @@ import type { RepositoryContext, Worktree } from "../types";
 import { gitCommand } from "../platform/git-command";
 import type {
   ArenaAttemptRecord,
+  ArenaLocation,
   ArenaManifest,
   ArenaManifestV2,
   ArenaPlan,
@@ -444,6 +445,9 @@ const pickSchema = z.strictObject({
   archives: z.array(z.strictObject({
     attemptId: z.uuid(), ref: z.string().regex(/^refs\/timber\/arena\//u), commit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
   })),
+  rename: z.strictObject({
+    fromBranch: z.string(), toBranch: z.string().regex(arenaNamePattern), fromPath: pathSchema, toPath: pathSchema, done: z.boolean(),
+  }).optional(),
 });
 
 function validatePick(value: unknown, manifest: ArenaManifest): ArenaPickRecord {
@@ -451,9 +455,20 @@ function validatePick(value: unknown, manifest: ArenaManifest): ArenaPickRecord 
   if (!result.success) throw new Error("Malformed arena pick record; inspect private metadata.");
   const pick = result.data;
   const member = (id: string) => manifest.attempts.some(a => a.id === id);
-  if (pick.arenaId !== manifest.id || !member(pick.winnerId) || pick.archives.some(a => !member(a.attemptId)))
+  const winner = manifest.attempts.find(a => a.id === pick.winnerId);
+  if (pick.arenaId !== manifest.id || !winner || pick.archives.some(a => !member(a.attemptId)) ||
+      (pick.rename && (pick.rename.toBranch !== manifest.name || pick.rename.fromBranch !== winner.branch ||
+        !samePath(pick.rename.fromPath, winner.path))))
     throw new Error("Stale or inconsistent arena pick record; inspect private metadata.");
-  return pick;
+  const { rename, ...rest } = pick;
+  return rename === undefined ? rest : { ...rest, rename };
+}
+
+/** Where an attempt is now: the winner moves once its rename to the arena's name is done. */
+export function arenaLocation(pick: ArenaPickRecord | null, attempt: ArenaAttemptRecord): ArenaLocation {
+  return pick?.winnerId === attempt.id && pick.rename?.done
+    ? { branch: pick.rename.toBranch, path: pick.rename.toPath }
+    : { branch: attempt.branch, path: attempt.path };
 }
 
 /** Sidecar leaves historical V1/V2 manifests and lifecycle outcomes unchanged. */
@@ -628,10 +643,15 @@ export async function reserveArena(
   return session;
 }
 
+/**
+ * The private marker keeps the attempt's original branch and path; `location` is
+ * where Git should have it now, which differs only after the winner took the arena's name.
+ */
 export async function validateArenaAttempt(
   repository: RepositoryContext,
   manifest: ArenaManifest,
   attempt: ArenaAttemptRecord,
+  location: ArenaLocation = attempt,
 ): Promise<Worktree> {
   try {
     if (
@@ -646,7 +666,7 @@ export async function validateArenaAttempt(
       throw new Error("membership");
     const worktree = (await listWorktrees(repository)).find(
       (w) =>
-        samePath(w.path, attempt.path) && w.branch === attempt.branch && !w.isPrimary,
+        samePath(w.path, location.path) && w.branch === location.branch && !w.isPrimary,
     );
     if (!worktree || attempt.worktreeGitDir === null)
       throw new Error("missing");

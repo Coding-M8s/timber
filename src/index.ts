@@ -151,14 +151,15 @@ const handlers: CommandHandlers = {
     });
   }),
   arenaPick: lazy(async () => {
-    const [{ createArenaPickHandler }, shared, storage, summary, { archiveArenaAttempt }, { cleanupWorktree }] = await Promise.all([
+    const [{ createArenaPickHandler }, shared, storage, summary, { archiveArenaAttempt }, { cleanupWorktree }, rename] = await Promise.all([
       import("./commands/arena-pick"), common(), import("./arena/storage"), import("./arena/summary"),
-      import("./arena/archive"), import("./git/cleanup"),
+      import("./arena/archive"), import("./git/cleanup"), import("./arena/rename"),
     ]);
     return createArenaPickHandler({
       ...shared, readArena: storage.readArena, readArenaPick: storage.readArenaPick, openArenaForPick: storage.openArenaForPick,
       validateArenaAttempt: storage.validateArenaAttempt, summarizeArenaAttempt: summary.summarizeArenaAttempt,
       inspectArenaRemoval: summary.inspectArenaRemoval, archiveArenaAttempt, cleanupWorktree,
+      planArenaRename: rename.planArenaRename, renameArenaBranch: rename.renameArenaBranch, moveArenaWorktree: rename.moveArenaWorktree,
     });
   }),
   uninstall: lazy(async () => {

@@ -1635,6 +1635,16 @@ changes, and untracked files, for example:
 The winner's branch and workspace are left exactly as they are; nothing is merged
 or pushed. Continue in its printed path.
 
+To finish under the arena's name instead, add `--take-name`. Once the other
+attempts are removed, the winner's branch `arena/search-fix/codex-1` becomes
+`search-fix` and its folder moves to the one `timber new search-fix` would use.
+Stop terminals and agents in the winner first, and reopen them in the new folder.
+An existing branch or folder with that name stops the pick before anything changes.
+
+```bash
+timber arena pick search-fix --winner codex-1 --take-name
+```
+
 Every other attempt is archived, then removed. Its commits and uncommitted,
 non-ignored files are saved under `refs/timber/arena/<name>/<label>`, so a wrong
 call is recoverable:
