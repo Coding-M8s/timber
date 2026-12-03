@@ -2,7 +2,10 @@ import { safeDiagnostic, shellQuoteForDisplay as q } from "../display";
 import { validateArenaName } from "../arena/participants";
 import type { ArenaPickServices } from "../arena/services";
 import type { ArenaArchive } from "../arena/archive";
-import type { ArenaAttemptRecord, ArenaManifest, ArenaPickOptions, ArenaPickRecord } from "../arena/types";
+import type { ArenaAttemptRecord, ArenaLocation, ArenaManifest, ArenaPickOptions, ArenaPickRecord, ArenaPickRename } from "../arena/types";
+import type { RepositoryContext } from "../types";
+import { arenaLocation } from "../arena/storage";
+import { samePath } from "../platform/paths";
 import type { CommandContext } from "../services";
 import type { ArenaAttemptSummary, DiffStat } from "../arena/summary";
 import { attemptState, recordedAgent, type ArenaAttemptState, type ArenaPickReport } from "../arena/report";
@@ -45,7 +48,32 @@ function agent(manifest: ArenaManifest, attempt: ArenaAttemptRecord): string {
 
 function retryCommand(name: string, winner: string, options: ArenaPickOptions): string {
   return ["timber", "arena", "pick", name, "--winner", winner,
-    ...(options.keepBranch ? ["--keep-branch"] : []), ...(options.keepIgnored ? ["--keep-ignored"] : [])].map(q).join(" ");
+    ...(options.keepBranch ? ["--keep-branch"] : []), ...(options.keepIgnored ? ["--keep-ignored"] : []),
+    ...(options.takeName ? ["--take-name"] : [])].map(q).join(" ");
+}
+
+const plainRename = ({ fromBranch, toBranch, fromPath, toPath }: ArenaPickRename): ArenaPickRename =>
+  ({ fromBranch, toBranch, fromPath, toPath });
+const at = (location: ArenaLocation, branch: string, path: string) => location.branch === branch && samePath(location.path, path);
+
+/**
+ * The winner's live location. A rename interrupted between its two Git steps leaves
+ * the new branch in the old folder, so every combination the record allows is tried;
+ * the private marker, not the name, decides which worktree is the winner.
+ */
+async function locateWinner(
+  services: ArenaPickServices, repository: RepositoryContext, manifest: ArenaManifest,
+  winner: ArenaAttemptRecord, pick: ArenaPickRecord | null,
+): Promise<ArenaLocation> {
+  const rename = pick?.winnerId === winner.id ? pick.rename : undefined;
+  const candidates: ArenaLocation[] = !rename ? [winner] : rename.done ? [{ branch: rename.toBranch, path: rename.toPath }] : [
+    winner, { branch: rename.toBranch, path: winner.path }, { branch: rename.toBranch, path: rename.toPath },
+    { branch: winner.branch, path: rename.toPath }];
+  for (const [i, location] of candidates.entries()) {
+    try { await services.validateArenaAttempt(repository, manifest, winner, location); return location; }
+    catch (error) { if (i === candidates.length - 1) throw error; }
+  }
+  throw new Error("unreachable");
 }
 
 /** Selection records intent only; live Git evidence remains cleanup's authority. */
@@ -60,9 +88,14 @@ export function createArenaPickHandler(services: ArenaPickServices) {
     const { manifest } = await services.readArena(repository, name);
     const previous = await services.readArenaPick(repository, name, manifest);
     const out = context.io.stdout, err = context.io.stderr;
+    // A rename interrupted before it was recorded as done: show the winner where Git has it.
+    const unfinished = previous?.rename && !previous.rename.done
+      ? await locateWinner(services, repository, manifest, manifest.attempts.find(a => a.id === previous.winnerId)!, previous).catch(() => null)
+      : null;
+    const where = (a: ArenaAttemptRecord) => unfinished && a.id === previous?.winnerId ? unfinished : arenaLocation(previous, a);
     const [summaries, removal] = await Promise.all([
-      Promise.all(manifest.attempts.map(a => services.summarizeArenaAttempt(repository, manifest, a))),
-      Promise.all(manifest.attempts.map(a => services.inspectArenaRemoval(repository, a))),
+      Promise.all(manifest.attempts.map(a => services.summarizeArenaAttempt(repository, manifest, a, where(a)))),
+      Promise.all(manifest.attempts.map(a => services.inspectArenaRemoval(repository, where(a)))),
     ]);
     const archiveOf = (id: string) => previous?.archives.find(a => a.attemptId === id);
     const gone = (i: number) => removal[i]!.worktree === "absent";
@@ -76,8 +109,8 @@ export function createArenaPickHandler(services: ArenaPickServices) {
     out(`Arena ${name}: ${plural(manifest.attempts.length, "attempt")} from ${manifest.base.commit.slice(0, 12)}${previous ? `, winner ${manifest.attempts.find(a => a.id === previous.winnerId)!.label}` : ""}\n`);
     manifest.attempts.forEach((a, i) => {
       out(`  ${line(a, i)}\n`);
-      if (!gone(i)) out(`    ${safeDiagnostic(a.path)}\n`);
-      if (options.inspect && !gone(i)) out(`    git -C ${q(a.path)} diff ${manifest.base.commit.slice(0, 12)}\n`);
+      if (!gone(i)) out(`    ${safeDiagnostic(where(a).path)}\n`);
+      if (options.inspect && !gone(i)) out(`    git -C ${q(where(a).path)} diff ${manifest.base.commit.slice(0, 12)}\n`);
     });
     if (options.inspect) {
       out("Each diff covers committed and uncommitted tracked changes. Untracked files: git -C <path> status\nReopen one: timber open --no-editor --no-agent -- <path>\n");
@@ -100,22 +133,37 @@ export function createArenaPickHandler(services: ArenaPickServices) {
       throw new Error(`Choose a winner with --winner <label> (${manifest.attempts.map(a => a.label).join(", ")}), or run in an interactive terminal. Use --inspect to compare without changes.`);
     }
     const chosen = winner;
+    if (previous?.rename && previous.winnerId !== chosen.id)
+      throw new Error(`${manifest.attempts.find(a => a.id === previous.winnerId)!.label} already took the arena's name as branch ${previous.rename.toBranch}; another winner cannot be picked. Nothing was changed.`);
     inactive(chosen);
-    await services.validateArenaAttempt(repository, manifest, chosen);
+    let winnerAt = await locateWinner(services, repository, manifest, chosen, previous);
+    const config = await services.loadConfig(repository);
+    // Refuse a taken name before anything changes; a rename already recorded is finished instead.
+    let rename: ArenaPickRename | null = !options.takeName ? null
+      : previous?.rename ? plainRename(previous.rename)
+      : await services.planArenaRename(repository, config, name, chosen).catch((error: unknown) => {
+        throw new Error(`${error instanceof Error ? error.message : "Cannot plan the rename."} Nothing was changed.`);
+      });
 
     const losers = manifest.attempts.filter((a, i) => a.id !== chosen.id && !gone(i));
     const changed = previous && previous.winnerId !== chosen.id
       ? `Changing the recorded winner from ${manifest.attempts.find(a => a.id === previous.winnerId)!.label}.\n` : "";
-    out(`${changed}Keep ${chosen.label} at ${safeDiagnostic(chosen.path)}.\n`);
+    out(`${changed}Keep ${chosen.label} at ${safeDiagnostic(winnerAt.path)}.\n`);
     if (losers.length) {
       out(`Remove ${losers.map(a => a.label).join(", ")}. Their commits and uncommitted files are archived under refs/timber/arena/${name}/ first. ` +
         `${options.keepIgnored ? "Attempts with ignored files are kept (--keep-ignored)." : "Ignored files such as .env and node_modules are deleted."} ` +
         `${options.keepBranch ? "Local branches are kept." : "Local branches are deleted."}\n`);
     }
+    if (rename && at(winnerAt, rename.toBranch, rename.toPath))
+      out(`${chosen.label} already took the arena's name: ${safeDiagnostic(rename.toBranch)} at ${safeDiagnostic(rename.toPath)}.\n`);
+    else if (rename)
+      out(`Then ${chosen.label} takes the arena's name: branch ${safeDiagnostic(rename.fromBranch)} becomes ${safeDiagnostic(rename.toBranch)} ` +
+        `and its folder moves to ${safeDiagnostic(rename.toPath)}. Stop terminals and agents in ${safeDiagnostic(winnerAt.path)} first, and reopen them in the new folder afterwards.\n`);
     if (choose) {
       const decision = await choose(losers.length ? "Remove the other attempts?" : "Record this winner?", [
         { value: "cancel", label: "Cancel (default)", default: true },
-        { value: "pick", label: losers.length ? `Keep ${chosen.label}, archive and remove ${plural(losers.length, "other attempt")}` : `Record ${chosen.label} as winner` },
+        { value: "pick", label: (losers.length ? `Keep ${chosen.label}, archive and remove ${plural(losers.length, "other attempt")}` : `Record ${chosen.label} as winner`) +
+          (rename && !at(winnerAt, rename.toBranch, rename.toPath) ? `, then rename it to ${rename.toBranch}` : "") },
       ]);
       if (decision !== "pick") { context.machine?.cancelled(); out("Cancelled. Nothing changed.\n"); return 0; }
     }
@@ -126,7 +174,7 @@ export function createArenaPickHandler(services: ArenaPickServices) {
       outcome: a.id === chosen.id ? "winner" : gone(i) ? "already-removed" : "kept",
       archiveRef: archiveOf(a.id)?.ref ?? null,
       reason: a.id === chosen.id || gone(i) ? null : "Pick stopped before this attempt was processed.",
-    })) };
+    })), rename: null, renameReason: rename ? "Pick stopped before the rename." : null };
     const outcome = (attempt: ArenaAttemptRecord) => report.attempts.find(a => a.label === attempt.label)!;
     context.machine?.arenaPick(report);
     const session = await services.openArenaForPick(repository, name, manifest, previous);
@@ -136,17 +184,18 @@ export function createArenaPickHandler(services: ArenaPickServices) {
       const verifyWinner = async () => {
         await session.verify();
         inactive(chosen);
-        await services.validateArenaAttempt(repository, manifest, chosen);
+        await services.validateArenaAttempt(repository, manifest, chosen, winnerAt);
       };
       await verifyWinner();
-      const record: ArenaPickRecord = { version: 1, arenaId: manifest.id, winnerId: chosen.id, archives: [...(previous?.archives ?? [])] };
+      const record: ArenaPickRecord = { version: 1, arenaId: manifest.id, winnerId: chosen.id, archives: [...(previous?.archives ?? [])],
+        ...(previous?.rename ? { rename: previous.rename } : {}) };
       session.pick = record;
       await session.savePick();
-      const config = await services.loadConfig(repository);
       for (const attempt of losers) {
         const boundary = async () => {
           await verifyWinner();
-          if (attempt.path === chosen.path || attempt.branch === chosen.branch) throw new Error("cleanup target overlaps the winner");
+          if (attempt.path === chosen.path || attempt.branch === chosen.branch || samePath(attempt.path, winnerAt.path) ||
+              attempt.branch === winnerAt.branch) throw new Error("cleanup target overlaps the winner");
           inactive(attempt);
           await services.validateArenaAttempt(repository, manifest, attempt);
         };
@@ -179,9 +228,69 @@ export function createArenaPickHandler(services: ArenaPickServices) {
           err(`${after.worktree === "absent" ? "Partly removed" : "Kept"} ${attempt.label}: ${reason}\n`);
         }
       }
+      if (rename) {
+        const plan = rename;
+        const skip = (reason: string) => {
+          code = 1;
+          report.renameReason = safeDiagnostic(reason);
+          err(`${chosen.label} keeps its branch and folder: ${report.renameReason}\n`);
+        };
+        const others = await Promise.all(manifest.attempts.filter(a => a.id !== chosen.id)
+          .map(a => services.inspectArenaRemoval(repository, a)));
+        if (code !== 0 || others.some(a => a.worktree !== "absent")) {
+          skip("another attempt is still kept; the winner takes the arena's name only once every other attempt is removed.");
+        } else {
+          let renamedBranch = false;
+          try {
+            await verifyWinner();
+            if (!record.rename) {
+              // Checked again: a branch or folder may have appeared while the others were removed.
+              Object.assign(plan, await services.planArenaRename(repository, config, name, chosen));
+              record.rename = { ...plan, done: false };
+              await session.savePick();
+            }
+            if (winnerAt.branch === plan.fromBranch) {
+              await verifyWinner();
+              await services.renameArenaBranch(repository, plan.fromBranch, plan.toBranch);
+              renamedBranch = true;
+              winnerAt = { ...winnerAt, branch: plan.toBranch };
+            }
+            if (!samePath(winnerAt.path, plan.toPath)) {
+              await verifyWinner();
+              await services.moveArenaWorktree(repository, winnerAt.path, plan.toPath);
+              winnerAt = { ...winnerAt, path: plan.toPath };
+            }
+            await verifyWinner();
+            if (!record.rename?.done) {
+              record.rename = { ...plan, done: true };
+              await session.savePick();
+            }
+            report.rename = plainRename(plan);
+            report.renameReason = null;
+            out(`${chosen.label} took the arena's name: ${safeDiagnostic(plan.toBranch)} at ${safeDiagnostic(plan.toPath)}. Reopen terminals and agents there.\n`);
+          } catch (error) {
+            // A failure leaves nothing half done when it can: a branch this run renamed goes back while
+            // Git still has the winner in its old folder, and a winner back at its old name drops the plan.
+            try {
+              if (renamedBranch && samePath(winnerAt.path, plan.fromPath)) {
+                await services.validateArenaAttempt(repository, manifest, chosen, winnerAt);
+                await services.renameArenaBranch(repository, plan.toBranch, plan.fromBranch);
+                winnerAt = { ...winnerAt, branch: plan.fromBranch };
+              }
+              if (record.rename && at(winnerAt, plan.fromBranch, plan.fromPath)) {
+                await services.validateArenaAttempt(repository, manifest, chosen, winnerAt);
+                const { rename: _, ...rest } = record;
+                session.pick = rest;
+                await session.savePick();
+              }
+            } catch { /* Rerunning finishes the interrupted rename. */ }
+            skip(error instanceof Error ? error.message : "the rename failed");
+          }
+        }
+      }
     } finally { await session.close(); }
 
-    out(`Winner ${chosen.label}: ${safeDiagnostic(chosen.branch)} at ${safeDiagnostic(chosen.path)}. Nothing was merged or pushed.\n`);
+    out(`Winner ${chosen.label}: ${safeDiagnostic(winnerAt.branch)} at ${safeDiagnostic(winnerAt.path)}. Nothing was merged or pushed.\n`);
     if (archived.length) out(`Restore an archived attempt: git worktree add -b <branch> <path> ${q(archived[0]!.ref)}\n`);
     if (code !== 0) out(`Fix the reasons above, then rerun: ${retryCommand(name, chosen.label, options)}\n`);
     return code;
@@ -211,16 +320,17 @@ async function inspectJson(services: ArenaPickServices, name: string, context: C
     const repository = await services.discoverRepository(context.cwd);
     const { manifest } = await services.readArena(repository, name);
     const pick = await services.readArenaPick(repository, name, manifest);
+    const where = (a: ArenaAttemptRecord) => arenaLocation(pick, a);
     const [summaries, removal] = await Promise.all([
-      Promise.all(manifest.attempts.map(a => services.summarizeArenaAttempt(repository, manifest, a))),
-      Promise.all(manifest.attempts.map(a => services.inspectArenaRemoval(repository, a))),
+      Promise.all(manifest.attempts.map(a => services.summarizeArenaAttempt(repository, manifest, a, where(a)))),
+      Promise.all(manifest.attempts.map(a => services.inspectArenaRemoval(repository, where(a)))),
     ]);
     record.base = { ref: manifest.base.ref, commit: manifest.base.commit };
     record.winner = manifest.attempts.find(a => a.id === pick?.winnerId)?.label ?? null;
     record.attempts = manifest.attempts.map((a, i) => {
       const removed = removal[i]!.worktree === "absent", summary = summaries[i]!;
       return {
-        label: a.label, tool: a.tool, preset: a.preset, ...recordedAgent(manifest, a), branch: a.branch, path: a.path,
+        label: a.label, tool: a.tool, preset: a.preset, ...recordedAgent(manifest, a), ...where(a),
         state: attemptState(a, pick), stage: a.stage, removed,
         archiveRef: pick?.archives.find(x => x.attemptId === a.id)?.ref ?? null,
         comparison: removed || summary.kind !== "available" ? null : (({ kind: _, ...stats }) => stats)(summary),

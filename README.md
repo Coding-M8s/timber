@@ -104,9 +104,9 @@ to retain the local branch. Remote branches stay untouched.
 See [cleanup details](docs/guide.md#finish-a-worktree).
 
 **`arena pick` is an incomplete beta feature under active testing; its interface
-and behavior may change.** It keeps the winner untouched and archives each other
-attempt under `refs/timber/arena/` before removing it, so nothing but ignored files
-is lost. See [winner selection](docs/guide.md#choose-an-arena-winner).
+and behavior may change.** It keeps the winner untouched (or, with `--take-name`,
+renames it to the arena's branch and folder) and archives each other attempt under
+`refs/timber/arena/` before removing it, so nothing but ignored files is lost. See [winner selection](docs/guide.md#choose-an-arena-winner).
 
 ## More help
 

@@ -3,14 +3,14 @@ import { execa } from "execa";
 import { safeDiagnostic } from "../display";
 import { arenaAgentLaunch, assertArenaAttemptResumable } from "../arena/launch";
 import { recoverArenaParticipant } from "../arena/recovery";
-import { listArenaNames, observeArena, readArena, readArenaPick, validateArenaAttempt } from "../arena/storage";
+import { arenaLocation, listArenaNames, observeArena, readArena, readArenaPick, validateArenaAttempt } from "../arena/storage";
 import { inspectArenaRemoval } from "../arena/summary";
 import { validateArenaName } from "../arena/participants";
 import { isNativeArenaTool, nativeArenaTools, nativeArenaToolSpecs, type NativeArenaTool } from "../arena/tools";
 import { arenaModelCatalog } from "../arena/selection";
 import type { ArenaModel, ArenaModelCatalog, ModelDiscovery } from "../arena/models";
 import { attemptState, recordedAgent, type ArenaAttemptState } from "../arena/report";
-import type { ArenaAttemptRecord, ArenaManifest, ArenaStage } from "../arena/types";
+import type { ArenaAttemptRecord, ArenaLocation, ArenaManifest, ArenaStage } from "../arena/types";
 import type { RepositoryConfig, RepositoryContext } from "../types";
 import { gitCommand } from "../platform/git-command";
 
@@ -158,12 +158,14 @@ async function refCommit(repository: RepositoryContext, ref: string): Promise<st
   return result.exitCode === 0 ? result.stdout.trim() : null;
 }
 
-async function agreement(repository: RepositoryContext, manifest: ArenaManifest, attempt: ArenaAttemptRecord): Promise<ArenaGitAgreement> {
+async function agreement(
+  repository: RepositoryContext, manifest: ArenaManifest, attempt: ArenaAttemptRecord, location: ArenaLocation,
+): Promise<ArenaGitAgreement> {
   try {
-    await validateArenaAttempt(repository, manifest, attempt);
+    await validateArenaAttempt(repository, manifest, attempt, location);
     return "ok";
   } catch {
-    const removal = await inspectArenaRemoval(repository, attempt);
+    const removal = await inspectArenaRemoval(repository, location);
     return removal.worktree === "absent" ? "missing" : removal.worktree === "present" ? "stale" : "unknown";
   }
 }
@@ -182,15 +184,17 @@ async function readEntry(repository: RepositoryContext, name: string): Promise<A
     entry.winner = manifest.attempts.find(a => a.id === pick?.winnerId)?.label ?? null;
     entry.attempts = await Promise.all(manifest.attempts.map(async attempt => {
       const archived = pick?.archives.find(a => a.attemptId === attempt.id);
+      // A winner that took the arena's name is listed where it is now.
+      const location = arenaLocation(pick, attempt);
       return {
         label: attempt.label, tool: attempt.tool, preset: attempt.preset,
         ...recordedAgent(manifest, attempt),
-        branch: attempt.branch, path: attempt.path,
+        branch: location.branch, path: location.path,
         state: attemptState(attempt, pick), stage: attempt.stage, failedStage: attempt.failedStage ?? null,
         exitCode: attempt.exitCode ?? null, signal: attempt.signal ?? null,
         archive: archived ? { ref: archived.ref, commit: archived.commit,
           present: await refCommit(repository, archived.ref) === archived.commit } : null,
-        git: await agreement(repository, manifest, attempt),
+        git: await agreement(repository, manifest, attempt, location),
       };
     }));
   } catch (error) {

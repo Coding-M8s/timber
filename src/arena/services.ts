@@ -77,7 +77,7 @@ export interface ArenaResumeServices extends Pick<CommandServices,
   "discoverRepository" | "loadConfig" | "runSetup" | "launchEditor" | "launchAgent"> {
   readArena(repository: RepositoryContext, name: string): Promise<{ manifest: ArenaManifest; taskPath: string }>;
   openArenaForResume(repository: RepositoryContext, name: string, expected: ArenaManifest): Promise<import("./storage").ArenaResumeSession>;
-  validateArenaAttempt(repository: RepositoryContext, manifest: ArenaManifest, attempt: ArenaAttemptRecord): Promise<Worktree>;
+  validateArenaAttempt: typeof import("./storage").validateArenaAttempt;
   checkExecutable(command: string): Promise<boolean>;
 }
 
@@ -90,4 +90,7 @@ export interface ArenaPickServices extends Pick<CommandServices,
   summarizeArenaAttempt: typeof import("./summary").summarizeArenaAttempt;
   inspectArenaRemoval: typeof import("./summary").inspectArenaRemoval;
   archiveArenaAttempt: typeof import("./archive").archiveArenaAttempt;
+  planArenaRename: typeof import("./rename").planArenaRename;
+  renameArenaBranch: typeof import("./rename").renameArenaBranch;
+  moveArenaWorktree: typeof import("./rename").moveArenaWorktree;
 }

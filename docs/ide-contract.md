@@ -51,6 +51,7 @@ timber __app-bot take --digest '<hex>' --workflow-digest '<hex>' -- '<name>' '<k
 timber arena new '<name>' --prompt-file /private/temp/task.txt --tool codex --runs 2 --no-editor --no-agent --result-file /private/temp/arena.json
 timber arena pick '<arena>' --inspect --json
 timber arena pick '<arena>' --winner '<label>' --result-file /private/temp/pick.json
+timber arena pick '<arena>' --winner '<label>' --take-name --result-file /private/temp/pick.json
 ```
 
 `ls --json` writes exactly one UTF-8 JSON object plus newline to stdout after
@@ -2141,6 +2142,10 @@ type ArenaAttempt = {
   `prepared`. Track that session in the app. `arena pick` only refuses attempts
   Timber recorded as running, so the app must not offer pick while its own
   sessions for that arena run.
+- After `arena pick --take-name`, the winner's `branch` and `path` are its new
+  ones, and `git` is checked there. The same holds for `arena pick --inspect --json`.
+  `__app-arena launch` and `arena resume` refuse a renamed winner: open it like
+  any other worktree.
 - `git` is checked live against Git and the attempt's private identity marker,
   never guessed from branch names or paths. `ok` means Git still has the exact
   worktree Timber created. `missing` means no worktree is at that path any more,
@@ -2273,6 +2278,9 @@ type ArenaPickReport = {
     archiveRef: string | null; // refs/timber/arena/<arena>/<label>... holding its work
     reason: string | null;     // terminal-safe text for kept and partly-removed
   }[];
+  // Set once the winner took the arena's name with --take-name; null when not asked for or not done.
+  rename: { fromBranch: string; toBranch: string; fromPath: string; toPath: string } | null;
+  renameReason: string | null; // terminal-safe text: why --take-name did not rename; null otherwise
 };
 ```
 
@@ -2287,6 +2295,15 @@ type ArenaPickReport = {
   earlier pick or by hand; `archiveRef` is from an earlier pick, if any.
 - An attempt Timber did not reach before an error stays `kept` with a reason
   saying so. `--result-file` cannot be combined with `--inspect`.
+- `--take-name` renames the winner to branch `<arena>` in the folder `timber new
+  <arena>` would use, once every other attempt is gone. `rename` then holds the
+  old and new branch and path, and is also set when a rerun finds the rename
+  already done. When the rename was asked for but not done, `rename` is null,
+  `renameReason` says why, and the exit is 1: rerun the same command. A taken
+  branch or folder name refuses the whole pick before anything changes, as a
+  failed outcome with no `arenaPick`. The app must not rename worktrees itself,
+  and must stop its terminals and agents in the winner first and reopen them at
+  `rename.toPath`.
 
 Read `__app-arena list` again after every create and pick.
 

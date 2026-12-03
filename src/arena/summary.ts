@@ -2,7 +2,7 @@ import { execa } from "execa";
 import { lstat } from "node:fs/promises";
 import { listWorktreeInventory } from "../git/worktrees";
 import { validateArenaAttempt } from "./storage";
-import type { ArenaAttemptRecord, ArenaManifest } from "./types";
+import type { ArenaAttemptRecord, ArenaLocation, ArenaManifest } from "./types";
 import type { RepositoryContext } from "../types";
 import { gitCommand } from "../platform/git-command";
 
@@ -28,7 +28,7 @@ export interface ArenaRemovalState {
 }
 
 /** Observe actual outcomes; absence never grants ownership of a replacement. */
-export async function inspectArenaRemoval(repository: RepositoryContext, attempt: ArenaAttemptRecord): Promise<ArenaRemovalState> {
+export async function inspectArenaRemoval(repository: RepositoryContext, attempt: ArenaLocation): Promise<ArenaRemovalState> {
   const state: ArenaRemovalState = { worktree: "unknown", branch: "unknown" };
   try {
     let exists = true;
@@ -59,10 +59,10 @@ export function parseShortstat(text: string): DiffStat {
  * cancel committed work, so a clean net diff never means an empty attempt.
  */
 export async function summarizeArenaAttempt(
-  repository: RepositoryContext, manifest: ArenaManifest, attempt: ArenaAttemptRecord,
+  repository: RepositoryContext, manifest: ArenaManifest, attempt: ArenaAttemptRecord, location: ArenaLocation = attempt,
 ): Promise<ArenaAttemptSummary> {
   try {
-    const tree = await validateArenaAttempt(repository, manifest, attempt);
+    const tree = await validateArenaAttempt(repository, manifest, attempt, location);
     if (tree.status.kind !== "known") throw new Error(`file status is unknown: ${tree.status.reason}`);
     const run = async (args: string[]) => (await execa(gitCommand(), args, {
       cwd: tree.path, stdin: "ignore", timeout: 8000, env: { GIT_OPTIONAL_LOCKS: "0" },
@@ -73,7 +73,7 @@ export async function summarizeArenaAttempt(
       run(["diff", "--no-ext-diff", "--no-textconv", "--shortstat", base, "HEAD", "--"]),
       run(["diff", "--no-ext-diff", "--no-textconv", "--shortstat", "HEAD", "--"]),
     ]);
-    const current = await validateArenaAttempt(repository, manifest, attempt);
+    const current = await validateArenaAttempt(repository, manifest, attempt, location);
     if (current.head !== tree.head) throw new Error("HEAD changed during comparison; retry");
     return { kind: "available", commits: Number(count.trim()), committed: parseShortstat(committed),
       uncommitted: parseShortstat(uncommitted), untracked: tree.status.untracked.length, ignored: tree.status.ignored.length };

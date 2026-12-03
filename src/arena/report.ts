@@ -1,4 +1,4 @@
-import type { ArenaAttemptRecord, ArenaManifest, ArenaPickRecord, ArenaStage } from "./types";
+import type { ArenaAttemptRecord, ArenaManifest, ArenaPickRecord, ArenaPickRename, ArenaStage } from "./types";
 
 type FailedStage = NonNullable<ArenaAttemptRecord["failedStage"]>;
 
@@ -41,6 +41,10 @@ export interface ArenaPickReport {
   name: string;
   winner: string;
   attempts: ArenaPickAttemptReport[];
+  /** The winner's old and new branch and folder once it took the arena's name; null when not asked for or not done. */
+  rename: ArenaPickRename | null;
+  /** Why the rename asked for with --take-name was not done; null otherwise. */
+  renameReason: string | null;
 }
 
 /** Recorded model and effort; version 1 records have neither. */
