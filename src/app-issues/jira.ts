@@ -4,9 +4,10 @@ import type { IssueSummary, MissingWording } from "../app-issue/trackers";
 import { isJiraTicketKey } from "../jira/branch";
 import { jiraFieldCandidates, jiraFields, resolveJiraField } from "../jira/fields";
 import type { JiraFieldDefinition } from "../jira/fields";
-import { savedFilters } from "./jira-filters";
+import { boardQuickFilters } from "./jira-board-filters";
+import type { QuickFilter } from "./jira-board-filters";
 import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured } from "./lists";
-import type { Blocker, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PersonField, PullRequestLinks, SprintInfo } from "./lists";
+import type { Blocker, BoardFilter, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PersonField, PullRequestLinks, SprintInfo } from "./lists";
 
 /** A Jira login with the fields every list search asks for. */
 type JiraRequest = Awaited<ReturnType<typeof jiraLogin>> & { fields: string };
@@ -148,6 +149,18 @@ function rejectsField(body: unknown, field: "labels" | "status"): boolean {
 interface Filtered { label: boolean; status: boolean }
 
 /**
+ * A search Jira rejected with 400: not-found when it names the status value, no issues when it names
+ * the label value, and `rejected` otherwise.
+ */
+function rejectedSearch(body: unknown, filtered: Filtered, rejected: string,
+  unknownStatus = "Jira has no status with the --status name; check its spelling."): IssueList {
+  // Status first: an unknown status is a setting to fix, while an unknown label only means no issue has it.
+  if (filtered.status && rejectsField(body, "status")) throw new IssueReadFailure("not-found", unknownStatus);
+  if (filtered.label && rejectsField(body, "labels")) return { sprint: null, issues: [], truncated: false };
+  throw new IssueReadFailure("failed", rejected);
+}
+
+/**
  * Runs a JQL search, paging until `limit` issues are known to exist. A rejected query is reported as `rejected`,
  * except that a query Jira rejects for its status value is not-found, and one rejected for its label value lists no issues.
  */
@@ -163,14 +176,7 @@ async function search(ctx: ListContext, request: JiraRequest, jql: string, limit
     url.searchParams.set("maxResults", String(Math.min(100, limit + 1)));
     if (token) url.searchParams.set("nextPageToken", token);
     const result = await get(ctx, request, url, status => status === 400, readBody);
-    if (result.status === 400) {
-      // Status first: an unknown status is a setting to fix, while an unknown label only means no issue has it.
-      if (filtered.status && rejectsField(result.body, "status")) {
-        throw new IssueReadFailure("not-found", "Jira has no status with the --status name; check its spelling.");
-      }
-      if (filtered.label && rejectsField(result.body, "labels")) return { sprint: null, issues: [], truncated: false };
-      throw new IssueReadFailure("failed", rejected);
-    }
+    if (result.status === 400) return rejectedSearch(result.body, filtered, rejected);
     const page = searchPage.safeParse(result.body);
     if (!page.success) throw unusable("jira");
     issues.push(...page.data.issues.map(issue => summary(request, issue)));
@@ -362,52 +368,85 @@ export function assignedJql(jql: string): string {
   return order.length === 0 ? mine : `${mine} ${order}`;
 }
 
-const missingFilter = "Jira has no saved filter with this ID, or it is no longer shared with this login.";
-const filterWording: MissingWording = {
-  forbidden: "The Jira login cannot read this saved filter; check the token's scopes.",
-  notFound: missingFilter,
-};
-const savedFilter = z.object({ id: z.string(), name: z.string().refine(value => value.trim().length > 0), jql: z.string().optional() });
+const boardPage = z.object({ issues: z.array(listIssue), total: z.number().int().nonnegative().optional() });
 
-/** The filter's narrowing to the current sprint: a JQL clause and the sprint it names; null when no sprint is active. */
-async function sprintClause(ctx: ListContext, request: JiraRequest): Promise<{ clause: string; sprint: SprintInfo } | null> {
-  const { board, sprintJql } = ctx.settings.jira;
-  if (board !== undefined) {
-    const sprints = await activeSprints(ctx, request, board);
-    if (sprints.length === 0) return null;
-    return { clause: `sprint in (${sprints.map(sprint => sprint.id).join(", ")})`,
-      sprint: { name: sprints.map(sprint => sprint.name).join(", "), source: "jira-board" } };
-  }
-  // The saved query's own order gives way to the filter's.
-  const { filter } = splitOrder(sprintJql!);
-  return { clause: filter.length === 0 ? "" : `(${filter})`, sprint: { name: null, source: "jira-jql" } };
-}
-
-/** One saved filter's name and query. */
-async function readSavedFilter(ctx: ListContext, request: JiraRequest, id: string): Promise<z.infer<typeof savedFilter>> {
-  // Jira answers 400 for a filter that is missing or not shared with the login; the ID is already a number.
-  const read = await get(ctx, request, new URL(`${request.apiRoot}/rest/api/3/filter/${id}`), status => status === 400, false, filterWording);
-  if (read.status === 400) throw new IssueReadFailure("not-found", missingFilter);
-  const parsed = savedFilter.safeParse(read.body);
-  if (!parsed.success || parsed.data.id !== id) throw unusable("jira");
-  return parsed.data;
+/** One page of a board's issues matching `jql`, from `startAt`. */
+function boardIssuesUrl(request: JiraRequest, board: number, jql: string, startAt: number, limit: number): URL {
+  const url = new URL(`${request.apiRoot}/rest/agile/1.0/board/${board}/issue`);
+  url.searchParams.set("jql", jql);
+  url.searchParams.set("fields", request.fields);
+  url.searchParams.set("startAt", String(startAt));
+  url.searchParams.set("maxResults", String(Math.min(100, limit + 1)));
+  return url;
 }
 
 /**
- * One saved filter's issues, read with `filter = <id>` so its current definition counts, in the
- * filter's own order. The filter is read first, so a gone filter is not-found even when no sprint is active.
+ * Runs a JQL search over one board's issues with `GET /rest/agile/1.0/board/<board>/issue`, so the board's own
+ * filter applies too, paging by offset until `limit` issues are known to exist. Rejections are read as by `search`.
  */
-async function filterList(ctx: ListContext, request: JiraRequest): Promise<IssueList | null> {
-  const id = ctx.text;
-  const saved = await readSavedFilter(ctx, request, id);
-  const current = ctx.sprintOnly ? await sprintClause(ctx, request) : { clause: "", sprint: null };
-  if (current === null) return null;
-  const clauses = [`filter = ${id}`, current.clause, ctx.assignedOnly ? "assignee = currentUser()" : ""].filter(clause => clause.length > 0);
-  const order = splitOrder(saved.jql ?? "").order || "ORDER BY created DESC";
-  const rejected = current.sprint?.source === "jira-jql" ? "Jira rejected the saved filter's query with [jira].sprint_jql; check both."
-    : "Jira rejected the saved filter's query; check the filter in Jira.";
-  const list = await search(ctx, request, `${clauses.join(" AND ")} ${order}`, ctx.limit, rejected);
-  return { ...list, sprint: current.sprint, filter: { id, name: saved.name } };
+async function boardSearch(ctx: ListContext, request: JiraRequest, board: number, jql: string, limit: number, rejected: string,
+  filtered: Filtered): Promise<IssueList> {
+  const issues: ListedSummary[] = [];
+  let total = Infinity;
+  let sent: number;
+  do {
+    // Jira may send fewer than asked, so the offset moves by what it sent.
+    const url = boardIssuesUrl(request, board, jql, issues.length, limit);
+    const result = await get(ctx, request, url, status => status === 400, filtered.label || filtered.status);
+    // A ticked filter's own query can name the unknown status too, so the diagnostic names both.
+    if (result.status === 400) return rejectedSearch(result.body, filtered, rejected,
+      "Jira has no status with the --status name, or a ticked board custom filter names one it does not have; check both.");
+    const page = boardPage.safeParse(result.body);
+    if (!page.success) throw unusable("jira");
+    issues.push(...page.data.issues.map(issue => summary(request, issue)));
+    total = page.data.total ?? Infinity;
+    sent = page.data.issues.length;
+  } while (sent > 0 && issues.length <= limit && issues.length < total);
+  return { sprint: null, issues: issues.slice(0, limit), truncated: issues.length > limit || (Number.isFinite(total) && total > limit) };
+}
+
+/** Every custom filter of the board, read through `get` so the list's time limit and login apply. */
+function readQuickFilters(ctx: ListContext, request: Pick<JiraRequest, "apiRoot" | "authorization">, board: number): Promise<QuickFilter[]> {
+  return boardQuickFilters(async (path, wording) => (await get(ctx, request, new URL(`${request.apiRoot}${path}`), undefined, false, wording)).body, board);
+}
+
+const plainFilter = ({ id, name, description }: QuickFilter): BoardFilter => ({ id, name, description });
+
+/** The board custom filters `--board-filter` names, in board order; not-found when the board has no filter with one of the IDs. */
+async function appliedFilters(ctx: ListContext, request: Pick<JiraRequest, "apiRoot" | "authorization">, board: number): Promise<QuickFilter[]> {
+  const filters = await readQuickFilters(ctx, request, board);
+  const known = new Set(filters.map(filter => filter.id));
+  const missing = ctx.boardFilters.find(id => !known.has(id));
+  if (missing !== undefined) throw new IssueReadFailure("not-found", `[jira].board has no custom filter with ID ${missing}; list them with board-filters.`);
+  return filters.filter(filter => ctx.boardFilters.includes(filter.id));
+}
+
+/**
+ * A sprint, assigned or open list read through the board's issues, narrowed by every applied custom filter: each
+ * filter's query in parentheses, joined with AND, then the list's own part and order. Null when no sprint is active.
+ */
+async function boardList(query: IssueQuery, ctx: ListContext, request: JiraRequest, board: number, filters: readonly QuickFilter[]): Promise<IssueList | null> {
+  const parts = filters.map(filter => splitOrder(filter.jql).filter).filter(part => part.length > 0).map(part => `(${part})`);
+  const rejected = "Jira rejected the board's custom filters with this list; check the filters on the board.";
+  let sprint: SprintInfo | null = null;
+  let list: IssueList;
+  if (query === "sprint") {
+    const sprints = await activeSprints(ctx, request, board);
+    if (sprints.length === 0) return null;
+    sprint = { name: sprints.map(one => one.name).join(", "), source: "jira-board" };
+    const own = [`sprint in (${sprints.map(one => one.id).join(", ")})`, ...(ctx.assignedOnly ? ["assignee = currentUser()"] : [])];
+    list = await boardSearch(ctx, request, board, `${[...parts, ...own].join(" AND ")} ORDER BY Rank ASC`, maxSprintIssues, rejected,
+      { label: false, status: false });
+  } else if (query === "assigned") {
+    list = await boardSearch(ctx, request, board, `${[...parts, "assignee = currentUser()", "statusCategory != Done"].join(" AND ")} ORDER BY updated DESC`,
+      ctx.limit, rejected, { label: false, status: false });
+  } else {
+    const own = [...(ctx.label === null ? [] : [`labels = ${jqlString(ctx.label)}`]), ...(ctx.status === null ? [] : [`status = ${jqlString(ctx.status)}`]),
+      "statusCategory != Done"];
+    list = await boardSearch(ctx, request, board, `${[...parts, ...own].join(" AND ")} ORDER BY created DESC`, ctx.limit, rejected,
+      { label: ctx.label !== null, status: ctx.status !== null });
+  }
+  return { ...list, sprint, boardFilters: filters.map(plainFilter) };
 }
 
 /** Open issues of `[jira].project`, with the `--label` and `--status` values added as escaped JQL strings. */
@@ -421,15 +460,23 @@ function openList(ctx: ListContext, request: JiraRequest, scope: string): Promis
     { label: ctx.label !== null, status: ctx.status !== null });
 }
 
+/** Board custom filters need the board itself, whether or not a Jira site is set. */
+function checkBoardSetting(query: IssueQuery, ctx: ListContext): void {
+  if ((query === "board-filters" || ctx.boardFilters.length > 0) && ctx.settings.jira.board === undefined) {
+    throw new NotConfigured("No Jira board is configured. Set [jira].board to a board to use its custom filters.");
+  }
+}
+
 /** Refuses a list whose settings are missing, before any login is read. Without a Jira site the login read reports that. */
 function checkSettings(query: IssueQuery, ctx: ListContext): void {
-  if (ctx.jira === undefined) return;
   const { board, sprintJql, project } = ctx.settings.jira;
-  const needsSprint = query === "sprint" || (query === "filter" && ctx.sprintOnly);
-  if (needsSprint && board === undefined && sprintJql === undefined) {
+  checkBoardSetting(query, ctx);
+  if (ctx.jira === undefined) return;
+  if (query === "sprint" && board === undefined && sprintJql === undefined) {
     throw new NotConfigured("No Jira sprint is configured. Set [jira].board to a Scrum board, or [jira].sprint_jql.");
   }
-  if (query === "open" && project === undefined) throw new NotConfigured("No Jira project is configured. Set [jira].project to a project key.");
+  // The board scopes a list read through its custom filters, so open needs no project then.
+  if (query === "open" && project === undefined && ctx.boardFilters.length === 0) throw new NotConfigured("No Jira project is configured. Set [jira].project to a project key.");
 }
 
 /** One read-only Jira list. Returns null when a board is configured but has no active sprint. */
@@ -437,8 +484,11 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
   const { board, sprintJql, project } = ctx.settings.jira;
   checkSettings(query, ctx);
   const login = await jiraLogin(ctx.jira, ctx.runtime, ctx.signal);
-  if (query === "filters") return { sprint: null, issues: [], truncated: false, filters: await savedFilters(async (path, wording) =>
-    (await get(ctx, login, new URL(`${login.apiRoot}/rest/api/3/filter/${path}`), undefined, false, wording)).body) };
+  if (query === "board-filters") {
+    return { sprint: null, issues: [], truncated: false, boardFilters: (await readQuickFilters(ctx, login, board!)).map(plainFilter) };
+  }
+  // Read first, so an unknown filter ID is not-found even when no sprint is active.
+  const applied = ctx.boardFilters.length === 0 ? null : await appliedFilters(ctx, login, board!);
   // Field definitions are read first, since the search must ask for each candidate field by its ID.
   const definitions = ctx.personFields.length === 0 ? [] : await jiraFields({ runtime: ctx.runtime.fetch, site: login.apiRoot,
     read: async () => (await get(ctx, login, new URL(`${login.apiRoot}/rest/api/3/field`), undefined, false, fieldWording)).body })
@@ -449,12 +499,12 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
   const request: JiraRequest = { ...login, fields: ctx.personFields.length === 0 ? baseFields : [baseFields, "project", ...candidates].join(",") };
   const scope = project === undefined ? "" : `project = "${project}" AND `;
   const read = async (): Promise<IssueList | null> => {
+    if (applied !== null) return boardList(query, ctx, request, board!, applied);
     if (query === "sprint") {
       if (board !== undefined) return boardSprint(ctx, request, board);
       const list = await search(ctx, request, ctx.assignedOnly ? assignedJql(sprintJql!) : sprintJql!, maxSprintIssues, "Jira rejected [jira].sprint_jql; check the query.");
       return { ...list, sprint: { name: null, source: "jira-jql" } };
     }
-    if (query === "filter") return filterList(ctx, request);
     if (query === "assigned") {
       return search(ctx, request, `${scope}assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`, ctx.limit,
         "Jira rejected the assigned issues query; check [jira].project.");

@@ -435,20 +435,20 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
   program.command("__app-issue <worktree>", { hidden: true })
     .action(async (worktree: string) => { onExitCode(await (await import("./commands/app-issue")).runAppIssue(worktree, context)); });
 
+  const repeated = (value: string, previous: string[] | undefined) => [...(previous ?? []), value];
   program.command("__app-issues <query> [text]", { hidden: true })
     .option("--tracker <tracker>")
     .option("--limit <count>")
     .option("--assigned")
-    .option("--sprint")
     .option("--label <name>")
     .option("--status <name>")
     .option("--unblocked")
-    .option("--person-field <name>", "", (value: string, previous: string[] | undefined) => [...(previous ?? []), value])
+    .option("--person-field <name>", "", repeated)
+    .option("--board-filter <id>", "", repeated)
     .action(async (query: string, text: string | undefined, options: AppIssuesOptions) => {
       onExitCode(await (await import("./commands/app-issues")).runAppIssues(query, text, options, context));
     });
 
-  const repeated = (value: string, previous: string[] | undefined) => [...(previous ?? []), value];
   program.command("__app-issue-update <key>", { hidden: true })
     .option("--tracker <tracker>")
     .option("--status <name>")
