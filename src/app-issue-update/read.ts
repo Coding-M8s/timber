@@ -1,4 +1,5 @@
 import { knownSecrets, safeAppDiagnostic } from "../app-config/input";
+import { checkIssueKey, InvalidIssueInput, pickTracker } from "../app-issue/key";
 import { IssueReadFailure } from "../app-issue/trackers";
 import type { IssueTrackerRuntime } from "../app-issue/trackers";
 import { checkName, maxLabelLength } from "../app-issues/read";
@@ -6,7 +7,6 @@ import { NotConfigured } from "../app-issues/lists";
 import { cleanLine, isSafeText } from "../bots/text";
 import type { LinkedTracker } from "../git/issue-link";
 import type { GithubRepository } from "../github/repository";
-import { isJiraTicketKey } from "../jira/branch";
 import type { RepositoryConfig, RepositoryContext } from "../types";
 import { updateGithub } from "./github";
 import { updateJira } from "./jira";
@@ -58,13 +58,9 @@ export const maxTextLength = 4_000;
 export const maxFields = 20;
 export const maxLabels = 20;
 
-const trackers: readonly LinkedTracker[] = ["github", "jira", "linear"];
-
-class InvalidInput extends Error {}
-
 function checkText(option: string, value: string): void {
   if ([...value].length > maxTextLength || !isSafeText(value)) {
-    throw new InvalidInput(`${option} takes at most ${maxTextLength} characters, with no control or invisible characters other than line breaks and tabs.`);
+    throw new InvalidIssueInput(`${option} takes at most ${maxTextLength} characters, with no control or invisible characters other than line breaks and tabs.`);
   }
 }
 
@@ -72,49 +68,42 @@ function checkText(option: string, value: string): void {
 const unique = (values: readonly string[]) => [...new Set(values)];
 
 function parseInput(key: string, options: IssueUpdateOptions, tracker: LinkedTracker): UpdateInput {
-  let checked: string;
-  if (tracker === "github") {
-    if (!/^#?[1-9][0-9]{0,9}$/u.test(key)) throw new InvalidInput("A GitHub issue is its number, such as 12 or #12.");
-    checked = key.replace(/^#/u, "");
-  } else {
-    checked = key.toUpperCase();
-    if (!isJiraTicketKey(checked)) throw new InvalidInput(`A ${tracker === "jira" ? "Jira" : "Linear"} issue is its key, such as ENG-12.`);
-  }
-  const wrap = (check: () => void) => { try { check(); } catch (error) { throw new InvalidInput((error as Error).message); } };
+  const checked = checkIssueKey(key, tracker);
+  const wrap = (check: () => void) => { try { check(); } catch (error) { throw new InvalidIssueInput((error as Error).message); } };
   if (options.status !== undefined) wrap(() => checkName("--status", options.status!, "a status name"));
-  if (options.close === true && options.status === undefined) throw new InvalidInput("--close needs --status.");
+  if (options.close === true && options.status === undefined) throw new InvalidIssueInput("--close needs --status.");
   const addLabels = unique(options.addLabel ?? []);
   const removeLabels = unique(options.removeLabel ?? []);
   if (addLabels.length > maxLabels || removeLabels.length > maxLabels) {
-    throw new InvalidInput(`At most ${maxLabels} labels can be added, and ${maxLabels} removed, in one call.`);
+    throw new InvalidIssueInput(`At most ${maxLabels} labels can be added, and ${maxLabels} removed, in one call.`);
   }
   for (const [option, labels] of [["--add-label", addLabels], ["--remove-label", removeLabels]] as const) {
     for (const label of labels) {
       wrap(() => checkName(option, label, "a label name"));
-      if (tracker === "jira" && /\s/u.test(label)) throw new InvalidInput("Jira labels cannot hold spaces.");
+      if (tracker === "jira" && /\s/u.test(label)) throw new InvalidIssueInput("Jira labels cannot hold spaces.");
     }
   }
   if (addLabels.some(label => removeLabels.some(other => other.toLowerCase() === label.toLowerCase()))) {
-    throw new InvalidInput("A label cannot be both added and removed.");
+    throw new InvalidIssueInput("A label cannot be both added and removed.");
   }
   if (options.comment !== undefined) {
-    if (options.comment.trim().length === 0) throw new InvalidInput("--comment needs text, not only spaces.");
+    if (options.comment.trim().length === 0) throw new InvalidIssueInput("--comment needs text, not only spaces.");
     checkText("--comment", options.comment);
   }
   const given = options.field ?? [];
-  if (given.length > maxFields) throw new InvalidInput(`At most ${maxFields} --field options are allowed.`);
+  if (given.length > maxFields) throw new InvalidIssueInput(`At most ${maxFields} --field options are allowed.`);
   const fields = given.map(field => {
     const split = field.indexOf("=");
-    if (split === -1) throw new InvalidInput("--field takes <name>=<value>; an empty value clears the field.");
+    if (split === -1) throw new InvalidIssueInput("--field takes <name>=<value>; an empty value clears the field.");
     const name = field.slice(0, split);
     wrap(() => checkName("--field", name, "a field name before ="));
     const value = field.slice(split + 1);
     checkText("A --field value", value);
     return { name, value };
   });
-  if (new Set(fields.map(field => field.name.toLowerCase())).size < fields.length) throw new InvalidInput("A field can be named only once.");
+  if (new Set(fields.map(field => field.name.toLowerCase())).size < fields.length) throw new InvalidIssueInput("A field can be named only once.");
   if (options.status === undefined && addLabels.length === 0 && removeLabels.length === 0 && options.comment === undefined && fields.length === 0) {
-    throw new InvalidInput("Nothing to change. Pass --status, --add-label, --remove-label, --field or --comment.");
+    throw new InvalidIssueInput("Nothing to change. Pass --status, --add-label, --remove-label, --field or --comment.");
   }
   // Only a GitHub status leaves an issue open; elsewhere a done status closes it, so --close changes nothing.
   return { key: checked, status: options.status ?? null, close: options.close === true && tracker === "github", addLabels, removeLabels,
@@ -153,11 +142,8 @@ export async function updateIssue(cwd: string, key: string, options: IssueUpdate
   } catch (error) {
     return fail("failed", error, "Cannot read this repository's settings.");
   }
-  if (options.tracker !== undefined && !trackers.includes(options.tracker as LinkedTracker)) {
-    return fail("failed", new Error("Unknown tracker. Use github, jira or linear."));
-  }
-  const fallback = config.defaultTracker === undefined || config.defaultTracker === "none" ? null : config.defaultTracker;
-  const tracker = (options.tracker as LinkedTracker | undefined) ?? fallback;
+  let tracker: LinkedTracker | null;
+  try { tracker = pickTracker(options.tracker, config); } catch (error) { return fail("failed", error); }
   if (tracker === null) {
     return fail("not-configured", new Error("No tracker named and no default tracker configured. Pass --tracker, or set default_tracker."));
   }

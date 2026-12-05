@@ -1247,6 +1247,100 @@ type Issue = {
 Editing issues, transitions and comments are not part of this interface. To
 list issues that are not linked, use [`__app-issues`](#issue-lists-for-app-consumers-experimental-v1).
 
+### Issue details
+
+An issue's details panel reads one issue by key, with its description, latest
+comments, priority and the statuses it can move to:
+
+```sh
+timber __app-issue <key> --details [--tracker github|jira|linear]
+```
+
+`<key>` and `--tracker` are read as for
+[`__app-issue-update`](#issue-updates-for-app-consumers-experimental-v1): a
+GitHub issue number in the selected remote's repository (`12` or `#12`), or a
+Jira or Linear key (any case); without `--tracker`, the repository's
+`default_tracker`. Without `--details` the argument is a worktree, as above,
+and `--tracker` is a usage error (exit 1, no record). Timber prints one JSON
+object plus newline to stdout and exits 0 when the outcome is `found`, or 1
+when it is `failed`; the record is printed in both cases. It never prompts
+(run it with stdin closed), never writes files, never fetches or changes a
+ref, and never writes to the tracker: every request is a read. The network
+part, reading the login and every tracker request together, stops after 20
+seconds.
+
+```ts
+type IssueDetailsRecord = {
+  schemaVersion: 1;
+  key: string;                 // the key as checked: a GitHub number without #, a Jira or Linear key in upper case
+  tracker: "github" | "jira" | "linear" | null; // null when none was named or configured, or the name is unknown
+  outcome: "found" | "failed";
+  issue: IssueDetails | null;  // non-null only when found
+  reason: "offline" | "sign-in-needed" | "not-configured" | "not-found" | "forbidden" | "failed" | null;
+  diagnostic: string | null;   // terminal-safe failure text, not a stable code; non-null only when failed
+};
+
+type IssueDetails = Issue & {  // Issue as above; url is the tracker's address for the issue
+  description: string | null;  // Markdown; null when empty
+  projectStatus: string | null; // GitHub: the Status option of the issue's item on [github].project; else null
+  priority: { name: string } | null;
+  milestone: null;             // always null for now
+  allowedStatuses: { name: string; category: "open" | "in-progress" | "closed" }[];
+  comments: {
+    id: string;
+    author: { id: string; name: string } | null; // null for a deleted account or an integration
+    createdAt: string | null;  // ISO 8601 in UTC; null when unreadable
+    body: string;              // Markdown
+  }[];                         // the latest 50, oldest first
+  moreComments: boolean;       // true when the issue has older comments than those listed
+};
+```
+
+- **Description and comments.** GitHub and Linear text is their own
+  Markdown. Jira rich text (ADF) is converted to Markdown: paragraphs (a single
+  line break is a hard break), headings, bullet, numbered and task lists, code
+  blocks, quotes and panels (as quotes), rules, tables, bold, italic,
+  strikethrough, inline code and http or https links. Mentions, emoji, cards,
+  dates and statuses become their text, and an attachment becomes
+  `(attachment)` or `(attachment: <name>)`. A node Timber does not know keeps
+  the text inside it. Jira text that looks like Markdown is escaped with a
+  backslash, which the [Markdown to ADF](#issue-updates-for-app-consumers-experimental-v1)
+  conversion reads back as plain text. Authors are the GitHub login with the
+  profile name (or the login again), the Jira account ID and display name, or
+  the Linear user ID and display name.
+- **Priority.** Jira's priority name; Linear's priority label (none for "No
+  priority"); on GitHub the value of a single select or text field named
+  Priority on `[github].project` for the issue's item there. Null without a
+  value, a field, or a project.
+- **Allowed statuses.** Each name once. Jira: the target status of each
+  workflow transition the issue offers now, in Jira's order, which can include
+  the current status when the workflow allows it; the category comes from the
+  status category. Linear: every workflow state of the issue's team in board
+  order (triage, backlog, unstarted, started, completed, canceled, duplicate,
+  then position), with the categories of [`__app-issue`](#linked-issues-for-app-consumers-experimental-v1).
+  GitHub with `[github].project`: the options of its Status field in board
+  order. GitHub has no categories for them, so the first option is `open`, the
+  last `closed` and any between `in-progress`. GitHub without a project: `Open`
+  (`open`) and `Closed` (`closed`). Names are spelled as
+  `__app-issue-update --status` matches them, but that command still moves
+  only forward, and on GitHub only through a project's Status: `Open` and
+  `Closed` there are for display.
+- `not-configured` means no tracker was named or configured, or the project
+  at `[github].project` has no single select field named Status. A Jira
+  repository without `[jira]` is `sign-in-needed`, as for `__app-issue`.
+  Reading the board needs the `read:project` scope; without it the reason is
+  `forbidden`. A GitHub number that names a pull request is `not-found`. Other
+  reasons mean what they mean for `__app-issue`, and `failed` also covers an
+  unknown tracker and a key that is not one for the tracker, which are refused
+  before any login is read or tracker contacted.
+- Titles, descriptions, comments, names and statuses are text from the
+  tracker. Display them as untrusted text: render the Markdown without raw
+  HTML, and never pass any of it to a shell.
+- Tested by hand against real GitHub (with and without a Projects board),
+  Jira and Linear issues. No real issue had more than 50 comments, and the
+  Linear issues read had none. Linear does not document which way its comment
+  order runs, so Timber reads both ends of the list and keeps the latest.
+
 ## Issue lists for app consumers (experimental v1)
 
 `timber __app-issues` lists issues from one tracker for an issues board or for
@@ -1923,8 +2017,9 @@ GitHub and Linear take the Markdown as given. Jira gets it as ADF.
 Document Format. Timber converts paragraphs (a single line break is a hard
 break), headings `#` to `######`, bullet lists (`-`, `*` or `+`), `**bold**`,
 `*italic*` or `_italic_`, and `[text](https://...)` links with an http or https
-address. Anything else, such as code, tables, numbered lists or images, stays
-as plain text.
+address. A backslash before ASCII punctuation keeps that character as plain
+text, so `\*` is a star. Anything else, such as code, tables, numbered lists or
+images, stays as plain text.
 
 Other reasons: `not-found` means the issue does not exist or is hidden from
 the login; `sign-in-needed`, `offline` and `forbidden` mean what they mean for

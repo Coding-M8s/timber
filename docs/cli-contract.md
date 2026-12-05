@@ -1325,6 +1325,12 @@ everything first and writes nothing when the status cannot be reached or a
 field cannot be written. See
 [issue updates](ide-contract.md#issue-updates-for-app-consumers-experimental-v1).
 
+`timber __app-issue <key> --details [--tracker <t>]` reads one issue for an
+app's details panel: its description and latest 50 comments as Markdown (Jira
+rich text converted from ADF), its priority, and the statuses it can move to,
+each with a category. It writes nothing to the tracker. See
+[issue details](ide-contract.md#issue-details).
+
 `timber __app-bot check <name>` lists the open issues a bot may take, and
 `timber __app-bot take <name> <key>` claims one and creates its worktree, with
 no setup hooks, editor, or agent. See

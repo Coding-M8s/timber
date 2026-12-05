@@ -432,8 +432,18 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
   program.command("__app-reviewers <worktree>", { hidden: true })
     .action(async (worktree: string) => { onExitCode(await (await import("./commands/app-reviewers")).runAppReviewers(worktree, context)); });
 
-  program.command("__app-issue <worktree>", { hidden: true })
-    .action(async (worktree: string) => { onExitCode(await (await import("./commands/app-issue")).runAppIssue(worktree, context)); });
+  // With --details the argument is an issue key; without it, a worktree whose linked issue is read.
+  program.command("__app-issue <worktree-or-key>", { hidden: true })
+    .option("--details")
+    .option("--tracker <tracker>")
+    .action(async (target: string, options: { details?: boolean; tracker?: string }, command: Command) => {
+      if (options.details !== true) {
+        if (options.tracker !== undefined) command.error("--tracker requires --details.");
+        onExitCode(await (await import("./commands/app-issue")).runAppIssue(target, context));
+        return;
+      }
+      onExitCode(await (await import("./commands/app-issue-details")).runAppIssueDetails(target, options.tracker === undefined ? {} : { tracker: options.tracker }, context));
+    });
 
   const repeated = (value: string, previous: string[] | undefined) => [...(previous ?? []), value];
   program.command("__app-issues <query> [text]", { hidden: true })
