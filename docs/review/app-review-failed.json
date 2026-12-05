@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "action": "read",
+  "repository": {
+    "commonGitDir": "/home/me/code/machine a/.git",
+    "primaryWorktreeRoot": "/home/me/code/machine a",
+    "currentWorktreeRoot": "/home/me/code/machine a"
+  },
+  "worktree": null,
+  "remote": null,
+  "ref": null,
+  "commit": null,
+  "outcome": "failed",
+  "shared": true,
+  "round": null,
+  "rounds": [],
+  "review": null,
+  "shots": [],
+  "problem": null,
+  "decisions": [],
+  "me": null,
+  "warnings": [],
+  "reason": "refused",
+  "diagnostic": "No registered worktree matches that path or branch. Pass an absolute worktree path or an exact branch name from timber ls --json."
+}

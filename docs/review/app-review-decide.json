@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 1,
+  "action": "decide",
+  "repository": {
+    "commonGitDir": "/home/me/code/machine b/.git",
+    "primaryWorktreeRoot": "/home/me/code/machine b",
+    "currentWorktreeRoot": "/home/me/code/machine b"
+  },
+  "worktree": {
+    "path": "/home/me/code/machine b",
+    "branch": "feature/login",
+    "isPrimary": true
+  },
+  "remote": "origin",
+  "ref": "refs/timber/reviews/feature/login",
+  "commit": "0000000000000000000000000000000000000000",
+  "outcome": "saved",
+  "shared": true,
+  "round": 1,
+  "rounds": [
+    1
+  ],
+  "review": {
+    "version": 1,
+    "verdict": {
+      "state": "changes",
+      "text": "Two issues to fix before merging; the rest are optional."
+    },
+    "score": {
+      "value": 78,
+      "deductions": [
+        {
+          "points": 15,
+          "reason": "A failed push leaves the local ref moved."
+        },
+        {
+          "points": 7,
+          "reason": "No test covers a rejected push."
+        }
+      ]
+    },
+    "target": {
+      "branch": "feature/login",
+      "commit": "1f3c9a0b2d4e6f8a1b3c5d7e9f0a2b4c6d8e0f1a",
+      "base": "origin/main",
+      "mergeBase": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+      "diff": {
+        "files": 6,
+        "additions": 240,
+        "deletions": 31
+      },
+      "pullRequest": {
+        "number": 42,
+        "url": "https://github.com/acme/app/pull/42"
+      }
+    },
+    "reviewers": [
+      {
+        "agent": "claude",
+        "model": "claude-opus-5-5"
+      },
+      {
+        "agent": "codex"
+      }
+    ],
+    "ranBy": "octocat",
+    "findings": [
+      {
+        "slug": "push-moves-ref",
+        "label": "Failed push moves the local ref",
+        "severity": "blocking",
+        "path": "src/sync.ts",
+        "line": 88,
+        "endLine": 96,
+        "problem": "The local ref is updated before the push, so a rejected push leaves it ahead of the remote.",
+        "fix": "Move the local ref only after the push succeeds.",
+        "alternatives": [
+          {
+            "key": "retry",
+            "label": "Keep the order and retry the push three times"
+          }
+        ],
+        "confidence": 0.9
+      },
+      {
+        "slug": "missing-push-test",
+        "label": "No test for a rejected push",
+        "severity": "issue",
+        "path": "tests/sync.test.ts",
+        "problem": "Nothing checks that refs stay intact when the remote rejects the push.",
+        "fix": "Add a test with a remote that moved meanwhile."
+      },
+      {
+        "slug": "long-name",
+        "label": "Long function name",
+        "severity": "nit",
+        "path": "src/sync.ts",
+        "line": 12,
+        "problem": "synchronizeEverythingWithTheRemote is hard to read."
+      }
+    ],
+    "questions": [
+      {
+        "slug": "offline-mode",
+        "path": "src/sync.ts",
+        "line": 40,
+        "text": "Should an offline sync keep the local copy, or fail?"
+      }
+    ],
+    "requirements": [
+      {
+        "text": "Sync merges decisions from two machines.",
+        "state": "met"
+      },
+      {
+        "text": "A rejected push changes nothing.",
+        "state": "unmet"
+      }
+    ],
+    "verification": [
+      {
+        "step": "Run the sync tests",
+        "command": "bun test tests/sync.test.ts",
+        "result": "12 pass, 0 fail",
+        "state": "passed"
+      },
+      {
+        "step": "Push to a real Bitbucket remote",
+        "result": "Not run: no Bitbucket access",
+        "state": "skipped"
+      }
+    ],
+    "dismissed": [
+      {
+        "check": "Windows path handling",
+        "reason": "The change does not touch paths."
+      }
+    ],
+    "followUps": [
+      "Clean up review refs when a branch is deleted."
+    ],
+    "evidence": [
+      {
+        "image": "sync-output.png",
+        "caption": "Output of a sync after a rejected push"
+      }
+    ]
+  },
+  "shots": [
+    "sync-output.png"
+  ],
+  "problem": null,
+  "decisions": [
+    {
+      "version": 1,
+      "login": "bob",
+      "picks": {
+        "push-moves-ref": "retry"
+      },
+      "notes": {
+        "push-moves-ref": "Cheaper for now."
+      },
+      "answers": {},
+      "updated": {
+        "push-moves-ref": "2026-03-01T12:00:00.000Z"
+      },
+      "updatedAt": "2026-03-01T12:00:00.000Z",
+      "orphaned": []
+    }
+  ],
+  "me": {
+    "login": "bob"
+  },
+  "warnings": [],
+  "reason": null,
+  "diagnostic": null
+}

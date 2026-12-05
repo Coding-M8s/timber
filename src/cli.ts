@@ -432,6 +432,16 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
   program.command("__app-reviewers <worktree>", { hidden: true })
     .action(async (worktree: string) => { onExitCode(await (await import("./commands/app-reviewers")).runAppReviewers(worktree, context)); });
 
+  program.command("__app-review <action> <worktree>", { hidden: true })
+    .option("--finding <slug>")
+    .option("--pick <choice>")
+    .option("--note <text>")
+    .option("--question <slug>")
+    .option("--answer <text>")
+    .action(async (action: string, worktree: string, options: { finding?: string; pick?: string; note?: string; question?: string; answer?: string }) => {
+      onExitCode(await (await import("./commands/app-review")).runAppReview(action, worktree, options, context));
+    });
+
   // With --details the argument is an issue key; without it, a worktree whose linked issue is read.
   program.command("__app-issue <worktree-or-key>", { hidden: true })
     .option("--details")
@@ -477,6 +487,46 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .action(async (key: string, options: IssueUpdateOptions) => {
       onExitCode(await (await import("./commands/app-issue-update")).runAppIssueUpdate(key, options, context));
     });
+
+  const review = program.command("review")
+    .description("Share review reports and each reviewer's decisions on a hidden ref")
+    .addHelpText("after", "\nA branch's review lives on refs/timber/reviews/<branch> of the configured remote, origin, or the only remote. It never appears on a branch, in a pull request, or in normal git fetch and git push. Every command works on the current worktree's branch unless --branch is given.");
+  const reviewRun = async (run: (module: typeof import("./commands/review"), services: import("./commands/review").ReviewCommandServices) => Promise<number>) => {
+    const module = await import("./commands/review");
+    onExitCode(await run(module, await module.defaultReviewServices()));
+  };
+  const collect = (value: string, previous: string[] | undefined) => [...(previous ?? []), value];
+  review.command("publish")
+    .description("Validate a review document and push it as a new round, or replace a round")
+    .requiredOption("--file <review.json>", "Review document, version 1")
+    .option("--shot <image>", "Evidence image the document names; repeat for each", collect)
+    .option("--round <new|n>", "Publish a new round (default), or replace round n")
+    .option("--branch <branch>", "Branch the review is for, instead of the current one")
+    .action(async options => reviewRun((module, services) => module.runReviewPublish(options, context, services)));
+  review.command("show")
+    .description("Print the latest review, or one round")
+    .option("--round <n>", "Round to print")
+    .option("--json", "Print one JSON object")
+    .option("--branch <branch>", "Branch the review is for, instead of the current one")
+    .action(async options => reviewRun((module, services) => module.runReviewShow(options, context, services)));
+  review.command("decide")
+    .description("Record your own decision on a finding, or your answer to a question")
+    .option("--finding <slug>", "Finding to decide on")
+    .option("--pick <choice>", "fix, leave, other, or one of the finding's alternative keys")
+    .option("--note <text>", "Note with the pick; needed with other")
+    .option("--question <slug>", "Question to answer")
+    .option("--answer <text>", "Answer to the question")
+    .option("--branch <branch>", "Branch the review is for, instead of the current one")
+    .action(async options => reviewRun((module, services) => module.runReviewDecide(options, context, services)));
+  review.command("decisions")
+    .description("Print every reviewer's decisions")
+    .option("--json", "Print one JSON object")
+    .option("--branch <branch>", "Branch the review is for, instead of the current one")
+    .action(async options => reviewRun((module, services) => module.runReviewDecisions(options, context, services)));
+  review.command("sync")
+    .description("Fetch the review, merge decisions, and push")
+    .option("--branch <branch>", "Branch the review is for, instead of the current one")
+    .action(async options => reviewRun((module, services) => module.runReviewSync(options, context, services)));
 
   program.command("done <branch-or-worktree>")
     .option("--base <ref>", "Verify integration against this base or full commit hash instead of the saved/configured/default branch")

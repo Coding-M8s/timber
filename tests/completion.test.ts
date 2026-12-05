@@ -6,7 +6,7 @@ import { completionCandidates } from "../src/completion/candidates";
 import { candidates } from "./helpers/completion";
 
 test("completion discovers commands and filters their prefix outside Git", async () => {
-  expect(await candidates("timber ")).toEqual(["arena", "backup", "base", "completion", "done", "help", "ls", "new", "open", "pr", "publish", "rebase", "setup", "uninstall", "update"]);
+  expect(await candidates("timber ")).toEqual(["arena", "backup", "base", "completion", "done", "help", "ls", "new", "open", "pr", "publish", "rebase", "review", "setup", "uninstall", "update"]);
   expect(await candidates("timber o")).toEqual(["open"]);
   expect(await candidates("timber completion ")).toEqual(["bash", "fish", "zsh"]);
   expect(await candidates("timber help o")).toEqual(["open"]);
@@ -28,6 +28,7 @@ test("completion flags are specific to the actual command", async () => {
   expect(await candidates("timber setup --")).toEqual(["--global", "--help"]);
   expect(await candidates("timber ls -")).toEqual(["--help", "--json", "-h"]);
   expect(await candidates("timber backup list -")).toEqual(["--help", "--json", "-h"]);
+  expect(await candidates("timber review ")).toEqual(["decide", "decisions", "help", "publish", "show", "sync"]);
   expect(await candidates("timber --")).toEqual(["--help", "--version"]);
 });
 

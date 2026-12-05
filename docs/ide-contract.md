@@ -1173,6 +1173,91 @@ type IncompleteList = {
 Requesting the reviewers is `timber pr --reviewer`. Suggestions from file history or
 blame are not part of this interface.
 
+## Reviews for app consumers (experimental v1)
+
+An app can show a worktree's review, record the user's decisions and share them with
+one hidden command run in any worktree of the repository. The storage, document and
+merge rules are those of [`timber review`](cli-contract.md#review-reports-on-a-hidden-ref-277).
+
+```sh
+timber __app-review read -- '/absolute/worktree path'
+timber __app-review sync -- feature/login
+timber __app-review decide --finding push-moves-ref --pick retry --note 'Cheaper for now.' -- '/absolute/worktree path'
+timber __app-review decide --question offline-mode --answer 'Keep it.' -- '/absolute/worktree path'
+```
+
+The operand is an absolute registered worktree path or an exact branch name checked
+out in a worktree, as for `__app-reviewers`. Timber prints one JSON object plus
+newline to stdout and exits 0 unless the outcome is `failed`, which exits 1; the
+record is printed in both cases. An unknown action or option is a Commander usage
+error: exit 1, a message on stderr, and no record. It never prompts (run it with
+stdin closed).
+
+- `read` uses no network and writes no ref: local decisions merged over the remote
+  copy as last fetched. Call `sync` first to see what others published or decided.
+- `decide` reads the login from the GitHub or Bitbucket API, fetches, records the
+  decision on the local ref, then pushes. When the Git remote cannot be reached it
+  is still `saved`, with `shared: false` and a warning; call `sync` later. Without
+  the API nothing is saved.
+- Read a shot's bytes with `git cat-file blob <commit>:rounds/<round>/shots/<name>`.
+  `commit` may exist only as an object, not under any ref, when local and remote
+  decisions differ.
+- `sync` fetches, merges and pushes.
+
+```ts
+type ReviewRecord = {
+  schemaVersion: 1;
+  action: "read" | "decide" | "sync";
+  repository: RepositoryIdentity | null; // null when discovery failed
+  worktree: { path: string; branch: string | null; isPrimary: boolean } | null;
+  remote: string | null;        // the review remote; null until known
+  ref: string | null;           // "refs/timber/reviews/<branch>"; null until known
+  commit: string | null;        // the commit shown: local decisions merged over the remote copy; null when none
+  outcome: "found" | "none" | "saved" | "synced" | "failed"; // read: found or none
+  shared: boolean;              // the remote, as last fetched, holds every local decision
+  round: number | null;         // the latest round; null when none is published
+  rounds: number[];             // every round, ascending
+  review: Review | null;        // the latest round's document; null when none or unreadable
+  shots: string[];              // file names under rounds/<round>/shots/ of commit
+  problem: string | null;       // why the latest round cannot be read
+  decisions: DecisionsFile[];   // one per person, by login
+  me: { login: string; name?: string } | null; // decide only
+  warnings: string[];           // skipped files, offline notes; control characters escaped
+  reason: "refused" | "offline" | "sign-in-needed" | "failed" | null; // non-null only when failed
+  diagnostic: string | null;    // terminal-safe failure text, not a stable code
+};
+
+type DecisionsFile = {
+  version: 1;
+  login: string;                // GitHub login or Bitbucket account ID
+  name?: string;                // Bitbucket display name
+  picks: Record<string, string>;   // slug: "fix" | "leave" | "other" | alternative key
+  notes: Record<string, string>;   // slug: note on the pick
+  answers: Record<string, string>; // question slug: answer
+  updated: Record<string, string>; // slug: when it last changed (ISO 8601, UTC)
+  updatedAt: string;
+  orphaned: string[];           // decided slugs the latest round no longer has
+};
+```
+
+`Review` is the version 1 document, described by
+[review-v1.schema.json](review/review-v1.schema.json). Fixtures, with paths and times
+replaced by stand-ins: [read](review/app-review-read.json),
+[decide](review/app-review-decide.json), [sync](review/app-review-sync.json) and a
+[failure](review/app-review-failed.json). Tests check the records against them.
+
+- `refused`: nothing matched the operand, a detached HEAD, no review remote, no
+  published review, a decision the latest round does not offer, or a round that
+  cannot be read, or a remote on neither github.com nor bitbucket.org for
+  `decide`. `offline`: the remote could not be reached, did not answer in time, or
+  refused the push. `sign-in-needed`: Git needs a sign-in for the remote, or
+  `decide` could not read the GitHub or Bitbucket login, which includes the API
+  not answering. `failed`: anything else.
+- Tokens never appear in stdout, stderr or diagnostics.
+- Review and decision text is untrusted: anyone who can push to the remote can write
+  it, and decisions files are not authenticated. Display it as text; never render it
+  as trusted markup or pass it to a shell.
+
 ## Linked issues for app consumers (experimental v1)
 
 An app can show the current state of the issue a worktree belongs to with one
