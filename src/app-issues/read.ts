@@ -153,7 +153,7 @@ function checkNotIssuesOptions(known: IssueQuery, options: AppIssuesOptions): vo
 }
 
 /** A milestone ID as each tracker spells it: a GitHub milestone number, a Jira version ID or a Linear project ID (a UUID). */
-const milestoneIdPatterns: Record<LinkedTracker, RegExp> = {
+export const milestoneIdPatterns: Record<LinkedTracker, RegExp> = {
   github: /^[1-9][0-9]{0,9}$/u,
   jira: /^[1-9][0-9]{0,17}$/u,
   linear: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u,

@@ -21,6 +21,7 @@ const settings = `default_tracker = "jira"
 [jira]
 site_url = "https://acme.atlassian.net"
 project = "ENG"
+board = 42
 [github]
 project = "acme/5"
 [linear]
@@ -130,7 +131,8 @@ test("a Jira move takes the transition whose target status has the name", async 
     { id: "21", to: jiraStatus("Done", "done") }, { id: "11", to: jiraStatus("In Progress", "indeterminate") }]));
   expect(record).toEqual({ schemaVersion: 1, key: "ENG-7", tracker: "jira", outcome: "updated",
     status: { outcome: "moved", name: "In Progress" }, labels: { added: [], removed: [] }, comment: "not-asked", fields: [],
-    reason: null, diagnostic: null });
+    assignee: { outcome: "not-asked", id: null }, priority: { outcome: "not-asked", name: null }, sprint: { outcome: "not-asked", name: null },
+    milestone: { outcome: "not-asked", id: null, name: null }, reason: null, diagnostic: null });
   expect(writes(sent).map(request => [path(request), request.body])).toEqual([
     ["POST /rest/api/3/issue/ENG-7/transitions", { transition: { id: "11" } }]]);
 });
@@ -460,5 +462,473 @@ test("the CLI takes repeated options and values that start with a dash", async (
     expect(result.record).toMatchObject({ key: "ENG-7", tracker: "jira", outcome: "failed", reason: "failed",
       fields: [{ name: "Context", outcome: "not-attempted" }, { name: "Owner", outcome: "not-attempted" }] });
     expect(result.record.diagnostic).toContain("--close");
+  });
+});
+
+// Board changes: assignee, priority, sprint, milestone and moves in any direction
+
+const notAskedParts = { assignee: { outcome: "not-asked", id: null }, priority: { outcome: "not-asked", name: null },
+  sprint: { outcome: "not-asked", name: null }, milestone: { outcome: "not-asked", id: null, name: null } };
+
+/** The Jira site above, plus who can be assigned, the edit screen and the board's active sprints. */
+function jiraBoard(current: { name: string; key: string } = { name: "To Do", key: "new" }, offered: { id: string; to: object }[] = [], options: {
+  assignable?: string[]; editmeta?: unknown; sprints?: object[] | "kanban"; refuse?: string[] } = {}): Answer {
+  const base = jira(current, offered, options.refuse === undefined ? {} : { refuse: options.refuse });
+  return request => {
+    const at = path(request);
+    if (options.refuse?.includes(at)) return new Response("{}", { status: 400 });
+    if (at === "GET /rest/api/3/user/assignable/search") {
+      expect(request.url.searchParams.get("issueKey")).toBe("ENG-7");
+      const id = request.url.searchParams.get("accountId");
+      return Response.json((options.assignable ?? []).includes(id ?? "") ? [{ accountId: id, displayName: "Someone", active: true }] : []);
+    }
+    if (at === "GET /rest/api/3/issue/ENG-7/editmeta") {
+      return Response.json(options.editmeta ?? { fields: {
+        priority: { allowedValues: [{ id: "1", name: "Highest" }, { id: "3", name: "Medium" }] },
+        fixVersions: { allowedValues: [{ id: "10042", name: "1.0" }, { id: "10043", name: "1.1" }] } } });
+    }
+    if (at === "GET /rest/agile/1.0/board/42/sprint") {
+      expect(request.url.searchParams.get("state")).toBe("active");
+      if (options.sprints === "kanban") return new Response("{}", { status: 400 });
+      return Response.json({ values: options.sprints ?? [{ id: 7, name: "Sprint 7" }] });
+    }
+    if (at === "PUT /rest/api/3/issue/ENG-7/assignee" || at.startsWith("POST /rest/agile/1.0/")) return new Response(null, { status: 204 });
+    return base(request);
+  };
+}
+
+test("without the new options a Jira record has every new part not-asked and the same requests", async () => {
+  const { record, sent } = await jiraUpdate({ status: "In Progress", addLabel: ["bot:taken"], comment: "hello there" },
+    jira({ name: "To Do", key: "new" }, [{ id: "11", to: jiraStatus("In Progress", "indeterminate") }]));
+  expect(record).toMatchObject({ outcome: "updated", ...notAskedParts });
+  expect(sent.map(path)).toEqual(["GET /rest/api/3/issue/ENG-7", "GET /rest/api/3/issue/ENG-7/transitions",
+    "POST /rest/api/3/issue/ENG-7/transitions", "PUT /rest/api/3/issue/ENG-7", "POST /rest/api/3/issue/ENG-7/comment"]);
+});
+
+test("--any-direction moves a done Jira issue back through a transition, and only through one", async () => {
+  const back = await jiraUpdate({ status: "In Progress", anyDirection: true },
+    jira({ name: "Done", key: "done" }, [{ id: "31", to: jiraStatus("In Progress", "indeterminate") }]));
+  expect(back.record).toMatchObject({ outcome: "updated", status: { outcome: "moved", name: "In Progress" } });
+  expect(writes(back.sent).map(request => [path(request), request.body])).toEqual([
+    ["POST /rest/api/3/issue/ENG-7/transitions", { transition: { id: "31" } }]]);
+  const none = await jiraUpdate({ status: "Selected", anyDirection: true }, jira({ name: "Done", key: "done" }, [],
+    { statuses: [{ id: "9", name: "Selected" }] }));
+  expect(none.record).toMatchObject({ outcome: "failed", status: { outcome: "no-transition", name: "Selected" } });
+  expect(writes(none.sent)).toEqual([]);
+});
+
+test("Jira assigns a person, me, or nobody, after checking Jira lets them take the issue", async () => {
+  const person = await jiraUpdate({ assignee: "557058:abc-1" }, jiraBoard(undefined, [], { assignable: ["557058:abc-1"] }));
+  expect(person.record).toMatchObject({ outcome: "updated", assignee: { outcome: "set", id: "557058:abc-1" } });
+  expect(writes(person.sent).map(request => [path(request), request.body])).toEqual([
+    ["PUT /rest/api/3/issue/ENG-7/assignee", { accountId: "557058:abc-1" }]]);
+  const me = await jiraUpdate({ assignee: "me" }, jiraBoard(undefined, [], { assignable: ["acc-me"] }));
+  expect(me.record.assignee).toEqual({ outcome: "set", id: "acc-me" });
+  expect(writes(me.sent)[0]!.body).toEqual({ accountId: "acc-me" });
+  const nobody = await jiraUpdate({ assignee: "none" }, jiraBoard());
+  expect(nobody.record.assignee).toEqual({ outcome: "set", id: null });
+  expect(writes(nobody.sent)[0]!.body).toEqual({ accountId: null });
+  expect(nobody.sent.map(path)).not.toContain("GET /rest/api/3/user/assignable/search");
+});
+
+test("a Jira person who cannot take the issue is unknown-person, and nothing is written", async () => {
+  const { record, sent } = await jiraUpdate({ status: "In Progress", assignee: "acc-x", comment: "hello there" },
+    jiraBoard(undefined, [{ id: "11", to: jiraStatus("In Progress", "indeterminate") }]));
+  expect(record).toMatchObject({ outcome: "failed", reason: "failed", assignee: { outcome: "unknown-person", id: "acc-x" },
+    status: { outcome: "not-attempted" }, comment: "not-attempted" });
+  expect(record.diagnostic).toContain("--assignee");
+  expect(writes(sent)).toEqual([]);
+});
+
+test("Jira priority and fix version come from the issue's edit screen", async () => {
+  const { record, sent } = await jiraUpdate({ priority: "highest", milestone: "10043" }, jiraBoard());
+  expect(record).toMatchObject({ outcome: "updated", priority: { outcome: "set", name: "Highest" },
+    milestone: { outcome: "set", id: "10043", name: "1.1" } });
+  expect(writes(sent).map(request => [path(request), request.body])).toEqual([
+    ["PUT /rest/api/3/issue/ENG-7", { fields: { priority: { id: "1" } } }],
+    ["PUT /rest/api/3/issue/ENG-7", { fields: { fixVersions: [{ id: "10043" }] } }]]);
+  expect(sent.filter(request => path(request) === "GET /rest/api/3/issue/ENG-7/editmeta")).toHaveLength(1);
+  const none = await jiraUpdate({ milestone: "none" }, jiraBoard());
+  expect(none.record.milestone).toEqual({ outcome: "set", id: null, name: null });
+  expect(writes(none.sent)[0]!.body).toEqual({ fields: { fixVersions: [] } });
+});
+
+test("an unknown Jira priority or fix version writes nothing, and an edit screen without the field fails", async () => {
+  const unknown = await jiraUpdate({ priority: "Blocker", milestone: "999", addLabel: ["x"] }, jiraBoard());
+  expect(unknown.record).toMatchObject({ outcome: "failed", reason: "failed", priority: { outcome: "unknown-priority", name: "Blocker" },
+    milestone: { outcome: "unknown-milestone", id: "999", name: null }, labels: { added: [] } });
+  expect(unknown.record.diagnostic).toContain("--priority");
+  expect(unknown.record.diagnostic).toContain("--milestone");
+  expect(writes(unknown.sent)).toEqual([]);
+  const hidden = await jiraUpdate({ priority: "Medium" }, jiraBoard(undefined, [], { editmeta: { fields: {} } }));
+  expect(hidden.record).toMatchObject({ outcome: "failed", reason: "failed", priority: { outcome: "not-attempted" } });
+  expect(hidden.record.diagnostic).toContain("edit screen");
+  const unreadable = await jiraUpdate({ priority: "Medium" }, jiraBoard(undefined, [], { editmeta: { fields: "nope" } }));
+  expect(unreadable.record).toMatchObject({ outcome: "failed", reason: "failed" });
+  expect(unreadable.record.diagnostic).toContain("could not read");
+  expect(writes(unreadable.sent)).toEqual([]);
+});
+
+test("Jira --sprint moves the issue into the board's one active sprint, or to the backlog", async () => {
+  const current = await jiraUpdate({ sprint: "current" }, jiraBoard());
+  expect(current.record).toMatchObject({ outcome: "updated", sprint: { outcome: "set", name: "Sprint 7" } });
+  expect(writes(current.sent).map(request => [path(request), request.body])).toEqual([["POST /rest/agile/1.0/sprint/7/issue", { issues: ["ENG-7"] }]]);
+  const backlog = await jiraUpdate({ sprint: "none" }, jiraBoard());
+  expect(backlog.record.sprint).toEqual({ outcome: "set", name: null });
+  expect(writes(backlog.sent).map(request => [path(request), request.body])).toEqual([["POST /rest/agile/1.0/backlog/issue", { issues: ["ENG-7"] }]]);
+  expect(backlog.sent.map(path)).not.toContain("GET /rest/agile/1.0/board/42/sprint");
+});
+
+test("Jira --sprint current with no single active sprint is no-sprint, and a Kanban board or none is not-configured", async () => {
+  for (const sprints of [[], [{ id: 7, name: "A" }, { id: 8, name: "B" }]]) {
+    const { record, sent } = await jiraUpdate({ sprint: "current", comment: "hello there" }, jiraBoard(undefined, [], { sprints }));
+    expect(record).toMatchObject({ outcome: "failed", reason: "failed", sprint: { outcome: "no-sprint", name: null }, comment: "not-attempted" });
+    expect(writes(sent)).toEqual([]);
+  }
+  const kanban = await jiraUpdate({ sprint: "current" }, jiraBoard(undefined, [], { sprints: "kanban" }));
+  expect(kanban.record).toMatchObject({ outcome: "failed", reason: "not-configured" });
+  await withFixture(async (primary, directory) => {
+    await writeFile(join(primary, ".timber.toml"), settings.replace("board = 42\n", ""));
+    const sent: Sent[] = [];
+    const logins = { count: 0 };
+    const record = await updateIssue(primary, "ENG-7", { sprint: "none" }, services(sent, directory, () => undefined, 5_000, logins));
+    expect(record).toMatchObject({ outcome: "failed", reason: "not-configured", sprint: { outcome: "not-attempted" } });
+    expect([sent, logins.count]).toEqual([[], 0]);
+  });
+});
+
+test("Jira writes every part in order: status, labels, assignee, priority, sprint, milestone, fields, comment", async () => {
+  const { record, sent } = await jiraUpdate({ status: "In Progress", addLabel: ["a"], assignee: "acc-1", priority: "Medium", sprint: "current",
+    milestone: "10042", field: ["Context=why"], comment: "hello there" },
+  jiraBoard(undefined, [{ id: "11", to: jiraStatus("In Progress", "indeterminate") }], { assignable: ["acc-1"] }));
+  expect(record).toMatchObject({ outcome: "updated", status: { outcome: "moved" }, assignee: { outcome: "set" }, priority: { outcome: "set" },
+    sprint: { outcome: "set" }, milestone: { outcome: "set" }, fields: [{ outcome: "set" }], comment: "added" });
+  expect(writes(sent).map(request => [path(request), JSON.stringify(request.body).slice(0, 14)])).toEqual([
+    ["POST /rest/api/3/issue/ENG-7/transitions", "{\"transition\":"], ["PUT /rest/api/3/issue/ENG-7", "{\"update\":{\"la"],
+    ["PUT /rest/api/3/issue/ENG-7/assignee", "{\"accountId\":\""], ["PUT /rest/api/3/issue/ENG-7", "{\"fields\":{\"pr"],
+    ["POST /rest/agile/1.0/sprint/7/issue", "{\"issues\":[\"EN"], ["PUT /rest/api/3/issue/ENG-7", "{\"fields\":{\"fi"],
+    ["PUT /rest/api/3/issue/ENG-7", "{\"fields\":{\"cu"], ["POST /rest/api/3/issue/ENG-7/comment", "{\"body\":{\"type"]]);
+});
+
+test("a refused Jira assignee stops the later parts and keeps what ran", async () => {
+  const { record } = await jiraUpdate({ addLabel: ["a"], assignee: "acc-1", milestone: "10042" },
+    jiraBoard(undefined, [], { assignable: ["acc-1"], refuse: ["PUT /rest/api/3/issue/ENG-7/assignee"] }));
+  expect(record).toMatchObject({ outcome: "failed", reason: "failed", labels: { added: ["a"] }, assignee: { outcome: "not-attempted", id: "acc-1" },
+    milestone: { outcome: "not-attempted" } });
+  expect(record.diagnostic).toContain("assignee");
+});
+
+// GitHub board changes
+
+const today = new Date();
+const daysFromToday = (days: number) => new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate() + days)).toISOString().slice(0, 10);
+
+/** The GitHub repository above, plus assignees, milestones and the project's Priority and iteration fields. */
+function githubBoard(issue: object = githubIssue(), options: { assignable?: string[]; milestones?: Record<string, string>;
+  priority?: object | null; iterations?: object[] | null; item?: boolean; assigned?: string[]; refuse?: string[] } = {}): Answer {
+  const base = github(issue);
+  return request => {
+    const at = path(request);
+    if (options.refuse?.includes(at)) return new Response("{}", { status: 422 });
+    if (at === "GET /user") return Response.json({ login: "Octo" });
+    const assignee = /^GET \/repos\/acme\/widgets\/assignees\/(.+)$/u.exec(at);
+    if (assignee) return (options.assignable ?? []).includes(decodeURIComponent(assignee[1]!)) ? new Response(null, { status: 204 }) : new Response("{}", { status: 404 });
+    const milestone = /^GET \/repos\/acme\/widgets\/milestones\/(\d+)$/u.exec(at);
+    if (milestone) {
+      const title = options.milestones?.[milestone[1]!];
+      return title === undefined ? new Response("{}", { status: 404 }) : Response.json({ number: Number(milestone[1]), title });
+    }
+    if (at === "PATCH /repos/acme/widgets/issues/12") {
+      const body = request.body as { assignees?: string[] };
+      if (body.assignees !== undefined) return Response.json({ assignees: (options.assigned ?? body.assignees).map(login => ({ login })) });
+    }
+    if (at === "POST /graphql") {
+      const { query, variables } = request.body as { query: string; variables: Record<string, unknown> };
+      if (query.includes("TimberProjectBoardFields")) {
+        expect(variables).toEqual({ owner: "acme", number: 5, issue: "I_12" });
+        return Response.json({ data: {
+          repositoryOwner: { projectV2: { id: "P_5", priority: options.priority === undefined
+            ? { id: "F_prio", options: [{ id: "opt-p1", name: "P1" }, { id: "opt-p2", name: "P2" }] } : options.priority,
+          fields: { nodes: [{}, options.iterations === null ? {} : { id: "F_iter", configuration: { iterations: options.iterations ?? [
+            { id: "it-old", title: "Iteration 1", startDate: daysFromToday(-20), duration: 14 },
+            { id: "it-now", title: "Iteration 2", startDate: daysFromToday(-3), duration: 14 }] } }] } } },
+          node: { projectItems: { nodes: options.item === false ? [] : [{ id: "item-1", project: { id: "P_5" } }] } },
+        } });
+      }
+      if (query.includes("TimberSetProjectField")) return Response.json({ data: { updateProjectV2ItemFieldValue: { projectV2Item: { id: "item-1" } } } });
+      if (query.includes("TimberClearProjectField")) return Response.json({ data: { clearProjectV2ItemFieldValue: { projectV2Item: { id: "item-1" } } } });
+    }
+    return base(request);
+  };
+}
+
+test("without the new options a GitHub update sends the same requests", async () => {
+  const { record, sent } = await githubUpdate({ status: "In review", addLabel: ["bot:taken"] }, github());
+  expect(record).toMatchObject({ outcome: "updated", ...notAskedParts });
+  expect(sent.map(path)).toEqual(["GET /repos/acme/widgets/issues/12", "POST /graphql", "POST /graphql", "POST /repos/acme/widgets/issues/12/labels"]);
+});
+
+test("GitHub --any-direction reopens a closed issue before setting its Status", async () => {
+  const { record, sent } = await githubUpdate({ status: "In review", anyDirection: true }, github(githubIssue("closed")));
+  expect(record).toMatchObject({ outcome: "updated", status: { outcome: "moved", name: "In review" } });
+  const changes = writes(sent);
+  expect(changes.map(path)).toEqual(["PATCH /repos/acme/widgets/issues/12", "POST /graphql"]);
+  expect(changes[0]!.body).toEqual({ state: "open", state_reason: "reopened" });
+  expect(mutation(changes[1]!)).toEqual({ project: "P_5", item: "item-1", field: "F_status", option: "opt-review" });
+  // With --close the issue stays closed, as before.
+  const closed = await githubUpdate({ status: "Done", close: true, anyDirection: true }, github(githubIssue("closed")));
+  expect(writes(closed.sent).map(path)).toEqual(["POST /graphql"]);
+  const failed = await githubUpdate({ status: "In review", anyDirection: true },
+    github(githubIssue("closed"), { id: "item-1", status: "Done" }, { status: true }));
+  expect(failed.record).toMatchObject({ outcome: "failed", reason: "forbidden" });
+  expect(failed.record.diagnostic).toStartWith("The issue was reopened, but its project Status was not set");
+});
+
+test("GitHub assigns a login, me, or nobody, replacing who was there", async () => {
+  // An enterprise managed user login holds an underscore.
+  const managed = await githubUpdate({ assignee: "mona_octo" }, githubBoard(undefined, { assignable: ["mona_octo"] }));
+  expect(managed.record.assignee).toEqual({ outcome: "set", id: "mona_octo" });
+  const person = await githubUpdate({ assignee: "ada-l" }, githubBoard(undefined, { assignable: ["ada-l"] }));
+  expect(person.record).toMatchObject({ outcome: "updated", assignee: { outcome: "set", id: "ada-l" } });
+  expect(writes(person.sent).map(request => [path(request), request.body])).toEqual([["PATCH /repos/acme/widgets/issues/12", { assignees: ["ada-l"] }]]);
+  const me = await githubUpdate({ assignee: "me" }, githubBoard(undefined, { assignable: ["Octo"] }));
+  expect(me.record.assignee).toEqual({ outcome: "set", id: "Octo" });
+  const nobody = await githubUpdate({ assignee: "none" }, githubBoard());
+  expect(nobody.record.assignee).toEqual({ outcome: "set", id: null });
+  expect(writes(nobody.sent)[0]!.body).toEqual({ assignees: [] });
+});
+
+test("a GitHub login that cannot be assigned writes nothing, and one GitHub drops fails", async () => {
+  const unknown = await githubUpdate({ assignee: "stranger", comment: "hello there" }, githubBoard());
+  expect(unknown.record).toMatchObject({ outcome: "failed", reason: "failed", assignee: { outcome: "unknown-person", id: "stranger" }, comment: "not-attempted" });
+  expect(writes(unknown.sent)).toEqual([]);
+  const dropped = await githubUpdate({ assignee: "ada-l" }, githubBoard(undefined, { assignable: ["ada-l"], assigned: [] }));
+  expect(dropped.record).toMatchObject({ outcome: "failed", reason: "failed", assignee: { outcome: "not-attempted" } });
+  expect(dropped.record.diagnostic).toContain("assignee");
+});
+
+test("GitHub sets or clears the milestone by number", async () => {
+  const set = await githubUpdate({ milestone: "3" }, githubBoard(undefined, { milestones: { 3: "v1.0" } }));
+  expect(set.record).toMatchObject({ outcome: "updated", milestone: { outcome: "set", id: "3", name: "v1.0" } });
+  expect(writes(set.sent).map(request => [path(request), request.body])).toEqual([["PATCH /repos/acme/widgets/issues/12", { milestone: 3 }]]);
+  const cleared = await githubUpdate({ milestone: "none" }, githubBoard());
+  expect(writes(cleared.sent)[0]!.body).toEqual({ milestone: null });
+  const unknown = await githubUpdate({ milestone: "4" }, githubBoard());
+  expect(unknown.record).toMatchObject({ outcome: "failed", milestone: { outcome: "unknown-milestone", id: "4", name: null } });
+  expect(writes(unknown.sent)).toEqual([]);
+});
+
+test("GitHub priority is the project's Priority field, single select or text", async () => {
+  const select = await githubUpdate({ priority: "p1" }, githubBoard());
+  expect(select.record.priority).toEqual({ outcome: "set", name: "P1" });
+  expect(mutation(writes(select.sent)[0]!)).toEqual({ project: "P_5", item: "item-1", field: "F_prio", value: { singleSelectOptionId: "opt-p1" } });
+  const text = await githubUpdate({ priority: "Soon" }, githubBoard(undefined, { priority: { id: "F_text", dataType: "TEXT" }, item: false }));
+  expect(text.record.priority).toEqual({ outcome: "set", name: "Soon" });
+  const changes = writes(text.sent);
+  expect(mutation(changes[0]!)).toEqual({ project: "P_5", content: "I_12" });
+  expect(mutation(changes[1]!)).toEqual({ project: "P_5", item: "item-new", field: "F_text", value: { text: "Soon" } });
+  const unknown = await githubUpdate({ priority: "P9" }, githubBoard());
+  expect(unknown.record).toMatchObject({ outcome: "failed", priority: { outcome: "unknown-priority", name: "P9" } });
+  expect(writes(unknown.sent)).toEqual([]);
+  const missing = await githubUpdate({ priority: "P1" }, githubBoard(undefined, { priority: null }));
+  expect(missing.record).toMatchObject({ outcome: "failed", reason: "not-configured" });
+  expect(writes(missing.sent)).toEqual([]);
+});
+
+test("GitHub --sprint sets the current iteration or clears it, and a status move shares the item it adds", async () => {
+  const current = await githubUpdate({ sprint: "current" }, githubBoard());
+  expect(current.record.sprint).toEqual({ outcome: "set", name: "Iteration 2" });
+  expect(mutation(writes(current.sent)[0]!)).toEqual({ project: "P_5", item: "item-1", field: "F_iter", value: { iterationId: "it-now" } });
+  const cleared = await githubUpdate({ sprint: "none" }, githubBoard());
+  expect(mutation(writes(cleared.sent)[0]!)).toEqual({ project: "P_5", item: "item-1", field: "F_iter" });
+  const notOnBoard = await githubUpdate({ sprint: "none" }, githubBoard(undefined, { item: false }));
+  expect(notOnBoard.record.sprint).toEqual({ outcome: "set", name: null });
+  expect(writes(notOnBoard.sent)).toEqual([]);
+  const both = await githubUpdate({ status: "In review", sprint: "current" }, (request => {
+    const body = request.body as { query?: string } | undefined;
+    // Neither read finds an item, so the status move adds it once and the iteration reuses it.
+    if (body?.query?.includes("TimberProjectStatusItem")) return github(githubIssue(), null)(request);
+    return githubBoard(undefined, { item: false })(request);
+  }) as Answer);
+  expect(both.record).toMatchObject({ outcome: "updated", sprint: { outcome: "set" } });
+  expect(writes(both.sent).map(request => Object.keys(mutation(request)).join(","))).toEqual([
+    "project,content", "project,item,field,option", "project,item,field,value"]);
+  expect(mutation(writes(both.sent)[2]!)).toMatchObject({ item: "item-new" });
+});
+
+test("GitHub --sprint current without a current iteration is no-sprint; without an iteration field or project it is not-configured", async () => {
+  const none = await githubUpdate({ sprint: "current" }, githubBoard(undefined, { iterations: [
+    { id: "it-old", title: "Iteration 1", startDate: daysFromToday(-30), duration: 14 }] }));
+  expect(none.record).toMatchObject({ outcome: "failed", reason: "failed", sprint: { outcome: "no-sprint", name: null } });
+  expect(writes(none.sent)).toEqual([]);
+  const noField = await githubUpdate({ sprint: "current" }, githubBoard(undefined, { iterations: null }));
+  expect(noField.record).toMatchObject({ outcome: "failed", reason: "not-configured" });
+  await withFixture(async (primary, directory) => {
+    await writeFile(join(primary, ".timber.toml"), "default_tracker = \"github\"\n");
+    for (const options of [{ sprint: "current" }, { priority: "P1" }]) {
+      const sent: Sent[] = [];
+      const logins = { count: 0 };
+      const record = await updateIssue(primary, "12", options, services(sent, directory, () => undefined, 5_000, logins));
+      expect(record).toMatchObject({ outcome: "failed", reason: "not-configured" });
+      expect([sent, logins.count]).toEqual([[], 0]);
+    }
+  });
+});
+
+test("an unreadable GitHub project answer fails before any write", async () => {
+  const { record, sent } = await githubUpdate({ priority: "P1", comment: "hello there" }, request => {
+    if ((request.body as { query?: string } | undefined)?.query?.includes("TimberProjectBoardFields")) return Response.json({ data: { repositoryOwner: "?" } });
+    return githubBoard()(request);
+  });
+  expect(record).toMatchObject({ outcome: "failed", reason: "failed", comment: "not-attempted" });
+  expect(writes(sent)).toEqual([]);
+});
+
+// Linear board changes
+
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+/** The Linear workspace above, plus team members, priorities, the active cycle and projects. */
+function linearBoard(options: { members?: string[]; cycle?: object | null; projects?: Record<string, string[]>; refuse?: string } = {}): Answer {
+  const base = linear();
+  return request => {
+    const { query, variables } = request.body as { query: string; variables: Record<string, unknown> };
+    if (query.includes("TimberLinearViewer")) return Response.json({ data: { viewer: { id: uuid(9) } } });
+    if (query.includes("TimberLinearAssignee")) {
+      expect(variables.team).toBe("team-1");
+      const id = String(variables.user);
+      return Response.json({ data: { team: { members: { nodes: (options.members ?? []).includes(id) ? [{ id, active: true }] : [] } } } });
+    }
+    if (query.includes("TimberLinearPriorities")) {
+      return Response.json({ data: { issuePriorityValues: [{ priority: 0, label: "No priority" }, { priority: 1, label: "Urgent" },
+        { priority: 2, label: "High" }, { priority: 3, label: "Medium" }, { priority: 4, label: "Low" }] } });
+    }
+    if (query.includes("TimberLinearCycle")) {
+      return Response.json({ data: { team: { activeCycle: options.cycle === undefined ? { id: "cyc-1", name: null, number: 12 } : options.cycle } } });
+    }
+    if (query.includes("TimberLinearProject")) {
+      const id = String(variables.project);
+      const teams = options.projects?.[id];
+      return Response.json({ data: { projects: { nodes: teams === undefined ? [] : [{ id, name: "Launch", teams: { nodes: teams.map(team => ({ id: team })) } }] } } });
+    }
+    if (query.includes("TimberLinearSet")) {
+      if (options.refuse !== undefined && query.includes(options.refuse)) return Response.json({ data: { issueUpdate: { success: false } } });
+      return Response.json({ data: { issueUpdate: { success: true } } });
+    }
+    return base(request);
+  };
+}
+
+test("without the new options a Linear update sends the same requests", async () => {
+  const { record, sent } = await linearUpdate({ status: "In Progress", comment: "Picked up" }, linear());
+  expect(record).toMatchObject({ outcome: "updated", ...notAskedParts });
+  expect(sent.map(request => (request.body as { query: string }).query.match(/(query|mutation) (\w+)/u)![2])).toEqual([
+    "TimberLinearUpdateIssue", "TimberLinearMove", "TimberLinearComment"]);
+});
+
+test("Linear --any-direction moves a started issue back", async () => {
+  const { record, sent } = await linearUpdate({ status: "Todo", anyDirection: true }, (request => {
+    const body = request.body as { query: string };
+    if (body.query.includes("TimberLinearUpdateIssue")) {
+      return Response.json({ data: { issue: { id: "uuid-3", trashed: false, state: { id: "s-done", name: "Done", type: "completed" },
+        team: { id: "team-1", states: { nodes: [{ id: "s-todo", name: "Todo", type: "unstarted" }, { id: "s-done", name: "Done", type: "completed" }] } },
+        labels: { nodes: [] } } } });
+    }
+    return linear()(request);
+  }) as Answer);
+  expect(record.status).toEqual({ outcome: "moved", name: "Todo" });
+  expect(writes(sent).map(mutation)).toEqual([{ id: "uuid-3", state: "s-todo" }]);
+});
+
+test("Linear assigns a team member, me, or nobody", async () => {
+  const person = await linearUpdate({ assignee: uuid(1) }, linearBoard({ members: [uuid(1)] }));
+  expect(person.record).toMatchObject({ outcome: "updated", assignee: { outcome: "set", id: uuid(1) } });
+  expect(writes(person.sent).map(mutation)).toEqual([{ id: "uuid-3", assigneeId: uuid(1) }]);
+  const me = await linearUpdate({ assignee: "me" }, linearBoard({ members: [uuid(9)] }));
+  expect(me.record.assignee).toEqual({ outcome: "set", id: uuid(9) });
+  const nobody = await linearUpdate({ assignee: "none" }, linearBoard());
+  expect(writes(nobody.sent).map(mutation)).toEqual([{ id: "uuid-3", assigneeId: null }]);
+  const stranger = await linearUpdate({ assignee: uuid(2), comment: "hello there" }, linearBoard({ members: [uuid(1)] }));
+  expect(stranger.record).toMatchObject({ outcome: "failed", assignee: { outcome: "unknown-person", id: uuid(2) }, comment: "not-attempted" });
+  expect(writes(stranger.sent)).toEqual([]);
+});
+
+test("Linear priority by its label, and the active cycle", async () => {
+  const { record, sent } = await linearUpdate({ priority: "high", sprint: "current" }, linearBoard());
+  expect(record).toMatchObject({ outcome: "updated", priority: { outcome: "set", name: "High" }, sprint: { outcome: "set", name: "Cycle 12" } });
+  expect(writes(sent).map(mutation)).toEqual([{ id: "uuid-3", priority: 2 }, { id: "uuid-3", cycleId: "cyc-1" }]);
+  const cleared = await linearUpdate({ sprint: "none" }, linearBoard());
+  expect(writes(cleared.sent).map(mutation)).toEqual([{ id: "uuid-3", cycleId: null }]);
+  const unknown = await linearUpdate({ priority: "Critical", sprint: "current" }, linearBoard({ cycle: null }));
+  expect(unknown.record).toMatchObject({ outcome: "failed", priority: { outcome: "unknown-priority", name: "Critical" },
+    sprint: { outcome: "no-sprint", name: null } });
+  expect(writes(unknown.sent)).toEqual([]);
+});
+
+test("a Linear milestone is a project of the issue's team", async () => {
+  const set = await linearUpdate({ milestone: uuid(5) }, linearBoard({ projects: { [uuid(5)]: ["team-2", "team-1"] } }));
+  expect(set.record.milestone).toEqual({ outcome: "set", id: uuid(5), name: "Launch" });
+  expect(writes(set.sent).map(mutation)).toEqual([{ id: "uuid-3", projectId: uuid(5) }]);
+  const other = await linearUpdate({ milestone: uuid(5) }, linearBoard({ projects: { [uuid(5)]: ["team-2"] } }));
+  expect(other.record).toMatchObject({ outcome: "failed", milestone: { outcome: "unknown-milestone" } });
+  expect(writes(other.sent)).toEqual([]);
+  const none = await linearUpdate({ milestone: "none" }, linearBoard());
+  expect(writes(none.sent).map(mutation)).toEqual([{ id: "uuid-3", projectId: null }]);
+});
+
+test("a Linear part Linear refuses stops the later parts, and an unreadable answer writes nothing", async () => {
+  const refused = await linearUpdate({ priority: "High", milestone: "none" }, linearBoard({ refuse: "priority" }));
+  expect(refused.record).toMatchObject({ outcome: "failed", reason: "failed", priority: { outcome: "not-attempted" }, milestone: { outcome: "not-attempted" } });
+  expect(refused.record.diagnostic).toContain("priority");
+  const unreadable = await linearUpdate({ sprint: "current" }, (request => {
+    if ((request.body as { query: string }).query.includes("TimberLinearCycle")) return Response.json({ data: { team: { activeCycle: { id: 3 } } } });
+    return linearBoard()(request);
+  }) as Answer);
+  expect(unreadable.record).toMatchObject({ outcome: "failed", reason: "failed" });
+  expect(writes(unreadable.sent)).toEqual([]);
+});
+
+test("refused board options contact nothing and read no login", async () => {
+  const cases: [string, IssueUpdateOptions][] = [
+    ["ENG-7", { anyDirection: true, comment: "x" }],
+    ["ENG-7", { assignee: "has space" }],
+    ["ENG-7", { assignee: "" }],
+    ["12", { tracker: "github", assignee: "-bad" }],
+    ["12", { tracker: "github", assignee: "a/b" }],
+    ["LIN-3", { tracker: "linear", assignee: "ada" }],
+    ["ENG-7", { priority: "" }],
+    ["ENG-7", { priority: "bad\nname" }],
+    ["ENG-7", { sprint: "next" }],
+    ["ENG-7", { milestone: "v1" }],
+    ["12", { tracker: "github", milestone: "0" }],
+    ["LIN-3", { tracker: "linear", milestone: "10042" }],
+  ];
+  for (const [key, options] of cases) {
+    await withFixture(async (primary, directory) => {
+      const sent: Sent[] = [];
+      const logins = { count: 0 };
+      const record = await updateIssue(primary, key, options, services(sent, directory, () => undefined, 5_000, logins));
+      expect(record).toMatchObject({ outcome: "failed", reason: "failed" });
+      expect(record.diagnostic).not.toBeNull();
+      expect([sent, logins.count]).toEqual([[], 0]);
+      // Refused values are never echoed.
+      expect(record.assignee.id).toBeNull();
+      expect(record.milestone.id).toBeNull();
+    });
+  }
+});
+
+test("the CLI takes the board options", async () => {
+  await withFixture(async primary => {
+    // An unknown sprint value is refused after every option is read, so nothing is contacted.
+    const result = await cli(primary, ["ENG-7", "--status", "To Do", "--any-direction", "--assignee", "me", "--priority", "High",
+      "--sprint", "later", "--milestone", "none"]);
+    expect(result.exitCode).toBe(1);
+    expect(result.record).toMatchObject({ outcome: "failed", reason: "failed", assignee: { outcome: "not-attempted" },
+      priority: { outcome: "not-attempted" }, sprint: { outcome: "not-attempted" }, milestone: { outcome: "not-attempted" } });
+    expect(result.record.diagnostic).toContain("--sprint");
+    const loose = await cli(primary, ["ENG-7", "--any-direction", "--comment", "hello there"]);
+    expect(loose.exitCode).toBe(1);
+    expect(loose.record.diagnostic).toContain("--any-direction needs --status");
   });
 });

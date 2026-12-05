@@ -18,6 +18,14 @@ export interface UpdateInput {
   removeLabels: string[];
   comment: string | null;
   fields: FieldInput[];
+  /** Allow a status move to a lower category; without it a move never goes backward. */
+  anyDirection: boolean;
+  /** `me`, `none`, or the tracker's person ID (a GitHub login, a Jira account ID or a Linear user ID). */
+  assignee: string | null;
+  priority: string | null;
+  sprint: "current" | "none" | null;
+  /** `none`, or a milestone ID as `__app-issues milestones` lists it. */
+  milestone: string | null;
 }
 
 export interface UpdateContext {
@@ -29,14 +37,28 @@ export interface UpdateContext {
   /** The github.com repository of the selected remote; read lazily so other trackers never need one. */
   githubRepository: () => Promise<GithubRepository>;
   input: UpdateInput;
+  now: () => Date;
 }
 
 /** What a read before any write found for one field; `ready` fields are written. */
 export type FieldCheck = "ready" | "unknown-field" | "unsupported-type" | "unknown-user";
 
 /**
+ * One part a tracker resolved before writing: `ready` to write, a problem that
+ * stops every write, or not asked. `name` is the tracker's spelling once known.
+ */
+export interface PartPlan<Problem extends string> {
+  outcome: "ready" | Problem | "not-asked";
+  name: string | null;
+  write: () => Promise<void>;
+}
+
+/** A part that was not asked for. */
+export const notAsked = <Problem extends string>(): PartPlan<Problem> => ({ outcome: "not-asked", name: null, write: async () => {} });
+
+/**
  * What a tracker found before writing anything, and the writes left to run, in
- * the order status, labels, fields, comment. A write runs only when its part was
+ * the order status, labels, assignee, priority, sprint, milestone, fields, comment. A write runs only when its part was
  * asked for; each resolves once the tracker accepted it.
  */
 export interface UpdatePlan {
@@ -48,6 +70,12 @@ export interface UpdatePlan {
   labels: (done: { added: string[]; removed: string[] }) => Promise<void>;
   setFields: () => Promise<void>;
   comment: () => Promise<void>;
+  /** For an assignee, `name` is the person ID, with `me` resolved. */
+  assignee: PartPlan<"unknown-person">;
+  priority: PartPlan<"unknown-priority">;
+  /** For a sprint, `name` is the current sprint's name; null for `none`. */
+  sprint: PartPlan<"no-sprint">;
+  milestone: PartPlan<"unknown-milestone">;
 }
 
 export type Updater = (ctx: UpdateContext) => Promise<UpdatePlan>;
