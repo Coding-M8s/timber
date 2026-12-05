@@ -75,6 +75,7 @@ Run these inside the Git repository you want to work on:
 | `timber base my-feature --set origin/main` | Save or correct its base without rebasing (`--clear` removes it); [bases](docs/worktree-bases.md) |
 | `timber publish my-feature` | Push its branch and set the upstream; never force-pushes |
 | `timber pr my-feature --title "Add login"` | Publish it and open a GitHub or Bitbucket pull request against its saved base |
+| `timber review show` | Read the branch's shared review; `publish`, `decide` and `sync` share reports and decisions; [reviews](docs/guide.md#share-a-review) |
 | `timber backup create my-feature` | Privately snapshot its commit and files, including `.env`; [backups](docs/cli-contract.md#worktree-recovery-backups-119) |
 | `timber backup restore <id> ../recovered` | Recover a backup into a new worktree |
 | `timber backup list` | Show backups with branch, time, size, protection and expiry (`--json` for apps) |

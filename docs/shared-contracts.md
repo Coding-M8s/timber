@@ -23,6 +23,7 @@ in source; update them and their consumers together when a shared interface chan
 | [arena](../src/arena) | Attempt selection, planning, records, and recovery |
 | [backup](../src/backup) | Private worktree snapshots, records, verification, restore, listing, and confirmed deletion |
 | [completion](../src/completion) | Read-only candidate lookup and shell adapters |
+| [review](../src/review) | Review documents, decisions and their hidden refs |
 
 ## Boundaries
 

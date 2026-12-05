@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { execa } from "execa";
+import { noPromptEnvironment, signInNeeded } from "./no-prompt";
 import { samePath } from "../platform/paths";
 import { safeDiagnostic, safeDisplay } from "../display";
 import type { CommandIO } from "../services";
@@ -36,14 +37,8 @@ function operationFailure<E extends Error>(error: E): E {
   return error;
 }
 
-// Every prompt path is closed: terminal, askpass helpers, credential manager UI,
-// and SSH, which would otherwise read a passphrase from the controlling terminal.
-const environment = {
-  GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "false", SSH_ASKPASS: "false", SSH_ASKPASS_REQUIRE: "force",
-  GCM_INTERACTIVE: "Never", GIT_EDITOR: "true",
-};
-
-const signIn = /terminal prompts disabled|could not read (?:Username|Password)|Authentication failed|Permission denied \(|Host key verification failed|returned error: 40[13]|HTTP 40[13]|Invalid username or (?:password|token)|Bad credentials/iu;
+const environment = noPromptEnvironment;
+const signIn = signInNeeded;
 
 async function git(cwd: string, args: readonly string[]) {
   try {
