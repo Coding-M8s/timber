@@ -18,9 +18,18 @@ export interface AppBotServices {
 /** A listed bot with the digest of the workflow settings it runs with; "" when they cannot be read. */
 export type AppBotEntry = LoadedBot & { workflowDigest: string };
 
+/** Bot file features this Timber reads, so an app can tell what it supports. */
+const BOT_FEATURES = ["slack"] as const;
+
+interface AppBotListOptions {
+  /** List answer bots, which have no trigger or level; left out by default for readers that require both. */
+  withAnswerBots?: boolean;
+}
+
 export interface AppBotListRecord {
   schemaVersion: 1;
   outcome: "found" | "failed";
+  features: string[];
   bots: AppBotEntry[];
   diagnostic: string | null;
 }
@@ -37,15 +46,15 @@ export interface AppBotNewRecord {
 const message = (error: unknown, fallback: string) =>
   safeDiagnostic(error instanceof BotDirectoryError ? error.message : fallback);
 
-/** Every bot file in the primary checkout with its settings or its error. Read-only. */
-export async function readAppBotList(cwd: string, services: AppBotServices): Promise<AppBotListRecord> {
-  const record: AppBotListRecord = { schemaVersion: 1, outcome: "found", bots: [], diagnostic: null };
+/** Every bot file in the primary checkout with its settings or its error, answer bots only when asked. Read-only. */
+export async function readAppBotList(cwd: string, services: AppBotServices, options: AppBotListOptions = {}): Promise<AppBotListRecord> {
+  const record: AppBotListRecord = { schemaVersion: 1, outcome: "found", features: [...BOT_FEATURES], bots: [], diagnostic: null };
   let repository: RepositoryContext;
   try { repository = await services.discoverRepository(cwd); }
   catch (error) { return { ...record, outcome: "failed", diagnostic: safeDiagnostic(error instanceof Error ? error.message : "Cannot read the repository.") }; }
   let bots: LoadedBot[];
   try {
-    bots = await loadBots(repository);
+    bots = (await loadBots(repository)).filter(bot => options.withAnswerBots === true || bot.settings?.slack?.mode !== "answer");
   } catch (error) {
     return { ...record, outcome: "failed", diagnostic: message(error, "Cannot read .timber/bots in the primary checkout.") };
   }

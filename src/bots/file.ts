@@ -40,16 +40,46 @@ export const BOT_LINE_LIMIT = 100;
 /** The most field writes on one event. */
 export const BOT_FIELD_LIMIT = 20;
 
+/** `issue`: a Slack message becomes a tracker issue the bot takes. `answer`: an agent answers in the Slack thread. */
+const SLACK_MODES = ["issue", "answer"] as const;
+type SlackMode = typeof SLACK_MODES[number];
+/** Slack IDs: a prefix letter, then 8 to 11 uppercase letters or digits. */
+const SLACK_MEMBER_ID = /^[UW][A-Z0-9]{8,11}$/u;
+const SLACK_BOT_ID = /^B[A-Z0-9]{8,11}$/u;
+const SLACK_CHANNEL_ID = /^[CG][A-Z0-9]{8,11}$/u;
+const SLACK_APP_ID = /^A[A-Z0-9]{8,11}$/u;
+/** The most callers one bot may name. */
+const SLACK_CALLER_LIMIT = 50;
+
 export interface BotEventWrites {
   status: string | null;
   fields: Record<string, string>;
   comment: string | null;
 }
 
+// fallow-ignore-next-line unused-type -- kept for take --slack (#283) and the record the app reads
+export interface BotSlack {
+  mode: SlackMode;
+  /** The Slack app's ID, written by the app's Connect Slack; null until then. */
+  app: string | null;
+  /** The owner's member ID, written by Connect Slack; null until then. */
+  owner: string | null;
+  /** Channel IDs the bot answers in; null for any channel the bot is in. */
+  channels: string[] | null;
+  /** Whether the bot takes direct messages. */
+  direct: boolean;
+  /** Member IDs and bot IDs that may call the bot, 1 to 50. */
+  callers: string[];
+}
+
+interface BotTrigger { label: string | null; status: string | null; personField: { name: string } | null }
+
 export interface BotSettings {
   name: string;
-  level: BotLevel;
-  trigger: { label: string | null; status: string | null; personField: { name: string } | null };
+  /** Null only for an answer bot. */
+  level: BotLevel | null;
+  /** Null only for an answer bot. */
+  trigger: BotTrigger | null;
   claim: { kind: "assignee" } | { kind: "label"; label: string } | { kind: "field"; field: string } | { kind: "none" };
   agent: string | null;
   workflow: string | null;
@@ -58,8 +88,12 @@ export interface BotSettings {
   draft: boolean;
   tracker: BotTracker | null;
   events: Record<BotEvent, BotEventWrites>;
+  slack: BotSlack | null;
   instructions: string;
 }
+
+/** The settings of a bot that watches the tracker: every bot but an answer bot. */
+export type TriggeredBotSettings = BotSettings & { level: BotLevel; trigger: BotTrigger };
 
 export type BotParseResult = { ok: true; settings: BotSettings } | { ok: false; error: string };
 
@@ -154,10 +188,59 @@ function single(value: unknown, key: string): [string, unknown] {
   return entries[0]!;
 }
 
-const TOP_KEYS = ["level", "trigger", "claim", "agent", "workflow", "cap", "every", "draft", "tracker", "columns", "fields", "comment"];
+const TOP_KEYS = ["level", "trigger", "claim", "agent", "workflow", "cap", "every", "draft", "tracker", "columns", "fields", "comment", "slack"];
 const NOTIFY_FORBIDDEN = ["agent", "workflow", "columns", "fields", "comment"];
+/** An answer bot takes no issue and makes no worktree, so only these keys apply to it. */
+const ANSWER_KEYS = ["slack", "agent"];
 
-function trigger(value: unknown): BotSettings["trigger"] {
+/** A list of Slack IDs: no duplicates, each matching one of the shapes. */
+function slackIds(value: unknown, key: string, shapes: RegExp[], kind: string): string[] {
+  if (!Array.isArray(value)) fail(`${key} must be a list, each ${article(kind)}.`);
+  const ids = (value as unknown[]).map(id => slackId(id, key, shapes, kind));
+  const twice = ids.find((id, index) => ids.indexOf(id) !== index);
+  if (twice !== undefined) fail(`${key} names ${quote(twice)} twice.`);
+  return ids;
+}
+
+function slackId(value: unknown, key: string, shapes: RegExp[], kind: string): string {
+  if (typeof value !== "string") fail(`${key} must hold text: ${article(kind)}.`);
+  const id = value as string;
+  if (!shapes.some(shape => shape.test(id))) fail(`${key} holds ${quote(id)}, which is not ${article(kind)}.`);
+  return id;
+}
+
+const article = (kind: string) => `${/^[aeiou]/u.test(kind) ? "an" : "a"} ${kind}`;
+const MEMBER = "member ID (U or W, then 8 to 11 uppercase letters or digits)";
+
+function slack(value: unknown): BotSlack {
+  const entries = mapping(value, "slack", ["mode", "app", "owner", "channels", "direct", "callers"]);
+  if (entries.mode === undefined) fail(`slack.mode is required: ${SLACK_MODES.join(", ")}.`);
+  const mode = choice(entries.mode, "slack.mode", SLACK_MODES);
+  const app = entries.app === undefined ? null
+    : slackId(entries.app, "slack.app", [SLACK_APP_ID], "app ID (A, then 8 to 11 uppercase letters or digits)");
+  const owner = entries.owner === undefined ? null : slackId(entries.owner, "slack.owner", [SLACK_MEMBER_ID], MEMBER);
+  if (entries.direct !== undefined && typeof entries.direct !== "boolean") fail("slack.direct must be true or false.");
+  const direct = entries.direct === undefined ? true : entries.direct as boolean;
+  return { mode, app, owner, channels: slackChannels(entries.channels), direct, callers: slackCallers(entries.callers) };
+}
+
+function slackChannels(value: unknown): string[] | null {
+  if (value === undefined) return null;
+  const channels = slackIds(value, "slack.channels", [SLACK_CHANNEL_ID], "channel ID (C or G, then 8 to 11 uppercase letters or digits)");
+  if (channels.length === 0) fail("slack.channels cannot be empty; leave it out for any channel the bot is in.");
+  return channels;
+}
+
+function slackCallers(value: unknown): string[] {
+  if (value === undefined) fail("slack.callers is required: the member IDs and bot IDs that may call the bot.");
+  const callers = slackIds(value, "slack.callers", [SLACK_MEMBER_ID, SLACK_BOT_ID],
+    "member ID (U or W) or bot ID (B), followed by 8 to 11 uppercase letters or digits");
+  if (callers.length === 0) fail("slack.callers must name at least one caller.");
+  if (callers.length > SLACK_CALLER_LIMIT) fail(`slack.callers names more than ${SLACK_CALLER_LIMIT} callers.`);
+  return callers;
+}
+
+function trigger(value: unknown): BotTrigger {
   const entries = mapping(value, "trigger", ["label", "column", "field"]);
   const label = entries.label === undefined ? null : line(entries.label, "trigger.label");
   const status = entries.column === undefined ? null : line(entries.column, "trigger.column");
@@ -239,8 +322,14 @@ function settings(name: string, source: string): BotSettings {
   if (nameError) fail(nameError);
   const { front, body } = split(source.replace(/\r\n/gu, "\n"));
   const document = mapping(frontMatter(front), "the settings", TOP_KEYS);
+  const slackSettings = document.slack === undefined ? null : slack(document.slack);
+  const instructions = body.replace(/^\n+/u, "").trimEnd();
+  if (instructions.length > BOT_INSTRUCTIONS_LIMIT) fail(`The instructions are longer than ${BOT_INSTRUCTIONS_LIMIT} characters.`);
+  if (!isSafeText(instructions)) fail("The instructions have a control or invisible character. Only line breaks and tabs are allowed.");
+  if (slackSettings?.mode === "answer") return answerBot(name, document, slackSettings, instructions);
   if (document.level === undefined) fail(`level is required: ${BOT_LEVELS.join(", ")}.`);
   const level = choice(document.level, "level", BOT_LEVELS);
+  if (slackSettings?.mode === "issue" && level === "notify") fail("slack.mode issue needs level stage, start, or pr.");
   if (level === "notify") {
     const extra = NOTIFY_FORBIDDEN.find(key => document[key] !== undefined);
     if (extra) fail(`A notify bot runs no agent and writes nothing; remove ${extra}.`);
@@ -254,12 +343,6 @@ function settings(name: string, source: string): BotSettings {
   if (taken.kind === "field" && found.personField !== null && taken.field.toLowerCase() === found.personField.name.toLowerCase())
     fail("claim.field cannot be the trigger field.");
 
-  let agent: string | null = null;
-  if (document.agent !== undefined) {
-    const raw = text(document.agent, "agent");
-    if (!isSafeLine(raw) || cleanSessionName(raw) !== raw) fail("agent must be an agent name from the app's settings: one line, at most 40 characters, no extra spaces.");
-    agent = raw;
-  }
   let workflow: string | null = null;
   if (document.workflow !== undefined) {
     workflow = line(document.workflow, "workflow");
@@ -275,13 +358,26 @@ function settings(name: string, source: string): BotSettings {
   if (document.draft !== undefined && typeof document.draft !== "boolean") fail("draft must be true or false.");
   const draft = document.draft === undefined ? true : document.draft as boolean;
   const tracker = document.tracker === undefined ? null : choice(document.tracker, "tracker", BOT_TRACKERS);
-
-  const instructions = body.replace(/^\n+/u, "").trimEnd();
-  if (instructions.length > BOT_INSTRUCTIONS_LIMIT) fail(`The instructions are longer than ${BOT_INSTRUCTIONS_LIMIT} characters.`);
-  if (!isSafeText(instructions)) fail("The instructions have a control or invisible character. Only line breaks and tabs are allowed.");
   if (level !== "notify" && instructions.trim() === "") fail(`A ${level} bot needs instructions after the closing --- line.`);
 
-  return { name, level, trigger: found, claim: taken, agent, workflow, cap, everyMs, draft, tracker, events: events(document), instructions };
+  return { name, level, trigger: found, claim: taken, agent: agentName(document), workflow, cap, everyMs, draft, tracker,
+    events: events(document), slack: slackSettings, instructions };
+}
+
+/** An answer bot answers in the Slack thread: no trigger, level, claim, issue, or worktree. */
+function answerBot(name: string, document: Mapping, slackSettings: BotSlack, instructions: string): BotSettings {
+  const extra = Object.keys(document).find(key => !ANSWER_KEYS.includes(key));
+  if (extra !== undefined) fail(`An answer bot answers in Slack and takes no issue; remove ${extra}.`);
+  if (instructions.trim() === "") fail("An answer bot needs instructions after the closing --- line.");
+  return { name, level: null, trigger: null, claim: { kind: "none" }, agent: agentName(document), workflow: null,
+    cap: BOT_DEFAULT_CAP, everyMs: BOT_DEFAULT_EVERY_MS, draft: true, tracker: null, events: events({}), slack: slackSettings, instructions };
+}
+
+function agentName(document: Mapping): string | null {
+  if (document.agent === undefined) return null;
+  const raw = text(document.agent, "agent");
+  if (!isSafeLine(raw) || cleanSessionName(raw) !== raw) fail("agent must be an agent name from the app's settings: one line, at most 40 characters, no extra spaces.");
+  return raw;
 }
 
 /** Parse one bot file's text. `name` is the file name without `.md`. Never throws. */

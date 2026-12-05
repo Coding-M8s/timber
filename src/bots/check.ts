@@ -5,7 +5,7 @@ import type { LinkedTracker } from "../git/issue-link";
 import { isJiraTicketKey } from "../jira/branch";
 import type { RepositoryConfig, RepositoryContext } from "../types";
 import { cleanLine } from "./text";
-import { botNameError, type BotSettings } from "./file";
+import { botNameError, type BotSettings, type TriggeredBotSettings } from "./file";
 import { loadBots } from "./load";
 
 export type BotIssue = { key: string; title: string; url: string };
@@ -42,11 +42,16 @@ export const maxSkipKeys = 100;
 
 export class BotFailure extends Error {}
 
-/** The bot named, with its settings; throws a BotFailure for a missing or invalid one. */
-export async function namedBot(repository: RepositoryContext, name: string): Promise<{ digest: string; settings: BotSettings }> {
+/** Whether settings watch the tracker: every bot but an answer bot, which has no trigger or level. */
+const isTriggered = (settings: BotSettings): settings is TriggeredBotSettings =>
+  settings.trigger !== null && settings.level !== null;
+
+/** The bot named, with its settings; throws a BotFailure for a missing or invalid one, or for an answer bot. */
+export async function namedBot(repository: RepositoryContext, name: string): Promise<{ digest: string; settings: TriggeredBotSettings }> {
   const bot = (await loadBots(repository)).find(value => value.name === name);
   if (bot === undefined) throw new BotFailure(`No bot file .timber/bots/${name}.md.`);
   if (bot.error !== null) throw new BotFailure(`The bot file is invalid: ${bot.error}`);
+  if (!isTriggered(bot.settings)) throw new BotFailure(`${name} is an answer bot; it answers in Slack and has no trigger.`);
   return { digest: bot.digest, settings: bot.settings };
 }
 
@@ -87,14 +92,14 @@ export function checkedKey(tracker: LinkedTracker, key: string): string {
 }
 
 /** Person fields are Jira's only, so a bot that reads one must use Jira. */
-export function checkBotTracker(tracker: LinkedTracker, settings: BotSettings): void {
+export function checkBotTracker(tracker: LinkedTracker, settings: TriggeredBotSettings): void {
   if (tracker === "jira") return;
   if (settings.trigger.personField !== null) throw new BotFailure("trigger.field reads a person field, which only Jira has; this bot's tracker is not Jira.");
   if (settings.claim.kind === "field") throw new BotFailure("claim: { field } writes a person field, which only Jira has; this bot's tracker is not Jira.");
 }
 
 /** The open list a bot reads: its trigger's label and status, and every person field it compares. */
-export function botListOptions(tracker: LinkedTracker, settings: BotSettings): AppIssuesOptions {
+export function botListOptions(tracker: LinkedTracker, settings: TriggeredBotSettings): AppIssuesOptions {
   const fields = [settings.trigger.personField?.name, settings.claim.kind === "field" ? settings.claim.field : undefined]
     .filter((name): name is string => name !== undefined);
   return { tracker, limit: String(botListLimit),
@@ -104,7 +109,7 @@ export function botListOptions(tracker: LinkedTracker, settings: BotSettings): A
 }
 
 /** Whether a listed issue holds the signed-in account in the trigger's person field; true when the bot has none. */
-export function matchesField(issue: ListedIssue, settings: BotSettings): boolean {
+export function matchesField(issue: ListedIssue, settings: TriggeredBotSettings): boolean {
   const field = settings.trigger.personField;
   return field === null || issue.personFields[field.name]?.me === true;
 }
@@ -115,7 +120,7 @@ export function matchesField(issue: ListedIssue, settings: BotSettings): boolean
  * assignee claim any assignee counts, the account itself too, so an issue
  * taken once is never taken again. What cannot be read counts as claimed.
  */
-export function isClaimed(issue: ListedIssue, settings: BotSettings): boolean {
+export function isClaimed(issue: ListedIssue, settings: TriggeredBotSettings): boolean {
   if (issue.worktree !== null) return true;
   const claim = settings.claim;
   if (claim.kind === "assignee") return issue.assignee !== null || issue.assignedToMe !== false;
@@ -146,7 +151,7 @@ export async function checkBot(cwd: string, name: string, options: BotCheckOptio
     diagnostic: safeAppDiagnostic(error, [...secrets].sort((a, b) => b.length - a.length), fallback) });
   const nameError = botNameError(name);
   if (nameError) return failed(new BotFailure(nameError), "");
-  let settings: BotSettings;
+  let settings: TriggeredBotSettings;
   let tracker: LinkedTracker | null;
   let skip: Set<string>;
   try {

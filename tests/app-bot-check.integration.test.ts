@@ -120,7 +120,9 @@ test("nothing claimable is none; bad input and bots fail before any request", as
       .toMatchObject({ outcome: "none", candidates: [], skipped: [{ key: "1", reason: "claimed" }] });
     const before = double.sent.length;
     await writeBot(primary, "broken", "---\nlevel: start\n---\n");
+    await writeBot(primary, "asker", "---\nslack:\n  mode: answer\n  callers: [U012ABCDE]\n---\nAnswer questions.\n");
     for (const [name, skip, text] of [
+      ["asker", [], "asker is an answer bot; it answers in Slack and has no trigger."],
       ["missing", [], "No bot file .timber/bots/missing.md."],
       ["broken", [], "The bot file is invalid: trigger is required"],
       ["../x", [], "A bot name uses only"],

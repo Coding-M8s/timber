@@ -329,6 +329,9 @@ test("a missing or invalid bot fails before any GitHub request", async () => {
     await writeFile(join(primary, ".timber", "bots", "broken.md"), "---\nlevel: start\n---\nx\n");
     const broken = await verify(primary, bare, null)("broken");
     expect(broken).toMatchObject({ code: 1, asked: [], record: { outcome: "failed", diagnostic: expect.stringContaining("The bot file is invalid") } });
+    await writeFile(join(primary, ".timber", "bots", "asker.md"), "---\nslack:\n  mode: answer\n  callers: [U012ABCDE]\n---\nAnswer.\n");
+    const asker = await verify(primary, bare, null)("asker");
+    expect(asker).toMatchObject({ code: 1, asked: [], record: { outcome: "failed", diagnostic: "asker is an answer bot; it makes no pull request." } });
   });
 });
 

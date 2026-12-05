@@ -1498,6 +1498,18 @@ rich text converted from ADF), its priority, and the statuses it can move to,
 each with a category. It writes nothing to the tracker. See
 [issue details](ide-contract.md#issue-details).
 
+Bot files, `.timber/bots/<name>.md` in the primary checkout, are YAML front
+matter between `---` lines followed by the bot's instructions; see
+[bot files](bots.md). An optional `slack` block says how the bot behaves in
+Slack: `mode` (`issue` or `answer`, required), `app` and `owner` (written by
+the app's Connect Slack), `channels` (optional channel IDs), `direct`
+(default `true`), and `callers` (1 to 50 member or bot IDs, required). An
+`issue` bot needs level `stage`, `start`, or `pr`; an `answer` bot has no
+`level`, `trigger`, or `claim` and may set only `slack` and `agent`. Slack IDs
+are a prefix letter (`U` or `W` member, `B` bot, `C` or `G` channel, `A` app)
+followed by 8 to 11 uppercase letters or digits. `check`, `take`, and `verify`
+refuse an answer bot.
+
 `timber __app-bot check <name>` lists the open issues a bot may take, and
 `timber __app-bot take <name> <key>` claims one and creates its worktree, with
 no setup hooks, editor, or agent. See

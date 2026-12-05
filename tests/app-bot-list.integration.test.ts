@@ -14,6 +14,7 @@ import type { CommandContext } from "../src/services";
 
 const entry = resolve(import.meta.dir, "../src/index.ts");
 const VALID = "---\nlevel: start\ntrigger:\n  label: bot:bug\n---\nFix it.\n";
+const ANSWER = "---\nslack:\n  mode: answer\n  app: A0456KLMN\n  owner: U012ABCDE\n  callers: [U012ABCDE, B034FGHIJ]\n---\nAnswer questions.\n";
 const windows = process.platform === "win32";
 
 function app(cwd: string) {
@@ -21,7 +22,10 @@ function app(cwd: string) {
   const context: CommandContext = { cwd, io: { stdout(s) { stdout += s; }, stderr(s) { stderr += s; } } };
   return async (action: string, ...operands: string[]) => {
     stdout = ""; stderr = "";
-    const code = await runAppBot(action, operands, context, { discoverRepository });
+    const withAnswerBots = operands[0] === "--with-answer-bots";
+    if (withAnswerBots) operands.shift();
+    const code = await runAppBot(action, operands, context, { discoverRepository }, undefined,
+      withAnswerBots ? { options: { withAnswerBots } } : {});
     return { code, record: JSON.parse(stdout), stdout, stderr };
   };
 }
@@ -61,6 +65,26 @@ test("list reports one invalid file beside valid ones with its error, and change
   });
 });
 
+test("answer bots are listed only with --with-answer-bots, with trigger null and their slack", async () => {
+  await withRepository(async primary => {
+    await writeBot(primary, "fixer.md", VALID);
+    await writeBot(primary, "asker.md", ANSWER);
+    // An invalid answer bot is listed with its error either way: its mode cannot be trusted.
+    await writeBot(primary, "broken.md", ANSWER.replace("---\nslack:", "---\nlevel: start\nslack:"));
+    const plain = await app(primary)("list");
+    expect(plain).toMatchObject({ code: 0, record: { outcome: "found", features: ["slack"] } });
+    expect(plain.record.bots.map((bot: { name: string }) => bot.name)).toEqual(["broken", "fixer"]);
+    expect(plain.record.bots[0]).toMatchObject({ settings: null, error: "An answer bot answers in Slack and takes no issue; remove level." });
+    expect(plain.record.bots[1].settings.slack).toBeNull();
+    const all = await app(primary)("list", "--with-answer-bots");
+    expect(all).toMatchObject({ code: 0, record: { outcome: "found", features: ["slack"] } });
+    expect(all.record.bots.map((bot: { name: string }) => bot.name)).toEqual(["asker", "broken", "fixer"]);
+    expect(all.record.bots[0]).toMatchObject({ name: "asker", digest: sha256(ANSWER), error: null, settings: {
+      level: null, trigger: null, claim: { kind: "none" }, instructions: "Answer questions.",
+      slack: { mode: "answer", app: "A0456KLMN", owner: "U012ABCDE", channels: null, direct: true, callers: ["U012ABCDE", "B034FGHIJ"] } } });
+  });
+});
+
 test("list with no bots folder finds none; outside a repository it fails", async () => {
   await withRepository(async (primary, directory) => {
     expect(await app(primary)("list")).toMatchObject({ code: 0, record: { outcome: "found", bots: [], diagnostic: null } });
@@ -69,6 +93,7 @@ test("list with no bots folder finds none; outside a repository it fails", async
     const { code, record } = await app(outside)("list");
     expect(code).toBe(1);
     expect(record.outcome).toBe("failed");
+    expect(record.features).toEqual(["slack"]);
     expect(record.diagnostic).toEqual(expect.any(String));
   });
 });
@@ -181,8 +206,15 @@ test("the hidden __app-bot command works end to end without the first-use hint",
     const created = await timber(["__app-bot", "new", "--", "review-watcher", "reviews"]);
     expect([created.exitCode, created.stderr]).toEqual([0, ""]);
     expect(JSON.parse(created.stdout)).toMatchObject({ outcome: "created", path: join(bots(primary), "reviews.md") });
+    await writeBot(primary, "asker.md", ANSWER);
     const listed = await timber(["__app-bot", "list"]);
     expect([listed.exitCode, listed.stderr]).toEqual([0, ""]);
+    expect(JSON.parse(listed.stdout).bots.map((bot: { name: string }) => bot.name)).toEqual(["reviews"]);
+    const all = await timber(["__app-bot", "list", "--with-answer-bots"]);
+    expect([all.exitCode, all.stderr]).toEqual([0, ""]);
+    expect(JSON.parse(all.stdout).bots.map((bot: { name: string }) => bot.name)).toEqual(["asker", "reviews"]);
+    const stray = await timber(["__app-bot", "check", "reviews", "--with-answer-bots"]);
+    expect([stray.exitCode, stray.stderr.trim()]).toEqual([1, "error: __app-bot check does not take --with-answer-bots."]);
     expect(JSON.parse(listed.stdout).bots[0]).toMatchObject({ name: "reviews", error: null,
       settings: { level: "notify", claim: { kind: "none" }, trigger: { status: "In Review", personField: { name: "Initial Reviewer" } } } });
     const refused = await timber(["__app-bot", "new", "review-watcher", "reviews"]);
