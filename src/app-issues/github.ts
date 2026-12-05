@@ -3,8 +3,9 @@ import { githubHeaders, githubLogin, IssueReadFailure, json, send, unusable } fr
 import type { IssueSummary, MissingWording } from "../app-issue/trackers";
 import { jsonDisplay } from "../display";
 import type { GithubRepository } from "../github/repository";
-import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured, peopleOrder, searchWords } from "./lists";
-import type { Blocker, BlockerLinks, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Person, PullRequestLinks } from "./lists";
+import { batches, keyPrefix, maxSprintIssues, milestoneOrder, mine, NotConfigured, peopleOrder, searchWords } from "./lists";
+import type { Blocker, BlockerLinks, IssueList, IssueMilestone, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone, Person,
+  PullRequestLinks } from "./lists";
 
 const api = "https://api.github.com";
 const maxPages = 5;
@@ -20,6 +21,8 @@ const restIssue = z.object({
   pull_request: z.unknown().optional(),
   // Read apart, so an unreadable label list leaves the issue listed with null labels.
   labels: z.unknown().optional(),
+  // Read apart too, so an unreadable milestone leaves the issue listed with a null one.
+  milestone: z.unknown().optional(),
 });
 type RestIssue = z.infer<typeof restIssue>;
 
@@ -27,6 +30,34 @@ const issueUrl = /^https:\/\/github\.com\/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9]
 
 /** Assignee logins per listed issue; undefined when GitHub left the list out. */
 const assigneeLogins = new WeakMap<IssueSummary, readonly string[] | undefined>();
+
+/** An issue's milestone as GitHub sent it: none, one, or unknown when left out or unreadable. */
+type MilestoneRead = { kind: "none" } | { kind: "one"; milestone: IssueMilestone } | { kind: "unknown" };
+
+const milestoneValue = z.object({ number: z.number().int().positive(), title: z.string() });
+
+/** Reads an issue's `milestone`, in the same shape from REST and GraphQL. */
+function readMilestone(value: unknown): MilestoneRead {
+  if (value === null) return { kind: "none" };
+  const parsed = milestoneValue.safeParse(value);
+  return parsed.success ? { kind: "one", milestone: { id: String(parsed.data.number), name: parsed.data.title } } : { kind: "unknown" };
+}
+
+const issueMilestone = (read: MilestoneRead) => read.kind === "one" ? read.milestone : null;
+
+/**
+ * Whether an issue passes `--milestone`. Numbers belong to a repository, so a number matches only an issue of
+ * the selected remote's; `none` matches an issue GitHub said has no milestone. An unreadable one matches neither.
+ */
+function milestoneMatches(ctx: ListContext, read: MilestoneRead, url: string, own: string): boolean {
+  const wanted = ctx.milestone;
+  if (wanted === null) return true;
+  if (wanted === "none") return read.kind === "none";
+  return read.kind === "one" && read.milestone.id === wanted.id && url.toLowerCase().startsWith(own);
+}
+
+/** The selected remote's issue address prefix, lowercased. */
+const ownIssues = (repo: GithubRepository) => `https://github.com/${repo.owner}/${repo.name}/issues/`.toLowerCase();
 
 /** Label names from a REST issue; GitHub sends objects, and strings in some older answers. Null when unreadable. */
 function restLabels(value: unknown): string[] | null {
@@ -42,16 +73,16 @@ function graphqlLabels(value: unknown): string[] | null {
 }
 
 function summary(number: number, url: string, title: string, open: boolean, assignee: string | null,
-  assignees: readonly string[] | undefined, labels: string[] | null, projectStatus: string | null = null): ListedSummary {
+  assignees: readonly string[] | undefined, labels: string[] | null, milestone: IssueMilestone | null, projectStatus: string | null = null): ListedSummary {
   if (!issueUrl.test(url)) throw unusable("github");
   const result: ListedSummary = { tracker: "github", key: String(number), url, title, assignee,
-    status: open ? { name: "Open", category: "open" } : { name: "Closed", category: "closed" }, labels, projectStatus };
+    status: open ? { name: "Open", category: "open" } : { name: "Closed", category: "closed" }, labels, milestone, projectStatus };
   assigneeLogins.set(result, assignees);
   return result;
 }
 
 const fromRest = (issue: RestIssue) => summary(issue.number, issue.html_url, issue.title, issue.state === "open", issue.assignee?.login ?? null,
-  issue.assignees?.map(user => user.login), restLabels(issue.labels));
+  issue.assignees?.map(user => user.login), restLabels(issue.labels), issueMilestone(readMilestone(issue.milestone)));
 
 const accountWording: MissingWording = {
   forbidden: "The GitHub login cannot read its own account; check the token's access.",
@@ -73,6 +104,11 @@ const repoPath = (repo: GithubRepository) => `${api}/repos/${encodeURIComponent(
 
 async function get(ctx: ListContext, token: string, url: string, wording = repositoryWording): Promise<{ body: unknown; next: string | null }> {
   const response = await send("github", ctx.runtime, url, { method: "GET", headers: githubHeaders(token) }, ctx.signal);
+  // GitHub refuses an issues listing for a milestone number the repository does not have; its text is never shown.
+  if (response.status === 422 && typeof ctx.milestone === "object" && ctx.milestone !== null && new URL(url).searchParams.has("milestone")) {
+    void response.body?.cancel().catch(() => {});
+    throw new IssueReadFailure("not-found", "GitHub has no milestone with the --milestone number in this repository; list them with milestones.");
+  }
   const body = await json("github", response, undefined, wording);
   const next = /<([^>]+)>;\s*rel="next"/u.exec(response.headers.get("link") ?? "")?.[1] ?? null;
   // Follow only GitHub's own API; a next link elsewhere would send the login to another host.
@@ -93,9 +129,15 @@ async function listIssues(ctx: ListContext, token: string, first: string, limit:
   return { sprint: null, issues: issues.slice(0, limit), truncated: issues.length > limit || url !== null };
 }
 
+/** The issues API's own `milestone` filter: a number, or `none`. */
+function milestoneParameter(ctx: ListContext): Record<string, string> {
+  return ctx.milestone === null ? {} : { milestone: ctx.milestone === "none" ? "none" : ctx.milestone.id };
+}
+
 async function assigned(ctx: ListContext, token: string, repo: GithubRepository): Promise<IssueList> {
   const url = new URL(`${repoPath(repo)}/issues`);
-  for (const [key, value] of Object.entries({ state: "open", assignee: await login(ctx, token), sort: "updated", direction: "desc", per_page: "100" })) {
+  for (const [key, value] of Object.entries({ state: "open", assignee: await login(ctx, token), ...milestoneParameter(ctx), sort: "updated",
+    direction: "desc", per_page: "100" })) {
     url.searchParams.set(key, value);
   }
   return listIssues(ctx, token, url.href, ctx.limit);
@@ -105,7 +147,7 @@ async function open(ctx: ListContext, token: string, repo: GithubRepository): Pr
   const url = new URL(`${repoPath(repo)}/issues`);
   // GitHub matches the label without case and reads a comma as a list of labels, which the input check refuses.
   const label = ctx.label === null ? {} : { labels: ctx.label };
-  for (const [key, value] of Object.entries({ state: "open", ...label, sort: "created", direction: "desc", per_page: "100" })) {
+  for (const [key, value] of Object.entries({ state: "open", ...label, ...milestoneParameter(ctx), sort: "created", direction: "desc", per_page: "100" })) {
     url.searchParams.set(key, value);
   }
   return listIssues(ctx, token, url.href, ctx.limit);
@@ -168,6 +210,9 @@ async function milestoneSprint(ctx: ListContext, token: string, repo: GithubRepo
   if (number === undefined) {
     throw new IssueReadFailure("not-found", `GitHub has no open milestone named ${jsonDisplay(title)} in this repository; check [github].milestone.`);
   }
+  const sprint = { name: title, source: "github-milestone" } as const;
+  // The sprint is one milestone, so any other --milestone, or none, leaves no issue in it.
+  if (ctx.milestone !== null && (ctx.milestone === "none" || ctx.milestone.id !== String(number))) return { sprint, issues: [], truncated: false };
   const listing = new URL(`${repoPath(repo)}/issues`);
   // Read only once the milestone is known, so a missing milestone answers as for the whole sprint.
   const assignee = ctx.assignedOnly ? { assignee: await login(ctx, token) } : {};
@@ -176,7 +221,7 @@ async function milestoneSprint(ctx: ListContext, token: string, repo: GithubRepo
   }
   const list = await listIssues(ctx, token, listing.href,
     maxSprintIssues, Math.ceil(maxSprintIssues / 100) + 1);
-  return { ...list, sprint: { name: title, source: "github-milestone" } };
+  return { ...list, sprint };
 }
 
 const graphqlErrors = z.object({ errors: z.array(z.object({ type: z.string().optional() })).min(1) });
@@ -217,7 +262,7 @@ const itemsQuery = `query TimberProjectItems($owner: String!, $number: Int!, $fi
       nodes {
         fieldValueByName(name: $field) { ... on ProjectV2ItemFieldIterationValue { iterationId } }
         status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
-        content { ... on Issue { number url title state assignees(first: 10) { totalCount nodes { login } } labels(first: 20) { totalCount nodes { name } } } }
+        content { ... on Issue { number url title state assignees(first: 10) { totalCount nodes { login } } labels(first: 20) { totalCount nodes { name } } milestone { number title } } }
       }
     }
   } } }
@@ -242,7 +287,7 @@ const itemsPage = z.object({ items: z.object({
     status: statusValue,
     content: z.object({ number: z.number().optional(), url: z.string().optional(), title: z.string().optional(),
       state: z.string().optional(), assignees: z.object({ totalCount: z.number().optional(), nodes: z.array(z.object({ login: z.string() })) }).optional(),
-      labels: z.unknown().optional() }).nullable().optional(),
+      labels: z.unknown().optional(), milestone: z.unknown().optional() }).nullable().optional(),
   }).nullable()),
 }) });
 
@@ -269,6 +314,8 @@ async function iterationSprint(ctx: ListContext, token: string, setting: string)
   if (!iteration) return null;
   // Read only once a current iteration is known, so none and not-configured answer as for the whole sprint.
   const me = ctx.assignedOnly ? (await login(ctx, token)).toLowerCase() : null;
+  // A milestone number names one in the selected remote's repository; `none` needs no repository.
+  const own = typeof ctx.milestone === "object" && ctx.milestone !== null ? ownIssues(await ctx.githubRepository()) : "";
 
   const issues: ListedSummary[] = [];
   let after: string | null = null;
@@ -285,10 +332,12 @@ async function iterationSprint(ctx: ListContext, token: string, setting: string)
       const assignees = content.assignees;
       // GitHub allows at most 10 assignees and the query reads 10, so the list is never cut short in practice.
       if (me !== null && !assignees?.nodes.some(user => user.login.toLowerCase() === me)) continue;
+      const milestone = readMilestone(content.milestone);
+      if (!milestoneMatches(ctx, milestone, content.url, own)) continue;
       // A list cut short could leave the login out, so it counts as unknown.
       const complete = assignees !== undefined && (assignees.totalCount === undefined || assignees.totalCount <= assignees.nodes.length);
       issues.push(summary(content.number, content.url, content.title, content.state === "OPEN", assignees?.nodes[0]?.login ?? null,
-        complete ? assignees.nodes.map(user => user.login) : undefined, graphqlLabels(content.labels), statusName(node.status)));
+        complete ? assignees.nodes.map(user => user.login) : undefined, graphqlLabels(content.labels), issueMilestone(milestone), statusName(node.status)));
     }
     more = items.pageInfo.hasNextPage;
     after = items.pageInfo.endCursor;
@@ -305,7 +354,7 @@ const statusItemsQuery = `query TimberProjectStatus($owner: String!, $number: In
       pageInfo { hasNextPage endCursor }
       nodes {
         status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
-        content { ... on Issue { number url title state assignees(first: 10) { totalCount nodes { login } } labels(first: 100) { totalCount nodes { name } } } }
+        content { ... on Issue { number url title state assignees(first: 10) { totalCount nodes { login } } labels(first: 100) { totalCount nodes { name } } milestone { number title } } }
       }
     }
   } } }
@@ -326,7 +375,7 @@ async function statusList(ctx: ListContext, token: string, setting: string, repo
   const variables = { owner, number: Number(numberText) };
   const wanted = ctx.status!.toLowerCase();
   const label = ctx.label?.toLowerCase() ?? null;
-  const own = `https://github.com/${repo.owner}/${repo.name}/issues/`.toLowerCase();
+  const own = ownIssues(repo);
   const issues: ListedSummary[] = [];
   let after: string | null = null;
   let more = true;
@@ -352,10 +401,12 @@ async function statusList(ctx: ListContext, token: string, setting: string, repo
       const labels = graphqlLabels(content.labels);
       // An issue whose labels could not all be read cannot be shown to carry the label.
       if (label !== null && !labels?.some(name => name.toLowerCase() === label)) continue;
+      const milestone = readMilestone(content.milestone);
+      if (!milestoneMatches(ctx, milestone, content.url, own)) continue;
       const assignees = content.assignees;
       const complete = assignees !== undefined && (assignees.totalCount === undefined || assignees.totalCount <= assignees.nodes.length);
       issues.push(summary(content.number, content.url, content.title, true, assignees?.nodes[0]?.login ?? null,
-        complete ? assignees.nodes.map(user => user.login) : undefined, labels, statusName(node!.status)));
+        complete ? assignees.nodes.map(user => user.login) : undefined, labels, issueMilestone(milestone), statusName(node!.status)));
     }
     more = board.items.pageInfo.hasNextPage;
     after = board.items.pageInfo.endCursor;
@@ -476,6 +527,34 @@ async function people(ctx: ListContext, token: string, repo: GithubRepository): 
   return { sprint: null, issues: [], truncated: url !== null, people: peopleOrder(marked) };
 }
 
+const milestoneWording: MissingWording = {
+  forbidden: "The GitHub login cannot list this repository's milestones; check its access.",
+  notFound: repositoryWording.notFound,
+};
+
+const listedMilestone = z.object({ number: z.number().int().positive(), title: z.string(),
+  due_on: z.string().regex(/^\d{4}-\d{2}-\d{2}T/u).nullable().optional(), open_issues: z.number().int().nonnegative() });
+
+/**
+ * The selected remote's open milestones from `GET /repos/<owner>/<repo>/milestones`, page by page up to
+ * `maxPages` of 100. The due date is the UTC date of `due_on`; the open count is GitHub's own, which
+ * counts open pull requests in the milestone too.
+ */
+async function milestones(ctx: ListContext, token: string, repo: GithubRepository): Promise<IssueList> {
+  const found = new Map<string, Milestone>();
+  let url: string | null = `${repoPath(repo)}/milestones?state=open&per_page=100`;
+  for (let page = 0; url !== null && page < maxPages; page++) {
+    const result = await get(ctx, token, url, milestoneWording);
+    const parsed = z.array(listedMilestone).safeParse(result.body);
+    if (!parsed.success) throw unusable("github");
+    for (const one of parsed.data) {
+      found.set(String(one.number), { id: String(one.number), name: one.title, dueOn: one.due_on?.slice(0, 10) ?? null, openIssues: one.open_issues });
+    }
+    url = result.next;
+  }
+  return { sprint: null, issues: [], truncated: url !== null, milestones: milestoneOrder(found.values()) };
+}
+
 export async function listGithub(query: IssueQuery, ctx: ListContext): Promise<IssueList | null> {
   const { project: projectSetting, milestone } = ctx.settings.github;
   if (query === "sprint" && projectSetting === undefined && milestone === undefined) {
@@ -484,10 +563,13 @@ export async function listGithub(query: IssueQuery, ctx: ListContext): Promise<I
   if (query === "open" && ctx.status !== null && projectSetting === undefined) {
     throw new NotConfigured("--status on GitHub reads the Status field of a Projects board. Set [github].project to one.");
   }
-  // The repository is local Git state, read before the login so a bad remote never reads one.
-  const repo = query === "sprint" && projectSetting !== undefined ? null : await ctx.githubRepository();
+  // The repository is local Git state, read before the login so a bad remote never reads one. A project
+  // sprint needs it only to match a milestone number, which belongs to the selected remote's repository.
+  const byNumber = typeof ctx.milestone === "object" && ctx.milestone !== null;
+  const repo = query === "sprint" && projectSetting !== undefined && !byNumber ? null : await ctx.githubRepository();
   const token = await githubLogin(ctx.runtime, ctx.signal);
   if (query === "people") return people(ctx, token, repo!);
+  if (query === "milestones") return milestones(ctx, token, repo!);
   const read = (): Promise<IssueList | null> => {
     if (query === "sprint") {
       return projectSetting !== undefined ? iterationSprint(ctx, token, projectSetting) : milestoneSprint(ctx, token, repo!, milestone!);

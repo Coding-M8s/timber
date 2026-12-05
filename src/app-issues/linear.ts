@@ -4,11 +4,11 @@ import type { IssueSummary } from "../app-issue/trackers";
 import { isJiraTicketKey } from "../jira/branch";
 import { missingIssue } from "../linear/client";
 import { pullUrl } from "./github";
-import { batches, keyPrefix, maxSprintIssues, NotConfigured, peopleOrder } from "./lists";
-import type { Blocker, BlockerLinks, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Person, PullRequestLinks } from "./lists";
+import { batches, keyPrefix, maxSprintIssues, milestoneOrder, NotConfigured, peopleOrder } from "./lists";
+import type { Blocker, BlockerLinks, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone, Person, PullRequestLinks } from "./lists";
 
 // Linear counts query cost by page size, so a few labels are read; an issue with more has null labels.
-const issueFields = "id identifier url title state { name type } assignee { displayName isMe } labels(first: 20) { pageInfo { hasNextPage } nodes { name } }";
+const issueFields = "id identifier url title state { name type } assignee { displayName isMe } labels(first: 20) { pageInfo { hasNextPage } nodes { name } } project { id name }";
 const closedTypes = ["completed", "canceled", "duplicate"];
 
 const node = z.object({
@@ -20,6 +20,8 @@ const node = z.object({
   assignee: z.object({ displayName: z.string(), isMe: z.boolean().optional() }).nullable().optional(),
   // Read apart, so an unreadable label list leaves the issue listed with null labels.
   labels: z.unknown().optional(),
+  // Read apart too, so an unreadable project leaves the issue listed with a null milestone.
+  project: z.unknown().optional(),
 });
 const connection = z.object({ pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable().optional() }).optional(),
   nodes: z.array(node) });
@@ -36,11 +38,26 @@ function labelNames(value: unknown): string[] | null {
   return parsed.success && !parsed.data.pageInfo.hasNextPage ? parsed.data.nodes.map(label => label.name) : null;
 }
 
+const project = z.object({ id: z.string().min(1), name: z.string() });
+
+/** The issue's project, which stands for its milestone; null when it has none or it is unreadable. */
+function projectOf(value: unknown): { id: string; name: string } | null {
+  const parsed = project.safeParse(value);
+  return parsed.success ? { id: parsed.data.id, name: parsed.data.name } : null;
+}
+
+/** The `--milestone` filter: the project by ID, or no project; sent as a variable, never as query text. */
+function projectFilter(ctx: ListContext): Record<string, unknown> {
+  if (ctx.milestone === null) return {};
+  return { project: ctx.milestone === "none" ? { null: true } : { id: { eq: ctx.milestone.id } } };
+}
+
 const toSummary = (issue: Node): ListedSummary => ({
   tracker: "linear", key: issue.identifier, url: issue.url, title: issue.title,
   assignee: issue.assignee?.displayName.trim() || null,
   status: { name: issue.state.name, category: linearCategories[issue.state.type] ?? "open" },
   labels: labelNames(issue.labels),
+  milestone: projectOf(issue.project),
 });
 
 async function graphql(ctx: ListContext, token: string, query: string, variables: Record<string, unknown>,
@@ -64,9 +81,12 @@ function teamFilter(team: string | undefined): Record<string, unknown> {
 }
 
 async function cycle(ctx: ListContext, token: string, team: string, summary: Summarize): Promise<IssueList | null> {
-  const query = `query TimberLinearCycle($team: String!, $after: String) {
+  const query = `query TimberLinearCycle($team: String!, $after: String, $filter: IssueFilter) {
     teams(first: 1, filter: { key: { eq: $team } }) { nodes { activeCycle { name number
-      issues(first: 100, after: $after${ctx.assignedOnly ? ", filter: { assignee: { isMe: { eq: true } } }" : ""}) { pageInfo { hasNextPage endCursor } nodes { ${issueFields} } } } } } }`;
+      issues(first: 100, after: $after, filter: $filter) { pageInfo { hasNextPage endCursor } nodes { ${issueFields} } } } } } }`;
+  const narrowed = { ...(ctx.assignedOnly ? { assignee: { isMe: { eq: true } } } : {}), ...projectFilter(ctx) };
+  // Left out when empty, so the plain cycle request is the same as before the filter existed.
+  const filter = Object.keys(narrowed).length === 0 ? undefined : narrowed;
   const issues: ListedSummary[] = [];
   let after: string | null = null;
   let more = true;
@@ -74,7 +94,7 @@ async function cycle(ctx: ListContext, token: string, team: string, summary: Sum
   for (let page = 0; more && issues.length <= maxSprintIssues && page < 10; page++) {
     const parsed = data(z.object({ teams: z.object({ nodes: z.array(z.object({ activeCycle: z.object({
       name: z.string().nullable().optional(), number: z.number(), issues: connection }).nullable() })) }) }))
-      .safeParse(await graphql(ctx, token, query, { team, after }));
+      .safeParse(await graphql(ctx, token, query, { team, after, filter }));
     if (!parsed.success) throw unusable("linear");
     const found = parsed.data.data.teams.nodes[0];
     if (!found) throw new IssueReadFailure("not-found", "Linear has no team with the key in [linear].team, or it is hidden from this login.");
@@ -93,7 +113,8 @@ async function listed(ctx: ListContext, token: string, kind: "assigned" | "open"
   // The status travels as a variable too. The same request asks whether the team has a state of that
   // name, so a misspelled status fails instead of looking like no work.
   const status = kind === "open" ? ctx.status : null;
-  const filter = { state: { type: { nin: closedTypes }, ...(status === null ? {} : { name: { eqIgnoreCase: status } }) }, ...teamFilter(team), ...label };
+  const filter = { state: { type: { nin: closedTypes }, ...(status === null ? {} : { name: { eqIgnoreCase: status } }) }, ...teamFilter(team), ...label,
+    ...projectFilter(ctx) };
   const query = kind === "assigned"
     ? `query TimberLinearAssigned($first: Int!, $filter: IssueFilter) { viewer { assignedIssues(first: $first, orderBy: updatedAt, filter: $filter) { pageInfo { hasNextPage } nodes { ${issueFields} } } } }`
     : status === null
@@ -283,14 +304,76 @@ async function members(ctx: ListContext, token: string, team: string): Promise<I
   return { sprint: null, issues: [], truncated: more, people: peopleOrder(found.values()) };
 }
 
+/** Project pages read, at most. */
+const projectPages = 5;
+/** Open issue pages read to count them per project; past that the counts are unknown. */
+const countPages = 4;
+const pageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable().optional() });
+
+/** Follows `pageInfo` to the next page; a next page without a cursor is unreadable. */
+function nextCursor(info: z.infer<typeof pageInfo>): string | null {
+  if (!info.hasNextPage) return null;
+  if (typeof info.endCursor !== "string") throw unusable("linear");
+  return info.endCursor;
+}
+
+/**
+ * The open projects of `[linear].team`: those whose status is not completed or canceled. Linear has no
+ * open issue count per project, so the team's open issues in any project are read and counted, up to
+ * `countPages` of 250; when more remain, every count is null.
+ */
+async function teamProjects(ctx: ListContext, token: string, team: string): Promise<IssueList> {
+  const projectsQuery = `query TimberLinearProjects($team: String!, $after: String) {
+    teams(first: 1, filter: { key: { eq: $team } }) { nodes { projects(first: 100, after: $after,
+      filter: { status: { type: { nin: ["completed", "canceled"] } } }) { pageInfo { hasNextPage endCursor } nodes { id name targetDate } } } } }`;
+  const found = new Map<string, Omit<Milestone, "openIssues">>();
+  let after: string | null = null;
+  let more = true;
+  for (let page = 0; more && page < projectPages; page++) {
+    const parsed = data(z.object({ teams: z.object({ nodes: z.array(z.object({ projects: z.object({ pageInfo, nodes: z.array(project.extend({
+      targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).nullable().optional() })) }) })) }) }))
+      .safeParse(await graphql(ctx, token, projectsQuery, { team, after }));
+    if (!parsed.success) throw unusable("linear");
+    const teamFound = parsed.data.data.teams.nodes[0];
+    if (!teamFound) throw new IssueReadFailure("not-found", "Linear has no team with the key in [linear].team, or it is hidden from this login.");
+    for (const one of teamFound.projects.nodes) found.set(one.id, { id: one.id, name: one.name, dueOn: one.targetDate ?? null });
+    after = nextCursor(teamFound.projects.pageInfo);
+    more = after !== null;
+  }
+  const counts = found.size === 0 ? new Map<string, number>() : await openCounts(ctx, token, team);
+  const listed = [...found.values()].map(one => ({ ...one, openIssues: counts === null ? null : counts.get(one.id) ?? 0 }));
+  return { sprint: null, issues: [], truncated: more, milestones: milestoneOrder(listed) };
+}
+
+/** Open issues of the team per project ID; null when there are more than Timber reads. */
+async function openCounts(ctx: ListContext, token: string, team: string): Promise<Map<string, number> | null> {
+  const query = `query TimberLinearProjectIssues($filter: IssueFilter, $after: String) {
+    issues(first: 250, after: $after, filter: $filter) { pageInfo { hasNextPage endCursor } nodes { project { id } } } }`;
+  const filter = { ...teamFilter(team), state: { type: { nin: closedTypes } }, project: { null: false } };
+  const counts = new Map<string, number>();
+  let after: string | null = null;
+  for (let page = 0; page < countPages; page++) {
+    const parsed = data(z.object({ issues: z.object({ pageInfo, nodes: z.array(z.object({ project: z.object({ id: z.string() }).nullable() })) }) }))
+      .safeParse(await graphql(ctx, token, query, { filter, after }));
+    if (!parsed.success) throw unusable("linear");
+    for (const issue of parsed.data.data.issues.nodes) {
+      if (issue.project !== null) counts.set(issue.project.id, (counts.get(issue.project.id) ?? 0) + 1);
+    }
+    after = nextCursor(parsed.data.data.issues.pageInfo);
+    if (after === null) return counts;
+  }
+  return null;
+}
+
 /** One read-only Linear list. Returns null when the team has no active cycle. */
 export async function listLinear(query: IssueQuery, ctx: ListContext): Promise<IssueList | null> {
   const { team } = ctx.settings.linear;
-  if ((query === "sprint" || query === "open" || query === "people") && team === undefined) {
+  if ((query === "sprint" || query === "open" || query === "people" || query === "milestones") && team === undefined) {
     throw new NotConfigured("No Linear team is configured. Set [linear].team to a team key.");
   }
   const token = await linearLogin(ctx.runtime, ctx.signal);
   if (query === "people") return members(ctx, token, team!);
+  if (query === "milestones") return teamProjects(ctx, token, team!);
   const ids = new Map<string, string>();
   const assigned = new Map<string, boolean | null>();
   const summarize: Summarize = issue => {

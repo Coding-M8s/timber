@@ -1311,6 +1311,13 @@ GitHub repository assignees, the users Jira allows as assignees in
 `[jira].project`, or the members of `[linear].team`, each as `{ id, name, me }`.
 See [assignable people](ide-contract.md#assignable-people).
 
+`timber __app-issues milestones` lists the open milestones: GitHub milestones
+of the selected remote, unreleased fix versions of `[jira].project`, or open
+projects of `[linear].team`, each as `{ id, name, dueOn, openIssues }`. Every
+listed issue carries `milestone: { id, name } | null`, and
+`--milestone <id|none>` on `sprint`, `assigned` and `open` keeps the issues in
+that milestone, or in none. See [milestones](ide-contract.md#milestones).
+
 Every listed issue carries `blockedBy`, the open issues the tracker links as
 blocking it (GitHub issue dependencies, Jira `is blocked by` links, Linear
 `blocks` relations; a closed or done blocker does not count), `[]` when none

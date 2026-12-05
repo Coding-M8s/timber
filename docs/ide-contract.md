@@ -1348,12 +1348,13 @@ suggestions while typing a worktree name. It uses Timber's own tracker login,
 so the app never holds a token.
 
 ```sh
-timber __app-issues sprint   [--tracker github|jira|linear] [--assigned] [--board-filter <id>]...
-timber __app-issues assigned [--tracker github|jira|linear] [--limit <1-100>] [--board-filter <id>]...
-timber __app-issues open     [--tracker github|jira|linear] [--limit <1-100>] [--label <name>] [--status <name>] [--board-filter <id>]...
+timber __app-issues sprint   [--tracker github|jira|linear] [--assigned] [--board-filter <id>]... [--milestone <id>|none]
+timber __app-issues assigned [--tracker github|jira|linear] [--limit <1-100>] [--board-filter <id>]... [--milestone <id>|none]
+timber __app-issues open     [--tracker github|jira|linear] [--limit <1-100>] [--label <name>] [--status <name>] [--board-filter <id>]... [--milestone <id>|none]
 timber __app-issues search    --tracker github|jira|linear  [--limit <1-100>] -- '<text>'
 timber __app-issues board-filters [--tracker jira]
 timber __app-issues people   [--tracker github|jira|linear]
+timber __app-issues milestones [--tracker github|jira|linear]
 ```
 
 Every query that lists issues also takes `--person-field <name>`, up to five
@@ -1364,9 +1365,11 @@ takes `--unblocked`, which leaves out blocked issues; see
 `sprint`, `assigned` and `open` with them. See
 [Board custom filters](#board-custom-filters). `people` lists the people an
 issue can be assigned to, not issues, and takes none of those options; see
-[Assignable people](#assignable-people).
+[Assignable people](#assignable-people). `milestones` lists the open
+milestones, not issues, and takes none of them either; `--milestone` narrows
+`sprint`, `assigned` and `open` to one of them. See [Milestones](#milestones).
 
-Without `--tracker`, `sprint`, `assigned`, `open`, `board-filters` and `people` use
+Without `--tracker`, `sprint`, `assigned`, `open`, `board-filters`, `people` and `milestones` use
 the repository's `default_tracker`. `search` always names its tracker, so it does not depend on
 the default. The search text is one argument of at most 200 characters, after
 `--`. `--limit` defaults to 50, or 10 for `search`; a sprint is listed whole, up to
@@ -1388,7 +1391,7 @@ seconds.
 type IssueListRecord = {
   schemaVersion: 1;
   repository: RepositoryIdentity | null; // null when discovery failed
-  query: "sprint" | "assigned" | "open" | "search" | "board-filters" | "people" | null; // null for an unknown query
+  query: "sprint" | "assigned" | "open" | "search" | "board-filters" | "people" | "milestones" | null; // null for an unknown query
   tracker: "github" | "jira" | "linear" | null; // null when none was named or configured
   outcome: "found" | "none" | "failed";
   sprint: {                    // non-null only for a found sprint
@@ -1397,6 +1400,7 @@ type IssueListRecord = {
   } | null;
   boardFilters: BoardFilter[]; // a found board-filters list: every one; a found list with --board-filter: those applied; else []
   people: Person[];            // a found people list: who an issue can be assigned to; else []
+  milestones: Milestone[];     // a found milestones list: the open milestones; else []
   issues: ListedIssue[];       // empty unless found
   truncated: boolean;          // the tracker had more matching issues, or people, than the record holds
   unblockedPartial: boolean;   // --unblocked kept issues whose blocked is null; false without --unblocked
@@ -1414,6 +1418,17 @@ type ListedIssue = Issue & {   // Issue as in __app-issue
   personFields: Record<string, PersonField | null>; // one entry per --person-field name; {} without the option
   blockedBy: Blocker[] | null; // open issues the tracker links as blocking it; [] when none; null when the links could not be read
   blocked: boolean | null;     // an open blocker or a "blocked" label; null when that cannot be told
+  milestone: IssueMilestone | null; // GitHub milestone, Jira fix version or Linear project; null when none or unreadable
+};
+
+type IssueMilestone = {
+  id: string;                  // a GitHub milestone number, a Jira version ID or a Linear project ID; pass it to --milestone
+  name: string;
+};
+
+type Milestone = IssueMilestone & {
+  dueOn: string | null;        // YYYY-MM-DD; null when no due date is set
+  openIssues: number | null;   // the tracker's count of open issues in it; null when it could not be read
 };
 
 type BoardFilter = {
@@ -1452,11 +1467,12 @@ type LinkedPullRequest = {
 consumer written before it ignores it like any other additional field. A
 consumer that reads it must accept a record without it from an older Timber
 and treat that like `null`. `assignedToMe`, `branch`, `labels`, `projectStatus`,
-`personFields`, `blockedBy`, `blocked` and the record's `unblockedPartial`,
-`boardFilters` and `people` are additive in the same way; a newer Timber always sets
-`projectStatus`, `personFields`, `unblockedPartial`, `boardFilters` and `people`, as
-`null`, `{}`, `false`, `[]` and `[]` when they do not apply. A consumer must
-treat a missing `blocked` as unknown (`null`).
+`personFields`, `blockedBy`, `blocked`, `milestone` and the record's `unblockedPartial`,
+`boardFilters`, `people` and `milestones` are additive in the same way; a newer Timber always sets
+`projectStatus`, `personFields`, `unblockedPartial`, `boardFilters`, `people`, `milestone` and
+`milestones`, as `null`, `{}`, `false`, `[]`, `[]`, `null` and `[]` when they do not apply. A consumer must
+treat a missing `blocked` as unknown (`null`), and a missing `milestone` as
+unknown too, not as "no milestone".
 
 The saved filter lists `filters` and `filter <id>`, with `filter --sprint` and
 the record's `filter` and `filters` fields, were removed in favour of
@@ -1523,6 +1539,8 @@ Each list reads:
 | `open --status` | Open issues of the selected remote's repository whose `[github].project` item has that Status, newest first | The same query with `status = "<name>"` added | The same, keeping issues whose workflow state has that name |
 | `board-filters` | `not-configured` | The custom filters of `[jira].board`, in board order | `not-configured` |
 | `people` | The selected remote repository's assignees | The users Jira allows as assignees in `[jira].project` | The members of `[linear].team` |
+| `milestones` | The selected remote repository's open milestones | The unreleased versions of `[jira].project` | The open projects of `[linear].team` |
+| `sprint`, `assigned` or `open` with `--milestone` | The same list, keeping issues in that milestone, or without one for `none` | The same query with `fixVersion = <id>` or `fixVersion is EMPTY` added | The same list, keeping issues in that project, or without one |
 | `sprint`, `assigned` or `open` with `--board-filter` | `not-configured` | The issues of `[jira].board` matching every ticked filter and the list's own part | `not-configured` |
 | `search` | Issue `12` in any state for `12` or `#12`, then open issues whose number starts with `12`, then open issues whose titles contain every word, also as part of a word | Jira's issue picker, which matches key prefixes such as `ENG-4` and title words; an exact key comes first | The exact key, then Linear's issue search |
 
@@ -1553,13 +1571,16 @@ team = "ENG"           # needed for sprint and open; narrows assigned and search
   no iteration field, or, for `open --status` on GitHub, `[github].project` is
   unset or its project has no single select field named `Status`. It also means
   `board-filters` or `--board-filter` on GitHub or Linear, which have no board
-  custom filters Timber reads, or without `[jira].board`, and `people` on
-  Jira without `[jira].project` or on Linear without `[linear].team`. Timber reads no login and contacts nothing when a
+  custom filters Timber reads, or without `[jira].board`, and `people` and
+  `milestones` on Jira without `[jira].project` or on Linear without
+  `[linear].team`. Timber reads no login and contacts nothing when a
   setting is missing. Hide the list or show a quiet reason.
 - `not-found` means the configured board, project, milestone or team does not
   exist or is hidden from this login, that the tracker does not know the
-  `--status` name, see [Open issues in a status](#open-issues-in-a-status), or
-  that `[jira].board` has no custom filter with a `--board-filter` ID.
+  `--status` name, see [Open issues in a status](#open-issues-in-a-status),
+  that `[jira].board` has no custom filter with a `--board-filter` ID, or that
+  the tracker refused a `--milestone` ID it does not know; see
+  [Milestones](#milestones).
 - `sign-in-needed`, `offline`, `forbidden` and `failed` mean what they mean for
   `__app-issue`, with the same logins. A GitHub project also needs
   the `read:project` scope; without it the reason is `forbidden`. `failed`
@@ -1577,7 +1598,9 @@ team = "ENG"           # needed for sprint and open; narrows assigned and search
   `board-filters`, and any of `--limit`, `--assigned`, `--label`, `--status`,
   `--person-field` and `--unblocked` with `board-filters`. For `people` it
   covers text and any of `--limit`, `--assigned`, `--label`, `--status`,
-  `--person-field`, `--unblocked` and `--board-filter`.
+  `--person-field`, `--unblocked`, `--board-filter` and `--milestone`, and
+  `milestones` refuses the same. For milestones it also covers `--milestone`
+  with `search`, and an ID in the wrong shape for the tracker.
 - `worktree` is set when a registered worktree's saved issue link names the
   same issue: the same repository and number for GitHub, the same site and key
   for Jira, the same key for Linear. Invalid or stale links count as no link.
@@ -1847,6 +1870,90 @@ does not exist or is hidden is `not-found`.
 A record with `query: null` and `reason: "failed"` for `people` means the
 Timber is older than this list; an app should then offer only the signed-in
 account.
+
+### Milestones
+
+One idea of a milestone across trackers: a GitHub milestone, a Jira fix
+version or a Linear project. Jira epics are not milestones here. Every listed
+issue, on every query, carries `milestone: { id, name }`, or `null` when it has
+none. It is also `null` when the tracker left it out or sent it in a shape
+Timber does not know; that never fails the list. `id` is what `--milestone`
+takes:
+
+| Tracker | `milestone` | `id` |
+| --- | --- | --- |
+| GitHub | The issue's milestone | Its number in the issue's own repository, as text, such as `"3"`; `url` says which repository |
+| Jira | One of the issue's fix versions, read with the list itself | The version ID, such as `"10042"` |
+| Linear | The issue's project, read with the list itself | The project ID, a lowercase UUID |
+
+A Jira issue can have several fix versions. `milestone` is the unreleased,
+unarchived one with the earliest release date; one without a date comes after
+dated ones, and Jira's order breaks ties. When every one is released or
+archived, it is the first in Jira's order. `--milestone <id>` matches an issue
+that has that version among several, so a listed issue's `milestone` can name
+another of its versions.
+
+`timber __app-issues milestones` lists the open milestones in `milestones`, as
+`{ id, name, dueOn, openIssues }`, each once, sorted by due date with undated
+ones last, then by name without case, then by `id`. `issues` is empty and
+`sprint` is null. A tracker with none is `found` with `milestones: []`.
+
+| Tracker | Reads | `dueOn` | `openIssues` | Cut off |
+| --- | --- | --- | --- | --- |
+| GitHub | `GET /repos/<owner>/<repo>/milestones?state=open` of the selected remote, 100 a page, up to 5 pages | The UTC date of `due_on` | GitHub's own `open_issues`, which may also count open pull requests in the milestone; not yet checked on a milestone holding one | More than 500 milestones |
+| Jira | `GET /rest/api/3/project/<[jira].project>/version?status=unreleased&expand=issuesstatus`, 50 a page, up to 20 pages; archived versions are left out | `releaseDate` | The version's issues not in the done category (`unmapped`, `toDo` and `inProgress`); null when Jira leaves the counts out | More than 1,000 versions |
+| Linear | The projects of `[linear].team` whose status is not completed or canceled, 100 a page, up to 5 pages | `targetDate` | The team's issues in the project that are not closed, counted from up to 1,000 of the team's open issues in any project; null for every project when there are more | More than 500 projects |
+
+`milestones` needs `[jira].project` on Jira and `[linear].team` on Linear;
+without them the reason is `not-configured`, with no login read and nothing
+contacted. On GitHub a remote that is not on github.com is `failed`. A login
+that may not list them is `sign-in-needed` or `forbidden`; a repository,
+project or team that does not exist or is hidden is `not-found`. An answer
+Timber cannot read is `failed`. `milestones` takes no text and refuses
+`--limit`, `--assigned`, `--label`, `--status`, `--person-field`,
+`--unblocked`, `--board-filter` and `--milestone`.
+
+`--milestone <id>` narrows `sprint` (also with `--assigned`), `assigned` and
+`open` to the issues in one milestone, and `--milestone none` to the issues in
+none. When given twice, the last one counts. It combines with every other
+option of those lists. `search` refuses it. The ID is checked before any login
+is read or tracker contacted: on GitHub a whole number from 1 to 10 digits, on
+Jira a whole number from 1 to 18 digits, and on Linear a lowercase UUID;
+another shape is `failed`.
+
+- GitHub: `assigned`, `open` and `open --label` pass it as the issues API's
+  `milestone` filter. A number the repository does not have makes GitHub
+  answer 422, which is `not-found`; GitHub's text is never shown. A sprint
+  read from `[github].milestone` keeps its issues only when `--milestone`
+  names that milestone, and is `found` with no issues otherwise, with no
+  issue request. A project iteration and `open --status` filter the
+  project's items themselves: a number matches only issues of the selected
+  remote's repository, since numbers belong to a repository, and `none` matches
+  issues GitHub says have no milestone, from any repository. An issue whose
+  milestone Timber cannot read matches neither.
+- Jira: `fixVersion = <id>` or `fixVersion is EMPTY` is added to the list's
+  query, before `statusCategory != Done` and the `ORDER BY` clause; a saved
+  `[jira].sprint_jql` is wrapped in parentheses and keeps its own `ORDER BY`
+  last, and a list with `--board-filter` adds it to the list's own part. When
+  Jira rejects the query and its error names the `fixVersion` field, as for a
+  version ID it does not know, the reason is `not-found`; Jira's text is only
+  matched, never shown, and outside English it is `failed` instead.
+- Linear: `project: { id: { eq: <id> } }` or `project: { null: true }` is
+  added to the issue filter, sent as a GraphQL variable. A project ID Linear
+  does not know lists no issues.
+
+A list narrowed by `--milestone` with no issue is `found` with `issues: []`,
+not `none`, since an empty milestone is ordinary; `none` still means no
+current sprint. On GitHub, `milestones` and `--milestone` on `open` and
+`assigned`, by number, by `none` and with an unknown number, have been tested
+against a real repository without due dates; project items and `due_on` only
+against GitHub's documented shapes. The Jira and Linear reads have been tested
+against their documented shapes, not yet against a real site or workspace.
+
+A record with `query: null` and `reason: "failed"` for `milestones` means the
+Timber is older than this list, and a Timber older than `--milestone` rejects
+it as an unknown option, with no record; an app should then hide its milestone
+filter.
 
 ### Person fields
 
