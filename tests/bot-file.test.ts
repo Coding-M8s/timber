@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { BOT_PLACEHOLDERS, botNameError, parseBotFile, type BotSettings } from "../src/bots/file";
+import { loadBotFile } from "../src/bots/load";
+import { discoverRepository } from "../src/git/repository";
+import { withRepository } from "./helpers/git";
 import { BOT_TEMPLATES, botTemplateText } from "../src/bots/templates";
 
 const ESC = String.fromCharCode(0x1b);
@@ -31,6 +36,7 @@ test("a minimal bot gets every default", () => {
       pr: { status: null, fields: {}, comment: null },
       done: { status: null, fields: {}, comment: null },
     },
+    slack: null,
     instructions: "Do the work.",
   });
 });
@@ -184,7 +190,7 @@ test("a file without front matter lines is an error", () => {
 });
 
 test("every template parses", () => {
-  const levels: Record<string, string> = {};
+  const levels: Record<string, string | null> = {};
   for (const template of BOT_TEMPLATES) {
     const result = parseBotFile(template, botTemplateText(template));
     expect([template, result.ok ? null : result.error]).toEqual([template, null]);
@@ -234,5 +240,96 @@ test("an unknown placeholder error is cut short", () => {
 
 test("a top-level unknown key names the settings in plain words", () => {
   expect(error("level: start\ntrigger:\n  label: x\nlevle: pr")).toBe(
-    'Unknown key "levle" in the settings. Use level, trigger, claim, agent, workflow, cap, every, draft, tracker, columns, fields, comment.');
+    'Unknown key "levle" in the settings. Use level, trigger, claim, agent, workflow, cap, every, draft, tracker, columns, fields, comment, slack.');
+});
+
+const SLACK = [
+  "slack:",
+  "  mode: issue",
+  "  app: A0456KLMN",
+  "  owner: U012ABCDE",
+  "  channels: [C0123SECR]",
+  "  callers:",
+  "    - U012ABCDE",
+  "    - B034FGHIJ",
+].join("\n");
+const TRIGGERED = "level: start\ntrigger:\n  label: bot:bug\n";
+const ANSWER = "slack:\n  mode: answer\n  callers: [U012ABCDE]";
+
+test("a full slack block parses, with direct defaulting to true", () => {
+  expect(settings(TRIGGERED + SLACK).slack).toEqual({ mode: "issue", app: "A0456KLMN", owner: "U012ABCDE",
+    channels: ["C0123SECR"], direct: true, callers: ["U012ABCDE", "B034FGHIJ"] });
+  expect(settings(TRIGGERED + SLACK + "\n  direct: false").slack?.direct).toBe(false);
+});
+
+test("app, owner, channels, and direct are optional; mode and callers are not", () => {
+  expect(settings(TRIGGERED + "slack:\n  mode: issue\n  callers: [W0123456789A]").slack)
+    .toEqual({ mode: "issue", app: null, owner: null, channels: null, direct: true, callers: ["W0123456789A"] });
+  expect(error(TRIGGERED + "slack:\n  callers: [U012ABCDE]")).toBe("slack.mode is required: issue, answer.");
+  expect(error(TRIGGERED + "slack:\n  mode: chat\n  callers: [U012ABCDE]")).toBe("slack.mode must be one of issue, answer.");
+  expect(error(TRIGGERED + "slack:\n  mode: issue")).toContain("slack.callers is required");
+});
+
+test("an issue bot at level notify is an error", () => {
+  expect(error("level: notify\ntrigger:\n  label: x\n" + SLACK)).toBe("slack.mode issue needs level stage, start, or pr.");
+});
+
+test("an answer bot needs no trigger, level, or claim", () => {
+  const bot = settings(ANSWER + "\nagent: Claude Code");
+  expect(bot).toMatchObject({ level: null, trigger: null, claim: { kind: "none" }, agent: "Claude Code", workflow: null, tracker: null,
+    slack: { mode: "answer", callers: ["U012ABCDE"], direct: true, channels: null } });
+  expect(error(ANSWER, "")).toBe("An answer bot needs instructions after the closing --- line.");
+});
+
+test("an answer bot that sets level, trigger, claim, or another issue setting is an error naming it", () => {
+  expect(error("level: start\n" + ANSWER)).toBe("An answer bot answers in Slack and takes no issue; remove level.");
+  for (const extra of ["trigger:\n  label: x", "claim: none", "workflow: review", "cap: 2", "every: 5m", "draft: true", "tracker: jira",
+    "columns:\n  claimed: Doing", "fields:\n  claimed: { A: b }", "comment:\n  claimed: hi"])
+    expect(error(ANSWER + "\n" + extra)).toBe(`An answer bot answers in Slack and takes no issue; remove ${extra.split(":")[0]}.`);
+});
+
+test("bad callers are errors naming the value", () => {
+  expect(error(TRIGGERED + "slack:\n  mode: issue\n  callers: []")).toBe("slack.callers must name at least one caller.");
+  expect(error(TRIGGERED + "slack:\n  mode: issue\n  callers: [u012abcde]")).toContain('"u012abcde"');
+  expect(error(TRIGGERED + "slack:\n  mode: issue\n  callers: [U012ABCDE, U012ABCDE]")).toBe('slack.callers names "U012ABCDE" twice.');
+  expect(error(TRIGGERED + "slack:\n  mode: issue\n  callers: U012ABCDE")).toContain("slack.callers must be a list");
+  expect(error(TRIGGERED + "slack:\n  mode: issue\n  callers: [C0123SECR]")).toContain('"C0123SECR"');
+  const many = Array.from({ length: 51 }, (_, index) => `U${String(index).padStart(8, "0")}`).join(", ");
+  expect(error(TRIGGERED + `slack:\n  mode: issue\n  callers: [${many}]`)).toBe("slack.callers names more than 50 callers.");
+  expect(settings(TRIGGERED + `slack:\n  mode: issue\n  callers: [${many.split(", ").slice(0, 50).join(", ")}]`).slack?.callers).toHaveLength(50);
+  expect(error(TRIGGERED + "slack:\n  mode: issue\n  callers: [U0123456789AB]")).toBe(
+    'slack.callers holds "U0123456789AB", which is not a member ID (U or W) or bot ID (B), followed by 8 to 11 uppercase letters or digits.');
+  expect(error(TRIGGERED + "slack:\n  mode: issue\n  callers: [123456789]")).toContain("slack.callers must hold text");
+  expect(error(TRIGGERED + "slack: true")).toBe("slack must be a mapping.");
+});
+
+test("bad channels, app, owner, or direct are errors", () => {
+  const block = (line: string) => TRIGGERED + `slack:\n  mode: issue\n  callers: [U012ABCDE]\n  ${line}`;
+  expect(error(block("channels: [D0123]"))).toContain('slack.channels holds "D0123"');
+  expect(error(block("channels: [D0123ABCD]"))).toContain('slack.channels holds "D0123ABCD"');
+  expect(error(block("channels: [C0123SEC]"))).toContain('"C0123SEC"');
+  expect(error(block("channels: []"))).toContain("slack.channels cannot be empty");
+  expect(settings(block("channels: [G0123SECRET1]")).slack?.channels).toEqual(["G0123SECRET1"]);
+  expect(error(block("app: B034FGHIJ"))).toContain('slack.app holds "B034FGHIJ"');
+  expect(error(block("owner: B034FGHIJ"))).toContain('slack.owner holds "B034FGHIJ"');
+  expect(error(block("direct: yes"))).toBe("slack.direct must be true or false.");
+  expect(error(block("team: T012ABCDE"))).toContain('Unknown key "team" in slack.');
+  expect(error(block("channels: [C0123SECR, C0123SECR]"))).toBe('slack.channels names "C0123SECR" twice.');
+  expect(error(block("app:"))).toBe("slack.app must hold text: an app ID (A, then 8 to 11 uppercase letters or digits).");
+  expect(error(block("channels:"))).toBe("slack.channels must be a list, each a channel ID (C or G, then 8 to 11 uppercase letters or digits).");
+});
+
+test("changing only slack.callers changes the digest", async () => {
+  await withRepository(async primary => {
+    const repository = await discoverRepository(primary);
+    await mkdir(join(primary, ".timber", "bots"), { recursive: true });
+    const write = (callers: string) => writeFile(join(primary, ".timber", "bots", "demo.md"), file(TRIGGERED + SLACK.replace("    - B034FGHIJ", callers)));
+    await write("    - B034FGHIJ");
+    const before = await loadBotFile(repository, "demo");
+    await write("    - B034FGHIK");
+    const after = await loadBotFile(repository, "demo");
+    expect([before.error, after.error]).toEqual([null, null]);
+    expect(after.settings?.slack?.callers).toEqual(["U012ABCDE", "B034FGHIK"]);
+    expect(after.digest).not.toBe(before.digest);
+  });
 });

@@ -37,6 +37,15 @@ fields:                 # optional field writes on events
   pr: { Changes: "Draft PR {pr.url}" }
 comment:                # optional comments on events
   claimed: "Picked up by {bot} on {machine}."
+slack:                  # optional; how the bot behaves in Slack
+  mode: issue           # issue | answer
+  app: A0456KLMN        # written by the app's Connect Slack
+  owner: U012ABCDE      # written by Connect Slack
+  channels: [C0123SECR] # optional; any channel the bot is in otherwise
+  direct: true          # optional; take direct messages
+  callers:              # who may call the bot, 1 to 50
+    - U012ABCDE
+    - B034FGHIJ
 ---
 You fix small bugs. Reproduce with a failing test first.
 ```
@@ -51,8 +60,8 @@ only one of them.
 
 | Key | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `level` | yes | | `notify`, `stage`, `start`, or `pr` |
-| `trigger` | yes | | `label`, `column`, or both (both must hold); `field` only narrows |
+| `level` | yes, except an answer bot | | `notify`, `stage`, `start`, or `pr` |
+| `trigger` | yes, except an answer bot | | `label`, `column`, or both (both must hold); `field` only narrows |
 | `claim` | no | `assignee`; `none` for `notify` | How the bot marks an issue as taken |
 | `agent` | no | the default agent | An agent name from the app's settings |
 | `workflow` | no | none | A workflow name: lowercase letters, digits, `-`, `_` |
@@ -63,6 +72,7 @@ only one of them.
 | `columns` | no | none | Status to move to on `claimed`, `pr`, or `done` |
 | `fields` | no | none | Fields to set on each event, at most 20 per event |
 | `comment` | no | none | A comment to add on each event |
+| `slack` | no | none | How the bot behaves in Slack and who may call it; see [Slack](#slack) |
 
 - A `column` is the tracker's status name: the Jira status, the Linear state,
   or the Status field of the GitHub Project Timber reads.
@@ -82,6 +92,35 @@ only one of them.
   `comment`.
 - A claim label cannot be the trigger label, and a claim field cannot be the
   trigger field, since every claimed issue would then stop matching.
+
+## Slack
+
+A bot that uses Slack has its own Slack app, owned by one person, and a
+`slack` block:
+
+| Key | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `mode` | yes | | `issue`: a Slack message becomes a tracker issue the bot takes and works at its level. `answer`: an agent answers in the Slack thread, with no issue and no worktree |
+| `app` | no | none | The Slack app's ID, written by the app's Connect Slack |
+| `owner` | no | none | The app owner's member ID, written by Connect Slack |
+| `channels` | no | any channel the bot is in | Channel IDs the bot listens in; an empty list is invalid |
+| `direct` | no | `true` | Whether the bot takes direct messages |
+| `callers` | yes | | Member IDs (people) and bot IDs (other apps) that may call the bot, 1 to 50, no duplicates |
+
+Slack IDs are a prefix letter followed by 8 to 11 uppercase letters or
+digits: a member ID starts with `U` or `W`, a bot ID with `B`, a channel ID
+with `C` or `G`, and an app ID with `A`. Anything else, such as `u012abcde` or
+a direct message channel `D0123ABCD`, makes the file invalid, and the error
+names the value.
+
+- `mode: issue` keeps every other rule: `level` and `trigger` are required,
+  and the level must be `stage`, `start`, or `pr`, not `notify`.
+- An `answer` bot has no `level`, `trigger`, or `claim`. Besides `slack`, it
+  may only set `agent`, and it needs instructions. `__app-bot check`, `take`,
+  and `verify` refuse it. Any other key, such as
+  `level`, `workflow`, `cap`, or `columns`, makes the file invalid, naming it.
+- The block is part of the file, so changing it, even one caller, changes the
+  digest and the bot waits for approval again.
 
 ## Placeholders
 
@@ -104,8 +143,11 @@ than guesses, because a bot runs unattended:
 - a control or invisible character (an escape sequence, a bidirectional
   override) anywhere in the settings or instructions; instructions, comments,
   and field values may hold line breaks and tabs;
-- no instructions at `stage`, `start`, or `pr` (only a `notify` bot may have
-  an empty body);
+- no instructions at `stage`, `start`, or `pr`, or for an answer bot (only a
+  `notify` bot may have an empty body);
+- a `slack` block with a bad ID, no callers or more than 50, a caller or
+  channel named twice, `mode: issue` at level `notify`, or an answer bot with
+  any key besides `slack` and `agent`;
 - instructions over 10,000 characters, a comment or field value over 4,000, a
   label, status, or field name over 100, a field name with `=`, or one field
   named twice on an event;

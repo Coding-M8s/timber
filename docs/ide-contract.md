@@ -43,7 +43,7 @@ timber __app-arena tools
 timber __app-arena models '<tool>'
 timber __app-arena list
 timber __app-arena launch '<arena>' --attempt '<label>'
-timber __app-bot list
+timber __app-bot list [--with-answer-bots]
 timber __app-bot new -- '<template>' '<name>'
 timber __app-bot verify -- '<name>' '/absolute/worktree path'
 timber __app-bot check --skip '<key>' -- '<name>'
@@ -2882,15 +2882,23 @@ that writes the tracker or creates a branch and worktree.
 
 ### Listing bots
 
-`timber __app-bot list` prints one `BotListRecord` plus newline to stdout. It
-exits 0 when the bots folder could be read, including when some bot files are
-invalid, and 1 only when the outcome is `failed`; the record is printed in both
-cases. It writes nothing.
+`timber __app-bot list [--with-answer-bots]` prints one `BotListRecord` plus
+newline to stdout. It exits 0 when the bots folder could be read, including
+when some bot files are invalid, and 1 only when the outcome is `failed`; the
+record is printed in both cases. It writes nothing.
+
+Without `--with-answer-bots`, valid answer bots (`slack.mode` `answer`, which
+have `level: null` and `trigger: null`) are left out, so readers that require
+both keep working. With it, they are listed. Invalid entries are always
+listed. A Timber older than the flag fails with `error: unknown option
+'--with-answer-bots'` on stderr; read `features` from a plain `list` first and
+pass the flag only when it names `slack`.
 
 ```ts
 type BotListRecord = {
   schemaVersion: 1;
   outcome: "found" | "failed"; // failed: no repository, or .timber/bots could not be read
+  features: string[];          // bot file features this Timber reads, also when failed: "slack"; ignore unknown names; absent before slack
   bots: BotEntry[];            // sorted by name; empty when failed or when there is no folder
   diagnostic: string | null;   // terminal-safe text, not a stable code; non-null only when failed
 };
@@ -2901,13 +2909,13 @@ type BotEntry =
 
 type BotSettings = {
   name: string;                            // the file name without .md
-  level: "notify" | "stage" | "start" | "pr";
+  level: "notify" | "stage" | "start" | "pr" | null; // null only for an answer bot
   trigger: {
     label: string | null;
     status: string | null;                 // the file's trigger.column
     personField: { name: string } | null;  // the file's trigger.field; its value is always me
-  };                                       // label or status, or both, is non-null
-  claim: { kind: "assignee" } | { kind: "label"; label: string } | { kind: "field"; field: string } | { kind: "none" };
+  } | null;                                // label or status, or both, is non-null; null only for an answer bot
+  claim: { kind: "assignee" } | { kind: "label"; label: string } | { kind: "field"; field: string } | { kind: "none" }; // none for an answer bot
   agent: string | null;                    // null: the default agent rule
   workflow: string | null;
   cap: number;                             // 1 to 10, default 2
@@ -2919,9 +2927,28 @@ type BotSettings = {
     fields: Record<string, string>;        // the file's fields.<event>; {} when none
     comment: string | null;                // the file's comment.<event>
   }>;                                      // all three events are always present
+  slack: BotSlack | null;                  // the file's slack block; null when it has none
   instructions: string;                    // the body, without leading blank lines or trailing white space
 };
+
+type BotSlack = {
+  mode: "issue" | "answer";
+  app: string | null;                      // the Slack app's ID (A...); null until Connect Slack writes it
+  owner: string | null;                    // the owner's member ID (U... or W...); null until Connect Slack writes it
+  channels: string[] | null;               // channel IDs (C... or G...); null: any channel the bot is in
+  direct: boolean;                         // takes direct messages; default true
+  callers: string[];                       // 1 to 50 member IDs (U... or W...) and bot IDs (B...)
+};
 ```
+
+- An answer bot (`slack.mode` `answer`) answers in the Slack thread: no issue,
+  no worktree. Its `level` and `trigger` are `null`, `claim` is `none`,
+  `workflow` and `tracker` are `null`, `cap`, `everyMs`, and `draft` hold
+  their defaults, and its events write nothing; only `agent`, `slack`, and
+  `instructions` come from the file. `check`, `take`, and `verify` refuse it. An `issue`
+  bot has every setting of an ordinary bot and its level is never `notify`.
+- Slack IDs are a prefix letter and 8 to 11 uppercase letters or digits. The
+  `slack` block is part of the file, so `digest` covers it.
 
 - `path` is absolute. `digest` is the lowercase hex SHA-256 of the file's exact
   bytes, the same bytes `settings` came from; it is `""` when the file could

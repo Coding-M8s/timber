@@ -28,7 +28,7 @@ export type { BotVerifyServices } from "../bots/verify";
 export type { BotTakeServices } from "../bots/take";
 
 /** Options of `__app-bot`; each applies to one action only. */
-export interface AppBotOptions { skip?: string[]; digest?: string; workflowDigest?: string }
+export interface AppBotOptions { skip?: string[]; digest?: string; workflowDigest?: string; withAnswerBots?: boolean }
 
 export const defaultAppBotServices = (env: NodeJS.ProcessEnv = process.env): AppBotServices => ({
   discoverRepository: cwd => discoverRepository(cwd),
@@ -85,11 +85,12 @@ export async function runAppBot(
   verify: () => BotVerifyServices = () => defaultBotVerifyServices(), extras: AppBotExtras = {},
 ): Promise<number> {
   const options = extras.options ?? {};
-  const allowed: Record<string, (keyof AppBotOptions)[]> = { check: ["skip"], take: ["digest", "workflowDigest"] };
+  const allowed: Record<string, (keyof AppBotOptions)[]> = { list: ["withAnswerBots"], check: ["skip"], take: ["digest", "workflowDigest"] };
+  const flags: Partial<Record<keyof AppBotOptions, string>> = { workflowDigest: "workflow-digest", withAnswerBots: "with-answer-bots" };
   const given = (Object.keys(options) as (keyof AppBotOptions)[]).filter(key => options[key] !== undefined);
   const stray = given.find(key => !(allowed[action] ?? []).includes(key));
   if (stray !== undefined) {
-    throw new Error(`__app-bot ${action} does not take --${stray === "workflowDigest" ? "workflow-digest" : stray}.`);
+    throw new Error(`__app-bot ${action} does not take --${flags[stray] ?? stray}.`);
   }
   const print = (record: { outcome: string }) => {
     context.io.stdout(JSON.stringify(record) + "\n");
@@ -97,7 +98,7 @@ export async function runAppBot(
   };
   if (action === "list") {
     if (operands.length > 0) throw new Error("__app-bot list takes no arguments.");
-    return print(await readAppBotList(context.cwd, services));
+    return print(await readAppBotList(context.cwd, services, { withAnswerBots: options.withAnswerBots === true }));
   }
   if (action === "new") {
     if (operands.length !== 2) throw new Error("Use __app-bot new <template> <name>.");

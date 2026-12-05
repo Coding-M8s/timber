@@ -8,7 +8,7 @@ import { planAssignment, type AssignTarget } from "../issue-assignment";
 import { generateTicketBranch } from "../jira/branch";
 import type { CreateWorktreeRequest, RepositoryConfig, RepositoryContext, TrackerUser, ValidatedBase, Worktree } from "../types";
 import { selectWorkflow } from "../workflow";
-import { BOT_PLACEHOLDER_PATTERN, botNameError, type BotSettings } from "./file";
+import { BOT_PLACEHOLDER_PATTERN, botNameError, type TriggeredBotSettings } from "./file";
 import { BotFailure, botBlocked, botListOptions, botTracker, botWorkflowDigest, checkBotTracker, checkedKey, isClaimed, matchesField, namedBot } from "./check";
 import { cleanLine } from "./text";
 
@@ -60,7 +60,7 @@ export function fillPlaceholders(text: string, values: Record<string, string>): 
 }
 
 /** The `claimed` event as update options; null when it writes nothing. A comment left blank once filled is dropped. */
-function claimedEvent(settings: BotSettings, tracker: LinkedTracker, values: Record<string, string>): IssueUpdateOptions | null {
+function claimedEvent(settings: TriggeredBotSettings, tracker: LinkedTracker, values: Record<string, string>): IssueUpdateOptions | null {
   const event = settings.events.claimed;
   const comment = event.comment === null ? null : fillPlaceholders(event.comment, values);
   const fields = Object.entries(event.fields).map(([name, value]) => `${name}=${fillPlaceholders(value, values)}`);
@@ -77,7 +77,7 @@ function updateServices(services: BotTakeServices): IssueUpdateServices {
 }
 
 /** The issue take read again, while it may go on to the claim check; otherwise why it must not claim it. */
-function takeable(list: AppIssuesRecord, key: string, settings: BotSettings): ListedIssue | BotFailure {
+function takeable(list: AppIssuesRecord, key: string, settings: TriggeredBotSettings): ListedIssue | BotFailure {
   const issue = list.issues.find(value => value.key.toUpperCase() === key);
   if (issue === undefined || issue.status.category === "closed" || !matchesField(issue, settings)) {
     return new BotFailure(`The issue no longer matches the bot's trigger${list.truncated ? ", or is not among the newest 100 matching issues" : ""}; nothing was changed.`);
@@ -107,7 +107,7 @@ export async function takeBot(cwd: string, name: string, key: string, options: B
 
   let repository: RepositoryContext;
   let config: RepositoryConfig;
-  let settings: BotSettings;
+  let settings: TriggeredBotSettings;
   let tracker: LinkedTracker;
   try {
     repository = await services.discoverRepository(cwd);

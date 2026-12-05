@@ -156,6 +156,7 @@ export async function verifyBotPullRequest(cwd: string, name: string, input: str
     const bot = (await loadBots(repository)).find(value => value.name === name);
     if (bot === undefined) return failed(new VerifyFailure(`No bot file .timber/bots/${name}.md.`), "");
     if (bot.error !== null) return failed(new VerifyFailure(`The bot file is invalid: ${bot.error}`), "");
+    if (bot.settings.slack?.mode === "answer") return failed(new VerifyFailure(`${name} is an answer bot; it makes no pull request.`), "");
     config = await services.loadConfig(repository);
     tree = await selectWorktree(await services.listWorktreeInventory(repository), input);
   } catch (error) {
