@@ -3,8 +3,9 @@ import { IssueReadFailure, jiraCategories, jiraLogin, json, send, unusable } fro
 import type { IssueStatus, MissingWording } from "../app-issue/trackers";
 import { markdownToAdf } from "../jira/adf";
 import { jiraFields, resolveJiraField } from "../jira/fields";
-import { categoryRank, pickName, written } from "./plan";
-import type { FieldCheck, UpdateContext, UpdatePlan, WriteWording } from "./plan";
+import { NotConfigured } from "../app-issues/lists";
+import { categoryRank, notAsked, pickName, written } from "./plan";
+import type { FieldCheck, PartPlan, UpdateContext, UpdatePlan, WriteWording } from "./plan";
 
 type Login = Awaited<ReturnType<typeof jiraLogin>>;
 
@@ -64,6 +65,96 @@ async function person(ctx: UpdateContext, login: Login, value: string, me: () =>
   return matches.length === 1 ? matches[0]!.accountId : null;
 }
 
+const editWording: WriteWording = {
+  ...issueWording,
+  forbidden: "The Jira login cannot edit this issue; it needs the Edit Issues permission and a write scope.",
+  rejected: "Jira refused the change; the field may not be on the issue's edit screen.",
+};
+const editMeta = z.object({ fields: z.record(z.string(), z.object({
+  allowedValues: z.array(z.object({ id: z.string().min(1), name: z.string() })).optional() })) });
+
+/**
+ * The assignee, priority, sprint and milestone (fix version) parts. Priorities and
+ * versions are those the issue's edit screen allows (`editmeta`); a person must be
+ * one Jira lets this issue be assigned to; the current sprint is the one active
+ * sprint of `[jira].board`.
+ */
+async function boardParts(ctx: UpdateContext, login: Login, key: string, myself: () => Promise<string | null>):
+  Promise<Pick<UpdatePlan, "assignee" | "priority" | "sprint" | "milestone">> {
+  const { input } = ctx;
+  const parts: Pick<UpdatePlan, "assignee" | "priority" | "sprint" | "milestone"> = {
+    assignee: notAsked(), priority: notAsked(), sprint: notAsked(), milestone: notAsked() };
+  const board = ctx.settings.jira.board;
+
+  const assignTo = (accountId: string | null) => () => write(ctx, login, "PUT", `/rest/api/3/issue/${key}/assignee`, { accountId }, {
+    ...issueWording,
+    forbidden: "The Jira login cannot assign this issue; it needs the Assign Issues permission and a write scope.",
+    rejected: "Jira refused the assignee." });
+  if (input.assignee === "none") parts.assignee = { outcome: "ready", name: null, write: assignTo(null) };
+  else if (input.assignee !== null) {
+    const person = input.assignee === "me" ? await myself() : input.assignee;
+    if (person === null) throw unusable("jira");
+    const found = users.safeParse(await get(ctx, login, "/rest/api/3/user/assignable/search", {
+      forbidden: "The Jira login cannot list who can be assigned this issue; it needs the Browse users and groups permission.",
+      notFound: issueWording.notFound }, { issueKey: input.key, accountId: person, maxResults: "50" }));
+    if (!found.success) throw unusable("jira");
+    parts.assignee = found.data.some(user => user.accountId === person && user.active !== false)
+      ? { outcome: "ready", name: person, write: assignTo(person) } : { outcome: "unknown-person", name: person, write: async () => {} };
+  }
+
+  if (input.priority !== null || input.milestone !== null) {
+    const meta = editMeta.safeParse(await get(ctx, login, `/rest/api/3/issue/${key}/editmeta`));
+    if (!meta.success) throw unusable("jira");
+    const allowed = (field: string) => meta.data.fields[field]?.allowedValues;
+    const edit = (fields: Record<string, unknown>) => () => write(ctx, login, "PUT", `/rest/api/3/issue/${key}`, { fields }, editWording);
+    if (input.priority !== null) {
+      const values = allowed("priority");
+      if (values === undefined) throw new IssueReadFailure("failed", "Jira does not let this issue's priority be edited; the Priority field may not be on its edit screen.");
+      const found = pickName(values, input.priority, value => value.name);
+      parts.priority = found === undefined ? { outcome: "unknown-priority", name: input.priority, write: async () => {} }
+        : { outcome: "ready", name: found.name, write: edit({ priority: { id: found.id } }) };
+    }
+    if (input.milestone !== null) {
+      const values = allowed("fixVersions");
+      if (values === undefined) throw new IssueReadFailure("failed", "Jira does not let this issue's fix versions be edited; the Fix versions field may not be on its edit screen.");
+      // A milestone is one fix version, so setting it replaces the others.
+      if (input.milestone === "none") parts.milestone = { outcome: "ready", name: null, write: edit({ fixVersions: [] }) };
+      else {
+        const found = values.find(value => value.id === input.milestone);
+        parts.milestone = found === undefined ? { outcome: "unknown-milestone", name: null, write: async () => {} }
+          : { outcome: "ready", name: found.name, write: edit({ fixVersions: [{ id: found.id }] }) };
+      }
+    }
+  }
+
+  if (input.sprint !== null) {
+    const agile = (path: string) => () => write(ctx, login, "POST", path, { issues: [input.key] }, {
+      ...issueWording,
+      forbidden: "The Jira login cannot change this issue's sprint; it needs the Schedule Issues and Edit Issues permissions and a write scope.",
+      rejected: "Jira refused the sprint change." });
+    if (input.sprint === "none") parts.sprint = { outcome: "ready", name: null, write: agile("/rest/agile/1.0/backlog/issue") };
+    else {
+      const url = new URL(`${login.apiRoot}/rest/agile/1.0/board/${board}/sprint`);
+      url.searchParams.set("state", "active");
+      url.searchParams.set("maxResults", "50");
+      const response = await send("jira", ctx.runtime, url.href, { method: "GET",
+        headers: { Accept: "application/json", Authorization: login.authorization } }, ctx.signal);
+      // Jira answers 400 for a board without sprints, such as a Kanban board.
+      const body = await json("jira", response, status => status === 400, {
+        forbidden: "The Jira login cannot read the board at [jira].board; check its access.",
+        notFound: "Jira has no board with the ID in [jira].board, or it is hidden from this login." });
+      if (response.status === 400) throw new NotConfigured(`Jira board ${board} does not use sprints; set [jira].board to a Scrum board.`);
+      const active = z.object({ values: z.array(z.object({ id: z.number().int().positive(), name: z.string() })) }).safeParse(body);
+      if (!active.success) throw unusable("jira");
+      // Several parallel sprints leave no single current one, so none is picked.
+      const [only, ...others] = active.data.values;
+      parts.sprint = only === undefined || others.length > 0 ? { outcome: "no-sprint", name: null, write: async () => {} }
+        : { outcome: "ready", name: only.name, write: agile(`/rest/agile/1.0/sprint/${only.id}/issue`) };
+    }
+  }
+  return parts;
+}
+
 /**
  * Reads the issue, the transition or status the move needs, and every field and
  * person, then returns the writes. A move goes only through a workflow transition
@@ -71,6 +162,9 @@ async function person(ctx: UpdateContext, login: Login, value: string, me: () =>
  */
 export async function updateJira(ctx: UpdateContext): Promise<UpdatePlan> {
   const { input } = ctx;
+  if (input.sprint !== null && ctx.settings.jira.board === undefined) {
+    throw new NotConfigured("--sprint on Jira moves the issue on the board at [jira].board. Set it to a Scrum board.");
+  }
   const login = await jiraLogin(ctx.jira, ctx.runtime, ctx.signal);
   const key = encodeURIComponent(input.key);
   const read = issue.safeParse(await get(ctx, login, `/rest/api/3/issue/${key}`, issueWording, { fields: "status,project" }));
@@ -108,7 +202,7 @@ export async function updateJira(ctx: UpdateContext): Promise<UpdatePlan> {
         }
       }
       if (target === null) plan = { outcome: "no-transition", name: input.status };
-      else if (categoryRank[category(target.key)] < categoryRank[category(current.statusCategory?.key)]) {
+      else if (!input.anyDirection && categoryRank[category(target.key)] < categoryRank[category(current.statusCategory?.key)]) {
         plan = { outcome: "already-further", name: target.name };
       } else if (reach === undefined) plan = { outcome: "no-transition", name: target.name };
       else {
@@ -120,16 +214,16 @@ export async function updateJira(ctx: UpdateContext): Promise<UpdatePlan> {
 
   const checks: FieldCheck[] = [];
   const values: Record<string, unknown> = {};
+  let me: Promise<string | null> | undefined;
+  const myself = () => me ??= get(ctx, login, "/rest/api/3/myself", { forbidden: "The Jira login cannot read its own account.",
+    notFound: "Jira could not find the signed-in account." }).then(body => {
+    const parsed = account.safeParse(body);
+    return parsed.success ? parsed.data.accountId : null;
+  });
   if (input.fields.length > 0) {
     const definitions = await jiraFields({ runtime: ctx.runtime.fetch, site: login.apiRoot,
       read: () => get(ctx, login, "/rest/api/3/field", fieldWording) })
       .catch(error => { if (error instanceof IssueReadFailure || ctx.signal.aborted) throw error; throw unusable("jira"); });
-    let me: Promise<string | null> | undefined;
-    const myself = () => me ??= get(ctx, login, "/rest/api/3/myself", { forbidden: "The Jira login cannot read its own account.",
-      notFound: "Jira could not find the signed-in account." }).then(body => {
-      const parsed = account.safeParse(body);
-      return parsed.success ? parsed.data.accountId : null;
-    });
     for (const field of input.fields) {
       const found = resolveJiraField(definitions, field.name, projectId);
       // Assignee and reporter are people too, but assigning has its own path and rules.
@@ -154,6 +248,7 @@ export async function updateJira(ctx: UpdateContext): Promise<UpdatePlan> {
 
   return {
     status: plan,
+    ...await boardParts(ctx, login, key, myself),
     fields: checks,
     move: () => write(ctx, login, "POST", `/rest/api/3/issue/${key}/transitions`, { transition: { id: transition } }, {
       ...issueWording,

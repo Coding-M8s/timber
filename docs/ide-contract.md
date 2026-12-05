@@ -1322,9 +1322,9 @@ type IssueDetails = Issue & {  // Issue as above; url is the tracker's address f
   order. GitHub has no categories for them, so the first option is `open`, the
   last `closed` and any between `in-progress`. GitHub without a project: `Open`
   (`open`) and `Closed` (`closed`). Names are spelled as
-  `__app-issue-update --status` matches them, but that command still moves
-  only forward, and on GitHub only through a project's Status: `Open` and
-  `Closed` there are for display.
+  `__app-issue-update --status` matches them. That command moves backward only
+  with `--any-direction`, and on GitHub only through a project's Status: `Open`
+  and `Closed` there are for display.
 - `not-configured` means no tracker was named or configured, or the project
   at `[github].project` has no single select field named Status. A Jira
   repository without `[jira]` is `sign-in-needed`, as for `__app-issue`.
@@ -2050,14 +2050,16 @@ option, as for `--label`.
 
 ## Issue updates for app consumers (experimental v1)
 
-`timber __app-issue-update` changes one tracker issue for a bot: it moves the
-issue to a status, adds and removes labels, sets fields, and adds a comment.
+`timber __app-issue-update` changes one tracker issue for a bot or an issues
+board: it moves the issue to a status, adds and removes labels, sets the
+assignee, priority, sprint and milestone, sets fields, and adds a comment.
 Unlike the other issue commands, it writes to the tracker. It uses Timber's own
 tracker login, so the app never holds a token.
 
 ```sh
-timber __app-issue-update <key> [--tracker github|jira|linear] [--status <name> [--close]]
-  [--add-label <name>]... [--remove-label <name>]... [--field <name>=<value>]... [--comment <text>]
+timber __app-issue-update <key> [--tracker github|jira|linear] [--status <name> [--close] [--any-direction]]
+  [--add-label <name>]... [--remove-label <name>]... [--assignee <person-id>|me|none] [--priority <name>]
+  [--sprint current|none] [--milestone <id>|none] [--field <name>=<value>]... [--comment <text>]
 ```
 
 `<key>` is a GitHub issue number in the selected remote's repository (`12` or
@@ -2084,6 +2086,23 @@ type IssueUpdateRecord = {
   labels: { added: string[]; removed: string[] }; // labels whose change the tracker accepted
   comment: "added" | "not-asked" | "not-attempted";
   fields: { name: string; outcome: "set" | "unknown-field" | "unsupported-type" | "unknown-user" | "not-attempted" }[];
+  assignee: {
+    outcome: "set" | "unknown-person" | "not-asked" | "not-attempted";
+    id: string | null;         // the person ID asked for, me resolved once read; null for none or when not asked
+  };
+  priority: {
+    outcome: "set" | "unknown-priority" | "not-asked" | "not-attempted";
+    name: string | null;       // the tracker's spelling when known, else as given; null when not asked
+  };
+  sprint: {
+    outcome: "set" | "no-sprint" | "not-asked" | "not-attempted";
+    name: string | null;       // the current sprint's name once read; null for none, before the read, or when not asked
+  };
+  milestone: {
+    outcome: "set" | "unknown-milestone" | "not-asked" | "not-attempted";
+    id: string | null;         // the ID as given; null for none or when not asked
+    name: string | null;       // the milestone's name once read
+  };
   reason: "offline" | "sign-in-needed" | "not-configured" | "not-found" | "forbidden" | "failed" | null;
   diagnostic: string | null;   // terminal-safe failure text, not a stable code; non-null only when failed
 };
@@ -2091,26 +2110,39 @@ type IssueUpdateRecord = {
 
 `fields` has one entry per `--field`, in the order given. `not-attempted` means
 the part was asked for but did not run, because something before it failed.
+`assignee`, `priority`, `sprint` and `milestone` are additive v1 fields:
+`schemaVersion` stays 1, and each is `not-asked` when its option is not given.
+A Timber older than them rejects their options as unknown: it exits 1 and
+prints no record, so an app should treat a missing record as "not supported".
 
 **Order.** Timber first reads everything the update needs: the issue, the
-transition or option for the status, each field and person, and the Linear
-label IDs. When the status cannot be reached (`no-transition`) or a field cannot
-be written, nothing is written: the outcome is `failed`, the status or each
-field says why, and the parts that were fine are `not-attempted`. Otherwise it
-writes in the order status, labels, fields, comment. A write that fails stops
+transition or option for the status, each field and person, the Linear label
+IDs, and what the assignee, priority, sprint and milestone need. When the
+status cannot be reached (`no-transition`), a field cannot be written, or the
+assignee, priority, sprint or milestone is `unknown-person`,
+`unknown-priority`, `no-sprint` or `unknown-milestone`, nothing is written:
+the outcome is `failed`, each such part says why, and the parts that were fine
+are `not-attempted`. Otherwise it writes in the order status, labels, assignee,
+priority, sprint, milestone, fields, comment. Without the board options
+(`--any-direction`, `--assignee`, `--priority`, `--sprint`, `--milestone`)
+Timber sends exactly the requests it sent before they existed. A write that fails stops
 the later parts; the record keeps what already ran and marks the rest
 `not-attempted`. When the time limit runs out during a write, the reason is
 `offline` and that write may or may not have been made. Every part but the
 comment can be sent again safely; a comment sent again is added twice, which is
 why it comes last.
 
-**Moves never go backward.** Status categories go open, then in progress, then
-closed (Jira's status categories, Linear's state types; on GitHub an open or
-closed issue).
+**Moves never go backward** unless `--any-direction` is given. Status
+categories go open, then in progress, then closed (Jira's status categories,
+Linear's state types; on GitHub an open or closed issue). Bots rely on this
+rule, so it is the default; an issues board, which has no Undo, passes
+`--any-direction` so a wrong move can be corrected by moving the card back.
+`--any-direction` needs `--status`.
 
 - A status the issue is already in, compared without case, is
-  `already-there`. A status in a lower category than the issue's is
-  `already-further`, for example `In Progress` on a done issue. Neither writes
+  `already-there`. Without `--any-direction`, a status in a lower category
+  than the issue's is `already-further`, for example `In Progress` on a done
+  issue; with it, the move is made like any other. Neither writes
   the status, and neither is a failure: labels, fields and the comment still
   apply.
 - Jira: the move goes through the workflow transition whose target status has
@@ -2118,7 +2150,9 @@ closed issue).
   `GET /rest/api/3/issue/<key>/transitions`; a transition is never forced. When
   no transition reaches the name, Timber looks it up in the project's statuses
   (`GET /rest/api/3/project/<id>/statuses`) to tell `already-further` from
-  `no-transition`; a name the project does not have is `no-transition`.
+  `no-transition`; a name the project does not have is `no-transition`. With
+  `--any-direction` a backward move also goes only through a transition, so
+  a status no transition reaches is `no-transition`.
   A transition whose screen needs a field, such as a resolution, is refused
   by Jira and fails as `failed`.
 - GitHub: the Status field of the project in `[github].project`, as for
@@ -2128,8 +2162,11 @@ closed issue).
   the project is added to it. Setting the Status never closes an issue; pass
   `--close` with the bot's done status, and Timber closes the issue (as
   completed) before setting the Status. A closed issue is `already-further`
-  for any status without `--close`. When setting the Status fails after the
-  close, the diagnostic says the issue was closed. `--close` needs `--status`
+  for any status without `--close`, unless `--any-direction` is given: then
+  Timber reopens the issue (`state_reason` `reopened`) before setting the
+  Status, so the card and the issue agree. A closed issue already in the
+  Status stays closed (`already-there`). When setting the Status fails after
+  the close or reopen, the diagnostic says the issue was closed or reopened. `--close` needs `--status`
   (so it needs `[github].project` too), and Jira and Linear ignore it, since
   their done statuses close the issue. Changing Projects needs the `project` scope (`gh auth refresh -s project`);
   without it the reason is `forbidden`.
@@ -2149,6 +2186,82 @@ a label the issue does not carry counts as removed.
   Timber never creates one, and an unknown name fails (`failed`) before any
   write. A team's label comes before a workspace label of the same name.
   Added and removed in one `issueUpdate`.
+
+**Assignee.** `--assignee` replaces whoever is assigned with one person, or
+with nobody for `none`. The value is `me` (the signed-in account), `none`, or
+an `id` from [`__app-issues people`](#assignable-people): a GitHub login, a
+Jira account ID or a Linear user ID (a lowercase UUID). Its shape is checked
+before any login is read or tracker contacted. A person the tracker would not
+take is `unknown-person`, and nothing is written.
+
+- GitHub: `me` is read with `GET /user`. The person is checked with
+  `GET /repos/<owner>/<repo>/assignees/<login>`, then set with one
+  `PATCH` of the issue's `assignees`, which removes everyone else. GitHub can
+  drop an assignee without saying so, so an answer that does not list exactly
+  the person (or nobody, for `none`) fails as `failed`.
+- Jira: `me` is `GET /rest/api/3/myself`. The person must be one
+  `GET /rest/api/3/user/assignable/search?issueKey=<key>&accountId=<id>`
+  returns as active; the write is `PUT /rest/api/3/issue/<key>/assignee`,
+  with a null account ID for `none`. It needs the Assign Issues permission.
+- Linear: `me` is the viewer. The person must be an active member of the
+  issue's team, as `__app-issues people` lists the members of
+  `[linear].team`; the write sets `assigneeId`, or clears it for `none`.
+
+**Priority.** `--priority <name>` takes a name with the label rules,
+compared exactly, then without case. It round-trips with the priority
+[`__app-issue --details`](#issue-details) reports. A name the tracker does not
+have is `unknown-priority`, and nothing is written. There is no `none`.
+
+- GitHub: the field named Priority on `[github].project`, single select (an
+  option's name) or text (any name, set as given). Without `[github].project`,
+  or without such a field, the reason is `not-configured`; without the
+  setting no login is read and nothing is contacted. An issue not on the
+  project is added to it, once for Status, Priority and the iteration together.
+- Jira: one of the priorities the issue's edit screen allows
+  (`GET /rest/api/3/issue/<key>/editmeta`), set with an edit. An edit screen
+  without Priority fails as `failed`.
+- Linear: one of `issuePriorityValues` by label, such as `No priority`,
+  `Urgent`, `High`, `Medium` or `Low`.
+
+**Sprint.** `--sprint current` puts the issue in the current sprint;
+`--sprint none` takes it out of every sprint. No current sprint is
+`no-sprint`, and nothing is written. `name` is the sprint's name, as
+[`__app-issues sprint`](#issue-lists-for-app-consumers-experimental-v1) names
+it.
+
+- GitHub: the first iteration field of `[github].project`, as
+  `__app-issues sprint` reads it: `current` sets the iteration whose dates
+  include today, and `none` clears the field (an issue not on the project is
+  left alone). Without `[github].project` or an iteration field the reason is
+  `not-configured`; a sprint read from `[github].milestone` cannot be set,
+  since `--milestone` sets milestones.
+- Jira: the active sprints of `[jira].board`. `current` needs exactly one;
+  with none, or several parallel ones, it is `no-sprint`, since Timber never
+  picks one. It is set with `POST /rest/agile/1.0/sprint/<id>/issue`;
+  `none` moves the issue to the backlog with
+  `POST /rest/agile/1.0/backlog/issue`. Without `[jira].board` (also with
+  `[jira].sprint_jql`) the reason is `not-configured`, with no login read and
+  nothing contacted. For `current`, a board without sprints, such as a Kanban
+  board, is `not-configured` too; `none` does not read the board. It needs
+  the Schedule Issues permission.
+- Linear: the active cycle of the issue's team, set as `cycleId`; `none`
+  clears it.
+
+**Milestone.** `--milestone <id>` sets the milestone, and `--milestone none`
+removes it. The ID is one from [`__app-issues milestones`](#milestones), with
+the same shape check before any login is read or tracker contacted. An ID the
+tracker does not have, or that this issue cannot take, is
+`unknown-milestone`, and nothing is written.
+
+- GitHub: the milestone number in the selected remote's repository, checked
+  with `GET /repos/<owner>/<repo>/milestones/<number>` and set with a `PATCH`
+  of the issue's `milestone`. A closed milestone can be set.
+- Jira: a fix version the issue's edit screen allows (`editmeta`), set with
+  an edit. A milestone is one fix version, so setting it replaces every other
+  fix version of the issue, and `none` removes them all. An edit screen
+  without Fix versions fails as `failed`.
+- Linear: a project of the issue's team, set as `projectId`; `none` clears
+  it. A project of other teams only is `unknown-milestone`.
 
 **Fields.** At most 20, each `<name>=<value>`, split at the first `=`. The name
 follows the label rules; the value holds at most 4000 characters, with line
@@ -2187,7 +2300,9 @@ the login; `sign-in-needed`, `offline` and `forbidden` mean what they mean for
 tracker's text is never shown. `failed` also covers invalid input: an unknown
 tracker, a key that is not one for the tracker, a bad name, label, value or
 comment, too many labels or fields, `--field` without `=` (whose text is not echoed in `fields`), `--close`
-without `--status`, and nothing to change. Invalid input is
+or `--any-direction` without `--status`, an assignee or milestone ID in the
+wrong shape for the tracker (not echoed in the record), a `--sprint` other
+than `current` or `none`, and nothing to change. Invalid input is
 refused before any login is read or tracker contacted. No comment or field
 value appears in the record. Linear writes are implemented against Linear's
 published schema but have not yet been tested against a real workspace, and

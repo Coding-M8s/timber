@@ -1329,12 +1329,15 @@ kept any. `__app-bot check` skips blocked or unknown issues with reason
 `blocked`, and `__app-bot take` refuses them. See
 [blocked issues](ide-contract.md#blocked-issues).
 
-`timber __app-issue-update <key>` writes to one tracker issue for a bot: a
-status move that never goes backward (`--status`, with `--close` to also close
-a GitHub issue), labels (`--add-label`, `--remove-label`), Jira rich text and
-person fields (`--field <name>=<value>`), and a comment (`--comment`). It reads
-everything first and writes nothing when the status cannot be reached or a
-field cannot be written. See
+`timber __app-issue-update <key>` writes to one tracker issue for a bot or an
+issues board: a status move that never goes backward unless
+`--any-direction` is given (`--status`, with `--close` to also close a GitHub
+issue), labels (`--add-label`, `--remove-label`), the assignee
+(`--assignee`), priority (`--priority`), sprint (`--sprint current|none`),
+milestone (`--milestone`), Jira rich text and person fields
+(`--field <name>=<value>`), and a comment (`--comment`). It reads everything
+first and writes nothing when the status cannot be reached or any other part
+cannot be written. See
 [issue updates](ide-contract.md#issue-updates-for-app-consumers-experimental-v1).
 
 `timber __app-issue <key> --details [--tracker <t>]` reads one issue for an

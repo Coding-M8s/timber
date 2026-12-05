@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { IssueReadFailure, json, linearCategories, linearLogin, send, throwLinearErrors, unusable } from "../app-issue/trackers";
 import { missingIssue } from "../linear/client";
-import { categoryRank, pickName } from "./plan";
-import type { UpdateContext, UpdatePlan } from "./plan";
+import { categoryRank, notAsked, pickName } from "./plan";
+import type { PartPlan, UpdateContext, UpdatePlan } from "./plan";
 
 const forbidden = "The Linear login cannot change this issue; check its Write permission and team access.";
 
@@ -42,6 +42,9 @@ const issueRead = z.object({ data: z.object({ issue: z.object({
   team: z.object({ id: z.string().min(1), states: z.object({ nodes: z.array(state) }) }),
   labels: z.object({ nodes: z.array(z.object({ id: z.string().min(1), name: z.string() })) }),
 }).nullable() }) });
+/** GraphQL types of the `issueUpdate` inputs Timber sets one at a time. */
+const linearTypes: Record<string, string> = { assigneeId: "String", priority: "Int", cycleId: "String", projectId: "String" };
+
 const label = z.object({ id: z.string().min(1), name: z.string(), isGroup: z.boolean().optional(), team: z.object({ id: z.string() }).nullable().optional() });
 
 /**
@@ -72,7 +75,7 @@ export async function updateLinear(ctx: UpdateContext): Promise<UpdatePlan> {
     const wanted = pickName(issue.team.states.nodes, input.status, entry => entry.name);
     if (wanted === undefined) status = { outcome: "no-transition", name: input.status };
     else if (wanted.id === issue.state.id) status = { outcome: "already-there", name: wanted.name };
-    else if (rank(wanted.type) < rank(issue.state.type)) status = { outcome: "already-further", name: wanted.name };
+    else if (!input.anyDirection && rank(wanted.type) < rank(issue.state.type)) status = { outcome: "already-further", name: wanted.name };
     else {
       status = { outcome: "move", name: wanted.name };
       target = wanted.id;
@@ -105,8 +108,74 @@ export async function updateLinear(ctx: UpdateContext): Promise<UpdatePlan> {
     return found === undefined ? [] : [found.id];
   });
 
+  // One input a mutation, so a failure says which part Linear refused; null clears it.
+  const set = (variables: Record<string, string | number | null>, what: string) => () => change(ctx, token,
+    `mutation TimberLinearSet($id: String!, ${Object.keys(variables).map(name => `$${name}: ${linearTypes[name]}`).join(", ")}) { issueUpdate(id: $id, input: { ${
+      Object.keys(variables).map(name => `${name}: $${name}`).join(", ")} }) { success } }`,
+    { id: issue.id, ...variables }, what, "issueUpdate");
+  const ask = (query: string, variables: Record<string, unknown>) => graphql(ctx, token, query, variables, null);
+
+  let assignee: PartPlan<"unknown-person"> = notAsked();
+  if (input.assignee === "none") assignee = { outcome: "ready", name: null, write: set({ assigneeId: null }, "assignee change") };
+  else if (input.assignee !== null) {
+    let person = input.assignee;
+    if (person === "me") {
+      const viewer = z.object({ data: z.object({ viewer: z.object({ id: z.string().min(1) }) }) })
+        .safeParse(await ask("query TimberLinearViewer { viewer { id } }", {}));
+      if (!viewer.success) throw unusable("linear");
+      person = viewer.data.data.viewer.id;
+    }
+    // The people an issue can be assigned to are its team's active members, as `__app-issues people` lists them.
+    const members = z.object({ data: z.object({ team: z.object({ members: z.object({ nodes: z.array(z.object({
+      id: z.string(), active: z.boolean().optional() })) }) }).nullable() }) })
+      .safeParse(await ask(`query TimberLinearAssignee($team: String!, $user: ID!) { team(id: $team) {
+        members(filter: { id: { eq: $user } }) { nodes { id active } } } }`, { team: issue.team.id, user: person }));
+    if (!members.success) throw unusable("linear");
+    const found = members.data.data.team?.members.nodes.some(node => node.id === person && node.active !== false) ?? false;
+    assignee = found ? { outcome: "ready", name: person, write: set({ assigneeId: person }, "assignee change") }
+      : { outcome: "unknown-person", name: person, write: async () => {} };
+  }
+
+  let priority: PartPlan<"unknown-priority"> = notAsked();
+  if (input.priority !== null) {
+    const values = z.object({ data: z.object({ issuePriorityValues: z.array(z.object({ priority: z.number().int(), label: z.string() })) }) })
+      .safeParse(await ask("query TimberLinearPriorities { issuePriorityValues { priority label } }", {}));
+    if (!values.success) throw unusable("linear");
+    const found = pickName(values.data.data.issuePriorityValues, input.priority, value => value.label);
+    priority = found === undefined ? { outcome: "unknown-priority", name: input.priority, write: async () => {} }
+      : { outcome: "ready", name: found.label, write: set({ priority: found.priority }, "priority change") };
+  }
+
+  let sprint: PartPlan<"no-sprint"> = notAsked();
+  if (input.sprint === "none") sprint = { outcome: "ready", name: null, write: set({ cycleId: null }, "cycle change") };
+  else if (input.sprint === "current") {
+    const cycle = z.object({ data: z.object({ team: z.object({ activeCycle: z.object({ id: z.string().min(1), name: z.string().nullable().optional(),
+      number: z.number() }).nullable().optional() }).nullable() }) })
+      .safeParse(await ask("query TimberLinearCycle($team: String!) { team(id: $team) { activeCycle { id name number } } }", { team: issue.team.id }));
+    if (!cycle.success) throw unusable("linear");
+    const active = cycle.data.data.team?.activeCycle;
+    // Named as `__app-issues sprint` names the cycle.
+    sprint = active ? { outcome: "ready", name: active.name?.trim() || `Cycle ${active.number}`, write: set({ cycleId: active.id }, "cycle change") }
+      : { outcome: "no-sprint", name: null, write: async () => {} };
+  }
+
+  let milestone: PartPlan<"unknown-milestone"> = notAsked();
+  if (input.milestone === "none") milestone = { outcome: "ready", name: null, write: set({ projectId: null }, "project change") };
+  else if (input.milestone !== null) {
+    const projects = z.object({ data: z.object({ projects: z.object({ nodes: z.array(z.object({ id: z.string(), name: z.string(),
+      teams: z.object({ nodes: z.array(z.object({ id: z.string() })) }) })) }) }) })
+      .safeParse(await ask(`query TimberLinearProject($project: ID!) { projects(first: 1, filter: { id: { eq: $project } }) {
+        nodes { id name teams(first: 100) { nodes { id } } } } }`, { project: input.milestone }));
+    if (!projects.success) throw unusable("linear");
+    // A project takes only issues of its own teams.
+    const found = projects.data.data.projects.nodes.find(node => node.id === input.milestone && node.teams.nodes.some(team => team.id === issue.team.id));
+    milestone = found === undefined ? { outcome: "unknown-milestone", name: null, write: async () => {} }
+      : { outcome: "ready", name: found.name, write: set({ projectId: found.id }, "project change") };
+  }
+
   return {
     status,
+    assignee, priority, sprint, milestone,
     fields: input.fields.map(() => "unknown-field"),
     move: () => change(ctx, token, "mutation TimberLinearMove($id: String!, $state: String!) { issueUpdate(id: $id, input: { stateId: $state }) { success } }",
       { id: issue.id, state: target }, "state change", "issueUpdate"),
