@@ -46,11 +46,16 @@ export class BotFailure extends Error {}
 const isTriggered = (settings: BotSettings): settings is TriggeredBotSettings =>
   settings.trigger !== null && settings.level !== null;
 
-/** The bot named, with its settings; throws a BotFailure for a missing or invalid one, or for an answer bot. */
-export async function namedBot(repository: RepositoryContext, name: string): Promise<{ digest: string; settings: TriggeredBotSettings }> {
+/**
+ * The bot named, with its settings; throws a BotFailure for a missing or invalid
+ * one, for an answer bot, and, when `slack` is set (take --slack), for any bot
+ * whose `slack.mode` is not `issue`.
+ */
+export async function namedBot(repository: RepositoryContext, name: string, slack = false): Promise<{ digest: string; settings: TriggeredBotSettings }> {
   const bot = (await loadBots(repository)).find(value => value.name === name);
   if (bot === undefined) throw new BotFailure(`No bot file .timber/bots/${name}.md.`);
   if (bot.error !== null) throw new BotFailure(`The bot file is invalid: ${bot.error}`);
+  if (slack && bot.settings.slack?.mode !== "issue") throw new BotFailure("take --slack needs a bot with slack mode issue.");
   if (!isTriggered(bot.settings)) throw new BotFailure(`${name} is an answer bot; it answers in Slack and has no trigger.`);
   return { digest: bot.digest, settings: bot.settings };
 }
@@ -98,13 +103,17 @@ export function checkBotTracker(tracker: LinkedTracker, settings: TriggeredBotSe
   if (settings.claim.kind === "field") throw new BotFailure("claim: { field } writes a person field, which only Jira has; this bot's tracker is not Jira.");
 }
 
-/** The open list a bot reads: its trigger's label and status, and every person field it compares. */
-export function botListOptions(tracker: LinkedTracker, settings: TriggeredBotSettings): AppIssuesOptions {
-  const fields = [settings.trigger.personField?.name, settings.claim.kind === "field" ? settings.claim.field : undefined]
+/**
+ * The open list a bot reads: its trigger's label and status, and every person
+ * field it compares. With `trigger` false (take --slack) the trigger is left
+ * out, so the list is the newest open issues, with the claim field still read.
+ */
+export function botListOptions(tracker: LinkedTracker, settings: TriggeredBotSettings, trigger = true): AppIssuesOptions {
+  const fields = [trigger ? settings.trigger.personField?.name : undefined, settings.claim.kind === "field" ? settings.claim.field : undefined]
     .filter((name): name is string => name !== undefined);
   return { tracker, limit: String(botListLimit),
-    ...(settings.trigger.label === null ? {} : { label: settings.trigger.label }),
-    ...(settings.trigger.status === null ? {} : { status: settings.trigger.status }),
+    ...(!trigger || settings.trigger.label === null ? {} : { label: settings.trigger.label }),
+    ...(!trigger || settings.trigger.status === null ? {} : { status: settings.trigger.status }),
     ...(fields.length === 0 ? {} : { personField: [...new Set(fields)] }) };
 }
 

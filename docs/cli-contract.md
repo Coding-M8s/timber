@@ -1512,7 +1512,9 @@ refuse an answer bot.
 
 `timber __app-bot check <name>` lists the open issues a bot may take, and
 `timber __app-bot take <name> <key>` claims one and creates its worktree, with
-no setup hooks, editor, or agent. See
+no setup hooks, editor, or agent. With `--slack`, a bot whose `slack.mode` is
+`issue` takes an open issue that does not match its trigger, such as one
+made from a Slack message. See
 [bots for app consumers](ide-contract.md#bots-for-app-consumers-experimental-v1).
 
 ## Default issue tracker
