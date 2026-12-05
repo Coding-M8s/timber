@@ -6,8 +6,9 @@ import { jiraFieldCandidates, jiraFields, resolveJiraField } from "../jira/field
 import type { JiraFieldDefinition } from "../jira/fields";
 import { boardQuickFilters } from "./jira-board-filters";
 import type { QuickFilter } from "./jira-board-filters";
+import { savedFilters, savedFiltersForbidden } from "./jira-filters";
 import { batches, keyPrefix, maxSprintIssues, milestoneOrder, mine, NotConfigured, peopleOrder } from "./lists";
-import type { Blocker, BoardFilter, IssueList, IssueMilestone, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone, Person, PersonField,
+import type { AppliedFilter, Blocker, BoardFilter, IssueList, IssueMilestone, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone, Person, PersonField,
   PullRequestLinks, SprintInfo } from "./lists";
 
 /** A Jira login with the fields every list search asks for. */
@@ -183,6 +184,21 @@ function rejectedSearch(body: unknown, filtered: Filtered, rejected: string,
   throw new IssueReadFailure("failed", rejected);
 }
 
+
+/** The not-found diagnostic for an unknown status that the `--status` name or `filter` may have named. */
+function unknownStatusOr(filter: string): string {
+  return `Jira has no status with the --status name, or ${filter} names one it does not have; check both.`;
+}
+
+/**
+ * A search's rejection diagnostics: a ticked saved filter's own query can be what Jira rejects, so with `--filter`
+ * they name it beside the list's own cause.
+ */
+function searchRejection(ctx: ListContext, rejected: string): [string, string | undefined] {
+  if (ctx.savedFilters.length === 0) return [rejected, undefined];
+  return [`${rejected} A ticked saved filter may be the cause too; check the filters in Jira.`, unknownStatusOr("a ticked saved filter")];
+}
+
 /**
  * Runs a JQL search, paging until `limit` issues are known to exist. A rejected query is reported as `rejected`,
  * except that a query Jira rejects for its status value is not-found, and one rejected for its label value lists no issues.
@@ -200,7 +216,10 @@ async function search(ctx: ListContext, request: JiraRequest, jql: string, limit
     url.searchParams.set("maxResults", String(Math.min(100, limit + 1)));
     if (token) url.searchParams.set("nextPageToken", token);
     const result = await get(ctx, request, url, status => status === 400, readBody);
-    if (result.status === 400) return rejectedSearch(result.body, filtered, rejected);
+    if (result.status === 400) {
+      const [text, unknownStatus] = searchRejection(ctx, rejected);
+      return rejectedSearch(result.body, filtered, text, unknownStatus);
+    }
     const page = searchPage.safeParse(result.body);
     if (!page.success) throw unusable("jira");
     issues.push(...page.data.issues.map(issue => summary(request, issue)));
@@ -225,7 +244,8 @@ async function activeSprints(ctx: ListContext, request: JiraRequest, board: numb
 async function boardSprint(ctx: ListContext, request: JiraRequest, board: number): Promise<IssueList | null> {
   const sprints = await activeSprints(ctx, request, board);
   if (sprints.length === 0) return null;
-  const own = [`sprint in (${sprints.map(sprint => sprint.id).join(", ")})`, ...(ctx.assignedOnly ? ["assignee = currentUser()"] : []), ...milestoneClause(ctx)];
+  const own = [`sprint in (${sprints.map(sprint => sprint.id).join(", ")})`, ...savedFilterClauses(ctx), ...(ctx.assignedOnly ? ["assignee = currentUser()"] : []),
+    ...milestoneClause(ctx)];
   const list = await search(ctx, request, `${own.join(" AND ")} ORDER BY Rank ASC`,
     maxSprintIssues, "Jira rejected the sprint query; try again later.");
   return { ...list, sprint: { name: sprints.map(sprint => sprint.name).join(", "), source: "jira-board" } };
@@ -398,6 +418,11 @@ export function assignedJql(jql: string): string {
   return narrowJql(jql, ["assignee = currentUser()"]);
 }
 
+/** One `(filter = <id>)` clause per `--filter`, in the order given; Jira resolves each saved filter itself. */
+function savedFilterClauses(ctx: ListContext): string[] {
+  return ctx.savedFilters.map(id => `(filter = ${id})`);
+}
+
 /** The `--milestone` clause: the fix version by ID, which is digits only, or no fix version at all. */
 function milestoneClause(ctx: ListContext): string[] {
   if (ctx.milestone === null) return [];
@@ -432,7 +457,7 @@ async function boardSearch(ctx: ListContext, request: JiraRequest, board: number
     const result = await get(ctx, request, url, status => status === 400, filtered.label || filtered.status || filtered.milestone);
     // A ticked filter's own query can name the unknown status too, so the diagnostic names both.
     if (result.status === 400) return rejectedSearch(result.body, filtered, rejected,
-      "Jira has no status with the --status name, or a ticked board custom filter names one it does not have; check both.");
+      unknownStatusOr(ctx.savedFilters.length > 0 ? "a ticked board custom filter or saved filter" : "a ticked board custom filter"));
     const page = boardPage.safeParse(result.body);
     if (!page.success) throw unusable("jira");
     issues.push(...page.data.issues.map(issue => summary(request, issue)));
@@ -458,13 +483,42 @@ async function appliedFilters(ctx: ListContext, request: Pick<JiraRequest, "apiR
   return filters.filter(filter => ctx.boardFilters.includes(filter.id));
 }
 
+const missingSavedFilter = (id: string) => `Jira has no saved filter with ID ${id}, or it is not shared with this login; list them with filters.`;
+const savedFilterWording: MissingWording = {
+  forbidden: savedFiltersForbidden,
+  notFound: "Jira has no such saved filter, or it is not shared with this login; list them with filters.",
+};
+const savedFilterEntry = z.object({ id: z.string(), name: z.string().refine(value => value.trim().length > 0) });
+
+/**
+ * The saved filters `--filter` names, in the order given, each read with `GET /rest/api/3/filter/<id>` side by side.
+ * Jira answers 400 for a filter that is missing or not shared with the login, so that is not-found like 404;
+ * the first such ID in the order given is the one named.
+ */
+async function appliedSavedFilters(ctx: ListContext, login: Pick<JiraRequest, "apiRoot" | "authorization">): Promise<AppliedFilter[]> {
+  const reads = ctx.savedFilters.map(async (id): Promise<AppliedFilter | null> => {
+    // The ID is digits only, checked before any request.
+    const read = await get(ctx, login, new URL(`${login.apiRoot}/rest/api/3/filter/${id}`), status => status === 400 || status === 404, false, savedFilterWording);
+    if (read.status === 400 || read.status === 404) return null;
+    const parsed = savedFilterEntry.safeParse(read.body);
+    if (!parsed.success || parsed.data.id !== id) throw unusable("jira");
+    return { id, name: parsed.data.name };
+  });
+  const found = await Promise.all(reads);
+  const missing = found.findIndex(filter => filter === null);
+  if (missing !== -1) throw new IssueReadFailure("not-found", missingSavedFilter(ctx.savedFilters[missing]!));
+  return found as AppliedFilter[];
+}
+
 /**
  * A sprint, assigned or open list read through the board's issues, narrowed by every applied custom filter: each
  * filter's query in parentheses, joined with AND, then the list's own part and order. Null when no sprint is active.
  */
 async function boardList(query: IssueQuery, ctx: ListContext, request: JiraRequest, board: number, filters: readonly QuickFilter[]): Promise<IssueList | null> {
-  const parts = filters.map(filter => splitOrder(filter.jql).filter).filter(part => part.length > 0).map(part => `(${part})`);
-  const rejected = "Jira rejected the board's custom filters with this list; check the filters on the board.";
+  const parts = [...filters.map(filter => splitOrder(filter.jql).filter).filter(part => part.length > 0).map(part => `(${part})`),
+    ...savedFilterClauses(ctx)];
+  const rejected = ctx.savedFilters.length > 0 ? "Jira rejected the board's custom filters or the saved filters with this list; check both."
+    : "Jira rejected the board's custom filters with this list; check the filters on the board.";
   let sprint: SprintInfo | null = null;
   let list: IssueList;
   if (query === "sprint") {
@@ -495,7 +549,8 @@ function openList(ctx: ListContext, request: JiraRequest, scope: string): Promis
   const label = ctx.label === null ? "" : `labels = ${jqlString(ctx.label)} AND `;
   const status = ctx.status === null ? "" : `status = ${jqlString(ctx.status)} AND `;
   const milestone = milestoneClause(ctx).map(clause => `${clause} AND `).join("");
-  return search(ctx, request, `${scope}${label}${status}${milestone}statusCategory != Done ORDER BY created DESC`, ctx.limit, rejected,
+  const saved = savedFilterClauses(ctx).map(clause => `${clause} AND `).join("");
+  return search(ctx, request, `${scope}${saved}${label}${status}${milestone}statusCategory != Done ORDER BY created DESC`, ctx.limit, rejected,
     { label: ctx.label !== null, status: ctx.status !== null });
 }
 
@@ -585,8 +640,9 @@ function checkSettings(query: IssueQuery, ctx: ListContext): void {
   if (query === "sprint" && board === undefined && sprintJql === undefined) {
     throw new NotConfigured("No Jira sprint is configured. Set [jira].board to a Scrum board, or [jira].sprint_jql.");
   }
-  // The board scopes a list read through its custom filters, so open needs no project then.
-  if ((query === "open" && ctx.boardFilters.length === 0 || query === "people" || query === "milestones") && project === undefined) {
+  // The board scopes a list read through its custom filters, and a saved filter scopes itself, so open needs no project then.
+  const scoped = ctx.boardFilters.length > 0 || ctx.savedFilters.length > 0;
+  if ((query === "open" && !scoped || query === "people" || query === "milestones") && project === undefined) {
     throw new NotConfigured("No Jira project is configured. Set [jira].project to a project key.");
   }
 }
@@ -601,8 +657,13 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
   if (query === "board-filters") {
     return { sprint: null, issues: [], truncated: false, boardFilters: (await readQuickFilters(ctx, login, board!)).map(plainFilter) };
   }
-  // Read first, so an unknown filter ID is not-found even when no sprint is active.
+  if (query === "filters") {
+    const read = async (path: string, wording: MissingWording) => (await get(ctx, login, new URL(`${login.apiRoot}${path}`), undefined, false, wording)).body;
+    return { sprint: null, issues: [], ...await savedFilters(read) };
+  }
+  // Read first, board filters before saved ones, so an unknown filter ID is not-found even when no sprint is active.
   const applied = ctx.boardFilters.length === 0 ? null : await appliedFilters(ctx, login, board!);
+  const saved = await appliedSavedFilters(ctx, login);
   // Field definitions are read first, since the search must ask for each candidate field by its ID.
   const definitions = ctx.personFields.length === 0 ? [] : await jiraFields({ runtime: ctx.runtime.fetch, site: login.apiRoot,
     read: async () => (await get(ctx, login, new URL(`${login.apiRoot}/rest/api/3/field`), undefined, false, fieldWording)).body })
@@ -616,13 +677,14 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
     if (applied !== null) return boardList(query, ctx, request, board!, applied);
     if (query === "sprint") {
       if (board !== undefined) return boardSprint(ctx, request, board);
-      const narrowing = [...(ctx.assignedOnly ? ["assignee = currentUser()"] : []), ...milestoneClause(ctx)];
+      const narrowing = [...savedFilterClauses(ctx), ...(ctx.assignedOnly ? ["assignee = currentUser()"] : []), ...milestoneClause(ctx)];
       const list = await search(ctx, request, narrowJql(sprintJql!, narrowing), maxSprintIssues, "Jira rejected [jira].sprint_jql; check the query.");
       return { ...list, sprint: { name: null, source: "jira-jql" } };
     }
     if (query === "assigned") {
       const milestone = milestoneClause(ctx).map(clause => `${clause} AND `).join("");
-      return search(ctx, request, `${scope}assignee = currentUser() AND ${milestone}statusCategory != Done ORDER BY updated DESC`, ctx.limit,
+      const savedPart = savedFilterClauses(ctx).map(clause => `${clause} AND `).join("");
+      return search(ctx, request, `${scope}${savedPart}assignee = currentUser() AND ${milestone}statusCategory != Done ORDER BY updated DESC`, ctx.limit,
         "Jira rejected the assigned issues query; check [jira].project.");
     }
     if (query === "open") return openList(ctx, request, scope);
@@ -641,6 +703,6 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
     issue.personFields = Object.fromEntries([...values].map(([name, value]) => [name, value === null ? null
       : { names: value.people.map(person => person.name), me: mine(value.ids, account, (a, b) => a === b) } satisfies PersonField]));
   }
-  return list && { ...list, pullRequests: (issues, links) => jiraPullRequests(ctx, request, issues, links),
+  return list && { ...list, ...(saved.length === 0 ? {} : { filters: saved }), pullRequests: (issues, links) => jiraPullRequests(ctx, request, issues, links),
     assignedToMe: issue => allMine ? true : mine(assigneeIds.get(issue), account, (a, b) => a === b) };
 }

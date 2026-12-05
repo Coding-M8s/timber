@@ -2,15 +2,15 @@ import type { GithubRepository } from "../github/repository";
 import type { IssueSummary, IssueTrackerRuntime } from "../app-issue/trackers";
 import type { IssueListSettings, JiraConfig } from "../types";
 
-export type IssueQuery = "sprint" | "assigned" | "open" | "search" | "board-filters" | "people" | "milestones";
+export type IssueQuery = "sprint" | "assigned" | "open" | "search" | "board-filters" | "filters" | "people" | "milestones";
 
 export type SprintSource = "jira-board" | "jira-jql" | "github-iteration" | "github-milestone" | "linear-cycle";
 
 /** The current sprint a list came from. `name` is null for a saved Jira query, which has no sprint name. */
 export interface SprintInfo { name: string | null; source: SprintSource }
 
-/** A Jira board custom filter (quick filter) ID as `--board-filter` takes it: a positive whole number. */
-export const boardFilterIdPattern = /^[1-9][0-9]{0,17}$/u;
+/** A Jira board custom filter (quick filter) or saved filter ID as `--board-filter` and `--filter` take it: a positive whole number. */
+export const jiraFilterIdPattern = /^[1-9][0-9]{0,17}$/u;
 
 /** One custom filter (quick filter) of `[jira].board`. */
 export interface BoardFilter {
@@ -18,6 +18,19 @@ export interface BoardFilter {
   name: string;
   /** Null when the filter has none or it is blank. */
   description: string | null;
+}
+
+/** A saved Jira filter a list was narrowed by with `--filter`. */
+export interface AppliedFilter { id: string; name: string }
+
+/** A saved Jira filter the signed-in login can see. */
+export interface SavedFilter extends AppliedFilter {
+  /** The owner's display name, or account ID where the name is blank; null when Jira did not say. */
+  owner: string | null;
+  /** Whether the signed-in login owns it. */
+  mine: boolean;
+  /** Whether the signed-in login starred it. */
+  starred: boolean;
 }
 
 /** Someone an issue can be assigned to. */
@@ -93,11 +106,13 @@ export interface IssueList {
   issues: ListedSummary[];
   /** For board-filters, the board's custom filters; for a list read with `--board-filter`, the ones applied. Absent otherwise. */
   boardFilters?: BoardFilter[];
+  /** For filters, the saved filters the login can see; for a list read with `--filter`, the ones applied. Absent otherwise. */
+  filters?: SavedFilter[] | AppliedFilter[];
   /** For people, everyone the tracker allows as an assignee. Absent otherwise. */
   people?: Person[];
   /** For milestones, the open ones. Absent otherwise. */
   milestones?: Milestone[];
-  /** True when the tracker had more matching issues, or people, than the record holds. */
+  /** True when the tracker had more matching issues, people or saved filters than the record holds. */
   truncated: boolean;
   /**
    * Reads the open pull requests the tracker links to these issues into `links`
@@ -168,6 +183,8 @@ export interface ListContext {
   assignedOnly: boolean;
   /** For sprint, assigned and open on Jira: board custom filter IDs whose queries must all match; empty when none were asked for. */
   boardFilters: readonly string[];
+  /** For sprint, assigned and open on Jira: saved filter IDs that must all match, in the order given; empty when none were asked for. */
+  savedFilters: readonly string[];
   /** For open: keep only issues carrying this label; null for every other list. */
   label: string | null;
   /** For open: keep only issues in this status (a GitHub Project Status option); null for every other list. */

@@ -1337,9 +1337,33 @@ test("missing settings and invalid input fail without reading a login or contact
       ["people", undefined, { tracker: "linear", personField: ["Reviewer"] }, "failed", "--person-field does not apply"],
       ["people", undefined, { tracker: "jira", boardFilter: ["7"] }, "failed", "--board-filter does not apply"],
       ["people", undefined, { tracker: "gitlab" }, "failed", "Unknown tracker"],
-      // The saved filter lists are gone; an old caller gets the unknown list record.
-      ["filters", undefined, { tracker: "jira" }, "failed", "Unknown list"],
+      // The single saved filter list is gone; an old caller gets the unknown list record.
       ["filter", "77", { tracker: "jira" }, "failed", "Unknown list"],
+      // Saved filters are Jira only, and take no issue list option.
+      ["filters", undefined, { tracker: "github" }, "not-configured", "Saved filters are a Jira feature"],
+      ["filters", undefined, { tracker: "linear" }, "not-configured", "from Linear"],
+      ["open", undefined, { tracker: "github", filter: ["7"] }, "not-configured", "Saved filters are a Jira feature; Timber reads none from GitHub"],
+      ["sprint", undefined, { tracker: "linear", filter: ["7"], assigned: true }, "not-configured", "from Linear"],
+      // With both options on another tracker, the board filters are named.
+      ["open", undefined, { tracker: "linear", filter: ["7"], boardFilter: ["8"] }, "not-configured", "Board custom filters are a Jira feature"],
+      ["sprint", undefined, { tracker: "jira", filter: ["7"] }, "not-configured", "[jira].board"],
+      ["filters", "7", { tracker: "jira" }, "failed", "Only search takes text"],
+      ["filters", undefined, { tracker: "jira", limit: "5" }, "failed", "filters lists saved Jira filters, not issues, so --limit does not apply"],
+      ["filters", undefined, { tracker: "jira", assigned: true }, "failed", "--assigned does not apply"],
+      ["filters", undefined, { tracker: "jira", label: "bot" }, "failed", "--label does not apply"],
+      ["filters", undefined, { tracker: "jira", status: "Done" }, "failed", "--status does not apply"],
+      ["filters", undefined, { tracker: "jira", unblocked: true }, "failed", "--unblocked does not apply"],
+      ["filters", undefined, { tracker: "jira", personField: ["Reviewer"] }, "failed", "--person-field does not apply"],
+      ["filters", undefined, { tracker: "jira", boardFilter: ["7"] }, "failed", "--board-filter does not apply"],
+      ["filters", undefined, { tracker: "jira", filter: ["7"] }, "failed", "--filter does not apply"],
+      ["filters", undefined, { tracker: "jira", milestone: "7" }, "failed", "--milestone does not apply"],
+      ["board-filters", undefined, { tracker: "jira", filter: ["7"] }, "failed", "--filter does not apply"],
+      ["people", undefined, { tracker: "jira", filter: ["7"] }, "failed", "--filter does not apply"],
+      ["search", "x", { tracker: "jira", filter: ["7"] }, "failed", "--filter applies only to sprint, assigned and open"],
+      ["open", undefined, { tracker: "jira", filter: ["0"] }, "failed", "--filter needs a saved filter ID from filters"],
+      ["open", undefined, { tracker: "jira", filter: ["7", "abc"] }, "failed", "--filter needs a saved filter ID from filters"],
+      ["open", undefined, { tracker: "jira", filter: ["1".repeat(19)] }, "failed", "--filter needs a saved filter ID from filters"],
+      ["open", undefined, { tracker: "jira", filter: Array.from({ length: 21 }, () => "7") }, "failed", "At most 20 --filter"],
     ];
     for (const [query, text, options, reason, diagnostic] of cases) {
       const seen = fresh();
@@ -1609,7 +1633,11 @@ test("the CLI prints one record per call with no prompt, no token and no change"
     const boardOut = await cli(primary, ["sprint", "--board-filter", "7", "--board-filter", "8", "--assigned", "--tracker", "jira"], home);
     const badSecond = await cli(primary, ["open", "--board-filter", "7", "--board-filter", "abc", "--tracker", "jira"], home);
     const boardFiltersLinear = await cli(primary, ["board-filters", "--tracker", "linear"], home);
-    const oldFilters = await cli(primary, ["filters", "--tracker", "jira"], home);
+    const oldFilters = await cli(primary, ["filter", "77", "--tracker", "jira"], home);
+    // Repeated --filter options collect and reach the Jira list.
+    const savedOut = await cli(primary, ["open", "--filter", "7", "--filter", "8", "--tracker", "jira"], home);
+    const savedBad = await cli(primary, ["open", "--filter", "7", "--filter", "x", "--tracker", "jira"], home);
+    const filtersOut = await cli(primary, ["filters", "--tracker", "jira"], home);
     const peopleOut = await cli(primary, ["people", "--tracker", "linear"], home);
     const peopleLimit = await cli(primary, ["people", "--tracker", "linear", "--limit", "5"], home);
     // Repeated --person-field options collect, so a sixth is refused.
@@ -1645,9 +1673,14 @@ test("the CLI prints one record per call with no prompt, no token and no change"
     expect(badSecond).toMatchObject({ exitCode: 1, record: { query: "open", reason: "failed",
       diagnostic: "--board-filter needs a board custom filter ID, a whole number such as 10042." } });
     expect(boardFiltersLinear).toMatchObject({ exitCode: 1, record: { query: "board-filters", tracker: "linear", reason: "not-configured" } });
-    expect(oldFilters).toMatchObject({ exitCode: 1, record: { query: null, reason: "failed", diagnostic: "Unknown list. Use sprint, assigned, open, search, board-filters, people or milestones." } });
+    expect(oldFilters).toMatchObject({ exitCode: 1, record: { query: null, reason: "failed", diagnostic: "Unknown list. Use sprint, assigned, open, search, board-filters, filters, people or milestones." } });
+    expect(savedOut).toMatchObject({ exitCode: 1, record: { query: "open", tracker: "jira", reason: "sign-in-needed", filters: [] } });
+    expect(savedBad).toMatchObject({ exitCode: 1, record: { query: "open", reason: "failed",
+      diagnostic: "--filter needs a saved filter ID from filters, a whole number such as 10042." } });
+    expect(filtersOut).toMatchObject({ exitCode: 1, record: { query: "filters", tracker: "jira", reason: "sign-in-needed", filters: [] } });
     for (const result of [linearOpen, signedOut, jiraOut, offline, invalid, noTeam, notSprint, mineSignedOut, labelled, emptyLabel,
-      sprintStatus, sixFields, fiveFields, unblocked, boardOut, badSecond, boardFiltersLinear, oldFilters, peopleOut, peopleLimit, peopleNoTeam]) {
+      sprintStatus, sixFields, fiveFields, unblocked, boardOut, badSecond, boardFiltersLinear, oldFilters, savedOut, savedBad, filtersOut, peopleOut, peopleLimit,
+      peopleNoTeam]) {
       expect(result.stdout.trim().split("\n")).toHaveLength(1);
       expect(result.stdout + result.stderr).not.toContain(githubToken);
     }
@@ -1905,6 +1938,214 @@ test("a list with --board-filter reads person fields, blockers and pull requests
     expect(record.issues[0]!.personFields).toEqual({ Reviewer: { me: true, names: ["Me"] } });
     expect(record.issues[0]).toMatchObject({ blocked: true, blockedBy: [{ key: "ENG-9", title: "Title ENG-9", url: "https://acme.atlassian.net/browse/ENG-9" }],
       pullRequests: [{ number: 1633, branch: "ENG-7-fix" }] });
+  });
+});
+
+/** A saved filter as Jira's filter endpoints answer it with the owner expanded, shaped after Atlassian's documented examples. */
+const savedFilter = (id: string, name: string, owner: string | null = "Ada", accountId = "ada-1") => ({ id, name,
+  self: `https://acme.atlassian.net/rest/api/3/filter/${id}`, jql: "project = ENG",
+  ...(owner === null ? {} : { owner: { accountId, displayName: owner, active: true } }) });
+
+/** Answers the starred, owned and search reads; `search` answers one page from the offset asked for. */
+const filterAnswers = (starred: object[], owned: object[], search: (startAt: number) => object): Answer => url => {
+  expect(url.searchParams.get("expand") ?? "owner").toBe("owner");
+  if (url.pathname === "/rest/api/3/filter/favourite") return Response.json(starred);
+  if (url.pathname === "/rest/api/3/filter/my") return Response.json(owned);
+  expect(url.pathname).toBe("/rest/api/3/filter/search");
+  expect(url.searchParams.get("maxResults")).toBe("50");
+  return Response.json(search(Number(url.searchParams.get("startAt"))));
+};
+
+test("filters lists starred, owned and shared saved filters once each, in that order, from every page", async () => {
+  await withFixture(async ({ primary, directory, all }) => {
+    // Saved filters need only the Jira site: no board and no project.
+    await writeFile(join(primary, ".timber.toml"), `default_tracker = "jira"\n[jira]\nsite_url = "https://acme.atlassian.net"\n`);
+    const before = await snapshot(directory, all);
+    const seen = fresh();
+    const record = await run(primary, "filters", undefined, {}, services(seen, directory, filterAnswers(
+      [savedFilter("40", "zeta", "Grace", "grace-1"), savedFilter("41", "Mine starred")],
+      [savedFilter("41", "Mine starred"), savedFilter("30", "beta"), savedFilter("31", "Alpha")],
+      startAt => startAt === 0
+        // Jira sends fewer than asked, so the next page starts where this one ended.
+        ? { startAt: 0, maxResults: 50, total: 5, isLast: false, values: [savedFilter("31", "Alpha"), savedFilter("10174", "Needs My attention", "  ", "bob-1")] }
+        : { startAt, maxResults: 50, total: 5, isLast: true, values: [savedFilter("12", "another one", null), savedFilter("40", "zeta", "Grace", "grace-1"),
+          savedFilter("13", "Zulu")] })));
+    expect(record).toMatchObject({ query: "filters", tracker: "jira", outcome: "found", sprint: null, issues: [], boardFilters: [], truncated: false,
+      reason: null, diagnostic: null });
+    expect(record.filters).toEqual([
+      { id: "41", name: "Mine starred", owner: "Ada", mine: true, starred: true },
+      { id: "40", name: "zeta", owner: "Grace", mine: false, starred: true },
+      { id: "31", name: "Alpha", owner: "Ada", mine: true, starred: false },
+      { id: "30", name: "beta", owner: "Ada", mine: true, starred: false },
+      { id: "12", name: "another one", owner: null, mine: false, starred: false },
+      // A blank display name gives way to the account ID.
+      { id: "10174", name: "Needs My attention", owner: "bob-1", mine: false, starred: false },
+      { id: "13", name: "Zulu", owner: "Ada", mine: false, starred: false },
+    ]);
+    const searches = seen.requests.filter(request => new URL(request.url).pathname === "/rest/api/3/filter/search");
+    expect(searches.map(request => new URL(request.url).searchParams.get("startAt"))).toEqual(["0", "2"]);
+    expect(seen.requests).toHaveLength(4);
+    expect(seen.requests.every(request => request.init.method === "GET")).toBeTrue();
+    noSecrets(record);
+    expect(await snapshot(directory, all)).toBe(before);
+
+    // No filter at all is found, with an empty list.
+    const empty = await run(primary, "filters", undefined, { tracker: "jira" }, services(fresh(), directory,
+      filterAnswers([], [], () => ({ startAt: 0, maxResults: 50, total: 0, isLast: true, values: [] }))));
+    expect(empty).toMatchObject({ outcome: "found", filters: [], truncated: false });
+
+    for (const [answer, reason] of [[() => new Response(null, { status: 401 }), "sign-in-needed"], [() => new Response(null, { status: 403 }), "forbidden"],
+      [() => new Response(null, { status: 404 }), "not-found"], [() => Response.json([{ id: "x", name: "Bad" }]), "failed"],
+      [filterAnswers([], [], () => ({ values: [{ id: 7, name: "Number ID" }] })), "failed"]] as const) {
+      const failed = await run(primary, "filters", undefined, { tracker: "jira" }, services(fresh(), directory, answer));
+      expect(failed).toMatchObject({ outcome: "failed", reason, filters: [] });
+    }
+  });
+});
+
+test("filters stops at 200, keeping every starred and owned filter, and marks the rest truncated", async () => {
+  await withFixture(async ({ primary, directory }) => {
+    const shared = (startAt: number, total: number) => ({ startAt, maxResults: 50, total, isLast: startAt + 50 >= total,
+      values: Array.from({ length: Math.min(50, total - startAt) }, (_unused, index) => savedFilter(String(1000 + startAt + index), `Shared ${String(startAt + index).padStart(3, "0")}`)) });
+    const seen = fresh();
+    const many = await run(primary, "filters", undefined, { tracker: "jira" }, services(seen, directory,
+      filterAnswers([savedFilter("7", "zz starred")], [savedFilter("8", "zz owned")], startAt => shared(startAt, 1000))));
+    expect(many).toMatchObject({ outcome: "found", truncated: true });
+    expect(many.filters).toHaveLength(200);
+    expect(many.filters.slice(0, 3).map(filter => filter.id)).toEqual(["7", "8", "1000"]);
+    expect(many.filters.at(-1)!.name).toBe("Shared 197");
+    // Reading stops once more than 200 are known (two plus four pages of shared ones), not at the end of Jira's list.
+    expect(seen.requests.filter(request => new URL(request.url).pathname === "/rest/api/3/filter/search")).toHaveLength(4);
+
+    // Exactly 200 is whole.
+    const exact = await run(primary, "filters", undefined, { tracker: "jira" }, services(fresh(), directory,
+      filterAnswers([], [], startAt => shared(startAt, 200))));
+    expect(exact).toMatchObject({ outcome: "found", truncated: false });
+    expect(exact.filters).toHaveLength(200);
+  });
+});
+
+test("--filter narrows open, assigned and sprint with each saved filter, beside board filters, and names the ones applied", async () => {
+  await withFixture(async ({ primary, directory }) => {
+    const names: Record<string, string> = { 10174: "Needs My attention", 22: "Backend" };
+    /** Answers the saved filters, the board's custom filters and sprints, and both issue searches, recording each query. */
+    const answer = (jqls: string[], sprints: object[] = [{ id: 301, name: "ENG Sprint 9" }]): Answer => url => {
+      const panel = jiraPanel(url, {}, {});
+      if (panel !== null) return panel;
+      const quick = quickFilterPage(url, [quickFilter(2, "Bugs", 0, `labels = "needs triage" ORDER BY Rank`)]);
+      if (quick !== null) return quick;
+      const saved = /^\/rest\/api\/3\/filter\/([0-9]+)$/u.exec(url.pathname)?.[1];
+      if (saved !== undefined) return Response.json(savedFilter(saved, names[saved]!));
+      if (url.pathname === "/rest/agile/1.0/board/12/sprint") return Response.json({ values: sprints });
+      jqls.push(url.searchParams.get("jql")!);
+      if (url.pathname === "/rest/agile/1.0/board/12/issue") return Response.json({ startAt: 0, maxResults: 50, total: 1, issues: [jiraIssue("ENG-1")] });
+      expect(url.pathname).toBe("/rest/api/3/search/jql");
+      return Response.json({ issues: [jiraIssue("ENG-1")] });
+    };
+
+    const openJql: string[] = [];
+    const seen = fresh();
+    const open = await run(primary, "open", undefined, { tracker: "jira", filter: ["10174", "22", "10174"], label: "ui" }, services(seen, directory, answer(openJql)));
+    expect(openJql).toEqual([`project = "ENG" AND (filter = 10174) AND (filter = 22) AND labels = "ui" AND statusCategory != Done ORDER BY created DESC`]);
+    expect(open).toMatchObject({ query: "open", outcome: "found", boardFilters: [],
+      filters: [{ id: "10174", name: "Needs My attention" }, { id: "22", name: "Backend" }] });
+    expect(open.issues.map(issue => issue.key)).toEqual(["ENG-1"]);
+    expect(seen.requests.every(request => request.init.method === "GET")).toBeTrue();
+
+    const assignedJql: string[] = [];
+    const assigned = await run(primary, "assigned", undefined, { tracker: "jira", filter: ["22"], milestone: "none" }, services(fresh(), directory, answer(assignedJql)));
+    expect(assignedJql).toEqual([`project = "ENG" AND (filter = 22) AND assignee = currentUser() AND fixVersion is EMPTY AND statusCategory != Done ORDER BY updated DESC`]);
+    expect(assigned.filters).toEqual([{ id: "22", name: "Backend" }]);
+
+    const sprintJql: string[] = [];
+    const sprint = await run(primary, "sprint", undefined, { tracker: "jira", filter: ["22"], assigned: true }, services(fresh(), directory, answer(sprintJql)));
+    expect(sprintJql).toEqual(["sprint in (301) AND (filter = 22) AND assignee = currentUser() ORDER BY Rank ASC"]);
+    expect(sprint).toMatchObject({ outcome: "found", sprint: { source: "jira-board" }, filters: [{ id: "22", name: "Backend" }] });
+
+    // With board custom filters, the saved filters follow them; the board's own list is read.
+    const bothJql: string[] = [];
+    const both = await run(primary, "open", undefined, { tracker: "jira", filter: ["22"], boardFilter: ["2"] }, services(fresh(), directory, answer(bothJql)));
+    expect(bothJql).toEqual([`(labels = "needs triage") AND (filter = 22) AND statusCategory != Done ORDER BY created DESC`]);
+    expect(both).toMatchObject({ outcome: "found", boardFilters: [{ id: "2", name: "Bugs" }], filters: [{ id: "22", name: "Backend" }] });
+    const boardAssignedJql: string[] = [];
+    await run(primary, "assigned", undefined, { tracker: "jira", filter: ["22"], boardFilter: ["2"] }, services(fresh(), directory, answer(boardAssignedJql)));
+    expect(boardAssignedJql).toEqual([`(labels = "needs triage") AND (filter = 22) AND assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`]);
+    const boardSprintJql: string[] = [];
+    const boardSprint = await run(primary, "sprint", undefined, { tracker: "jira", filter: ["22", "10174"], boardFilter: ["2"], assigned: true },
+      services(fresh(), directory, answer(boardSprintJql)));
+    expect(boardSprintJql).toEqual([`(labels = "needs triage") AND (filter = 22) AND (filter = 10174) AND sprint in (301) AND assignee = currentUser() ORDER BY Rank ASC`]);
+    expect(boardSprint).toMatchObject({ outcome: "found", boardFilters: [{ id: "2" }], filters: [{ id: "22" }, { id: "10174" }] });
+
+    // No active sprint is none, and names no filter.
+    const idle = await run(primary, "sprint", undefined, { tracker: "jira", filter: ["22"] }, services(fresh(), directory, answer([], [])));
+    expect(idle).toMatchObject({ outcome: "none", filters: [], issues: [] });
+
+    // A saved sprint query wraps, keeping its order last; no board and no project are needed for open.
+    await writeFile(join(primary, ".timber.toml"), `default_tracker = "jira"\n[jira]\nsite_url = "https://acme.atlassian.net"\nsprint_jql = "sprint in openSprints() ORDER BY Rank"\n`);
+    const savedSprintJql: string[] = [];
+    const savedSprint = await run(primary, "sprint", undefined, { filter: ["22"] }, services(fresh(), directory, answer(savedSprintJql)));
+    expect(savedSprintJql).toEqual(["(sprint in openSprints()) AND (filter = 22) ORDER BY Rank"]);
+    expect(savedSprint).toMatchObject({ outcome: "found", sprint: { source: "jira-jql" }, filters: [{ id: "22", name: "Backend" }] });
+    const bareJql: string[] = [];
+    const bare = await run(primary, "open", undefined, { filter: ["10174"] }, services(fresh(), directory, answer(bareJql)));
+    expect(bareJql).toEqual(["(filter = 10174) AND statusCategory != Done ORDER BY created DESC"]);
+    expect(bare).toMatchObject({ outcome: "found", filters: [{ id: "10174", name: "Needs My attention" }] });
+    // An empty match is found, not none.
+    const nothing = await run(primary, "open", undefined, { filter: ["10174"] }, services(fresh(), directory, url =>
+      url.pathname === "/rest/api/3/filter/10174" ? Response.json(savedFilter("10174", "Needs My attention")) : Response.json({ issues: [] })));
+    expect(nothing).toMatchObject({ outcome: "found", issues: [], filters: [{ id: "10174" }] });
+
+    // Without --filter, open still needs a project, and lists read as before with no filter named.
+    const noProject = await run(primary, "open", undefined, {}, services(fresh(), directory, noFetch));
+    expect(noProject).toMatchObject({ outcome: "failed", reason: "not-configured", filters: [] });
+  });
+});
+
+test("an unknown saved filter ID is not-found, read before the sprint, and a rejected list never shows Jira's text", async () => {
+  await withFixture(async ({ primary, directory }) => {
+    for (const status of [400, 404]) {
+      const seen = fresh();
+      const unknown = await run(primary, "sprint", undefined, { tracker: "jira", filter: ["22", "99"] }, services(seen, directory, url =>
+        url.pathname === "/rest/api/3/filter/22" ? Response.json(savedFilter("22", "Backend")) : Response.json({ errorMessages: [`gone ${jiraToken}`] }, { status })));
+      expect(unknown).toMatchObject({ outcome: "failed", reason: "not-found", filters: [], sprint: null, issues: [],
+        diagnostic: "Jira has no saved filter with ID 99, or it is not shared with this login; list them with filters." });
+      expect(seen.requests.map(request => new URL(request.url).pathname).sort()).toEqual(["/rest/api/3/filter/22", "/rest/api/3/filter/99"]);
+      noSecrets(unknown);
+    }
+    for (const [status, reason] of [[401, "sign-in-needed"], [403, "forbidden"]] as const) {
+      const failed = await run(primary, "open", undefined, { tracker: "jira", filter: ["22"] }, services(fresh(), directory, () => new Response(null, { status })));
+      expect(failed).toMatchObject({ outcome: "failed", reason, filters: [] });
+    }
+    const odd = await run(primary, "open", undefined, { tracker: "jira", filter: ["22"] }, services(fresh(), directory, () => Response.json(savedFilter("23", "Other"))));
+    expect(odd).toMatchObject({ outcome: "failed", reason: "failed" });
+
+    // An unknown board filter is named before an unknown saved filter.
+    const bothUnknown = await run(primary, "open", undefined, { tracker: "jira", filter: ["99"], boardFilter: ["9"] }, services(fresh(), directory, url =>
+      quickFilterPage(url, []) ?? new Response(null, { status: 400 })));
+    expect(bothUnknown).toMatchObject({ reason: "not-found" });
+    expect(bothUnknown.diagnostic).toContain("no custom filter with ID 9");
+
+    /** Answers saved filter 22, and `search` for every other request. */
+    const known = (search: () => Response): Answer => url => url.pathname === "/rest/api/3/filter/22" ? Response.json(savedFilter("22", "Backend")) : search();
+    const rejected = await run(primary, "open", undefined, { tracker: "jira", filter: ["22"] }, services(fresh(), directory,
+      known(() => Response.json({ errorMessages: [`secret ${jiraToken}`] }, { status: 400 }))));
+    expect(rejected).toMatchObject({ outcome: "failed", reason: "failed", diagnostic: "Jira rejected the open issues query; check [jira].project. A ticked saved filter may be the cause too; check the filters in Jira." });
+    noSecrets(rejected);
+    const status = await run(primary, "open", undefined, { tracker: "jira", filter: ["22"], status: "Ready" }, services(fresh(), directory,
+      known(() => Response.json({ errorMessages: ["The value 'Gone' does not exist for the field 'status'."] }, { status: 400 }))));
+    expect(status).toMatchObject({ outcome: "failed", reason: "not-found",
+      diagnostic: "Jira has no status with the --status name, or a ticked saved filter names one it does not have; check both." });
+
+    // Through the board, the diagnostics name both kinds of filter.
+    const board = (rejection: () => Response): Answer => url => quickFilterPage(url, [quickFilter(1, "Mine", 0, "assignee = currentUser()")])
+      ?? (url.pathname === "/rest/api/3/filter/22" ? Response.json(savedFilter("22", "Backend")) : rejection());
+    const boardRejected = await run(primary, "open", undefined, { tracker: "jira", filter: ["22"], boardFilter: ["1"] }, services(fresh(), directory,
+      board(() => Response.json({ errorMessages: ["nope"] }, { status: 400 }))));
+    expect(boardRejected.diagnostic).toBe("Jira rejected the board's custom filters or the saved filters with this list; check both.");
+    const boardStatus = await run(primary, "open", undefined, { tracker: "jira", filter: ["22"], boardFilter: ["1"], status: "Ready" }, services(fresh(), directory,
+      board(() => Response.json({ errorMessages: ["The value 'Gone' does not exist for the field 'status'."] }, { status: 400 }))));
+    expect(boardStatus).toMatchObject({ reason: "not-found",
+      diagnostic: "Jira has no status with the --status name, or a ticked board custom filter or saved filter names one it does not have; check both." });
   });
 });
 
