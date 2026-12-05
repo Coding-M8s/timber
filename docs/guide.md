@@ -350,6 +350,10 @@ contained in the validated base, or integrated with that base by a successful
 virtual merge or exact historical tree match. This supports cleaning up an
 unmerged review checkout; no separate review flag is required, and the remote
 branch and PR stay untouched.
+Deleting the local branch also deletes its local
+[review refs](cli-contract.md#review-refs-and-done-285); the review on the remote is
+kept unless you add `--delete-review`, which deletes it and every reviewer's
+decisions for everyone.
 A successful live query confirming the configured upstream branch no longer exists
 allows automatic deletion even when local commits differ from the merged version
 or modified/untracked files exist. Timber reports this reason before removal.

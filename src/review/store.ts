@@ -160,6 +160,24 @@ export class ReviewGit {
     return "pushed";
   }
 
+  /**
+   * Delete the remote's review ref; "absent" when the remote has none. Git reports a
+   * deleted missing ref as deleted, so the ref is listed first. Hooks do not run.
+   */
+  async deleteRemote(remote: string, ref: string): Promise<"deleted" | "absent"> {
+    const listed = await this.run(["ls-remote", "--refs", "--", remote, ref], { network: networkTimeoutMs });
+    if (listed.exitCode !== 0) throw this.networkFailure(remote, listed.stderr, "read");
+    if (!listed.stdout.split("\n").some(line => line.split("\t")[1] === ref)) return "absent";
+    const pushed = await this.run(["push", "--porcelain", "--no-verify", "--recurse-submodules=no", "--no-signed", "--", remote, `:${ref}`],
+      { network: transferTimeoutMs });
+    const line = pushed.stdout.split("\n").find(entry => entry.includes(`:${ref}\t`)) ?? "";
+    if (line.startsWith("!")) {
+      throw new ReviewNetworkFailure(`The remote ${JSON.stringify(remote)} refused to delete the review: ${safeDiagnostic(line.split("\t").at(-1) || "no detail")}`);
+    }
+    if (pushed.exitCode !== 0 || !line.startsWith("-\t")) throw this.networkFailure(remote, pushed.stderr, "push to");
+    return "deleted";
+  }
+
   private networkFailure(remote: string, stderr: string, verb: string): ReviewNetworkFailure {
     if (signInNeeded.test(stderr)) {
       return new ReviewNetworkFailure(`The remote ${JSON.stringify(remote)} needs a sign-in, and Timber never prompts. Sign in with a Git credential helper, an SSH agent or gh auth login, then try again.`, true);

@@ -387,6 +387,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
   program.command("__ide-done <action> <target>", { hidden: true })
     .option("--keep-branch")
     .option("--keep-ignored")
+    .option("--delete-review")
     .option("--base <ref>")
     .option("--approval-file <path>")
     .option("--result-file <path>")
@@ -492,7 +493,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
 
   const review = program.command("review")
     .description("Share review reports and each reviewer's decisions on a hidden ref")
-    .addHelpText("after", "\nA branch's review lives on refs/timber/reviews/<branch> of the configured remote, origin, or the only remote. It never appears on a branch, in a pull request, or in normal git fetch and git push. Every command works on the current worktree's branch unless --branch is given.");
+    .addHelpText("after", "\nA branch's review lives on refs/timber/reviews/<branch> of the configured remote, origin, or the only remote. It never appears on a branch, in a pull request, or in normal git fetch and git push. Every command works on the current worktree's branch unless --branch is given.\ntimber done deletes the branch's local review refs when it deletes the branch, and keeps them with --keep-branch. The review on the remote is kept unless timber done --delete-review deletes it, with every reviewer's decisions, for everyone.");
   const reviewRun = async (run: (module: typeof import("./commands/review"), services: import("./commands/review").ReviewCommandServices) => Promise<number>) => {
     const module = await import("./commands/review");
     onExitCode(await run(module, await module.defaultReviewServices()));
@@ -540,15 +541,20 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     )
     .option("--keep-ignored", "Refuse removal when ignored files exist; leave them in the worktree", false)
     .option("--discard-ignored", "Discard ignored files, including .env (the default)")
-    .addHelpText("after", "\nPublished or integrated commits allow ordinary clean cleanup.\nA confirmed deleted upstream automatically discards local commits and modified/untracked files.\nOther file or commit refusals offer an interactive delete-anyway prompt (default No).\nNoninteractive runs refuse when confirmation is required. Remote branches are never deleted.\nConfigured pre_delete hooks run after initial safety checks and before removal, including with --keep-branch.\nHook failure retains the worktree and branch; hook side effects remain. Safety is rechecked after hooks.\n")
-    .action((input: string, options: { base?: string; keepBranch?: boolean; keepIgnored?: boolean; discardIgnored?: boolean }) => {
+    .option("--delete-review", "Also delete the branch's review on the review remote, with every reviewer's decisions, for everyone")
+    .addHelpText("after", "\nPublished or integrated commits allow ordinary clean cleanup.\nA confirmed deleted upstream automatically discards local commits and modified/untracked files.\nOther file or commit refusals offer an interactive delete-anyway prompt (default No).\nNoninteractive runs refuse when confirmation is required. Remote branches are never deleted.\nDeleting the local branch also deletes its local review refs (refs/timber/reviews/<branch> and fetched copies);\n--keep-branch keeps them. The review on the remote is kept unless --delete-review is given, which deletes the remote review and every reviewer's decisions for everyone.\nIt runs only after the worktree and branch are gone, and a failed remote deletion exits non-zero naming the ref to delete by hand.\nConfigured pre_delete hooks run after initial safety checks and before removal, including with --keep-branch.\nHook failure retains the worktree and branch; hook side effects remain. Safety is rechecked after hooks.\n")
+    .action((input: string, options: { base?: string; keepBranch?: boolean; keepIgnored?: boolean; discardIgnored?: boolean; deleteReview?: boolean }) => {
       if (options.keepIgnored && options.discardIgnored) {
         throw new Error("Cannot combine --keep-ignored and --discard-ignored.");
+      }
+      if (options.keepBranch && options.deleteReview) {
+        throw new Error("Cannot combine --keep-branch and --delete-review; the review is deleted only with its branch.");
       }
       const normalized: CleanupOptions = {
         ...(options.base === undefined ? {} : { base: options.base }),
         keepBranch: options.keepBranch === true,
         discardIgnored: options.keepIgnored !== true,
+        ...(options.deleteReview === true ? { deleteReview: true } : {}),
       };
       return handlers.done(input, normalized, context);
     });

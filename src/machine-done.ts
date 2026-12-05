@@ -11,6 +11,7 @@ import { listWorktreeInventory, uninspectedWorktree } from "./git/worktrees";
 import type { CommandContext, CommandIO } from "./services";
 import type { CleanupOptions } from "./types";
 import { runMachineCommand } from "./machine";
+import { assertReviewDeletable, cleanUpReview, describeReviewCleanup } from "./review/cleanup";
 
 const approvalSchema = z.object({
   schemaVersion: z.literal(1),
@@ -18,10 +19,12 @@ const approvalSchema = z.object({
   expiresAt: z.number().int().nonnegative(),
   repository: z.object({ commonGitDir: z.string(), primaryWorktreeRoot: z.string(), currentWorktreeRoot: z.string() }),
   worktree: z.object({ path: z.string(), canonicalPath: z.string() }).passthrough(),
-  options: z.object({ keepBranch: z.boolean(), discardIgnored: z.boolean(), base: z.string().optional() }).strict().transform(value => ({
-    keepBranch: value.keepBranch, discardIgnored: value.discardIgnored,
-    ...(value.base === undefined ? {} : { base: value.base }),
-  })),
+  options: z.object({ keepBranch: z.boolean(), discardIgnored: z.boolean(), base: z.string().optional(), deleteReview: z.boolean().optional() })
+    .strict().transform((value): CleanupOptions => ({
+      keepBranch: value.keepBranch, discardIgnored: value.discardIgnored,
+      ...(value.base === undefined ? {} : { base: value.base }),
+      ...(value.deleteReview === true ? { deleteReview: true } : {}),
+    })),
 }).passthrough();
 
 /** A read-only snapshot for a native confirmation, not an unbound force option. */
@@ -40,6 +43,11 @@ export async function previewCleanup(cwd: string, target: string, options: Clean
   if (!options.keepBranch && evidence.branchRef === evidence.validatedBase?.ref) {
     throw new Error("The cleanup target is the base branch and cannot be deleted.");
   }
+  let review: { remote: string; ref: string } | null = null;
+  if (options.deleteReview) {
+    if (options.keepBranch) throw new Error("Cannot combine --keep-branch and --delete-review; the review is deleted only with its branch.");
+    review = assertReviewDeletable(repository, config, worktree.branch);
+  }
   const identity = { commonGitDir: await realpath(repository.commonGitDir),
     primaryWorktreeRoot: repository.primaryWorktreeRoot, currentWorktreeRoot: repository.currentWorktreeRoot };
   const canonicalPath = await realpath(worktree.path);
@@ -48,10 +56,10 @@ export async function previewCleanup(cwd: string, target: string, options: Clean
   const snapshot = createHash("sha256").update(JSON.stringify({
     repository: identity.commonGitDir, primary: identity.primaryWorktreeRoot, target: canonicalPath,
     directory: [directory.dev, directory.ino], head: evidence.headCommit, branch: evidence.branchRef,
-    base: evidence.validatedBase, options: { keepBranch: options.keepBranch, discardIgnored: options.discardIgnored, base: options.base ?? null }, fingerprint, hooks: config.hooks?.preDelete ?? [],
+    base: evidence.validatedBase, options: { keepBranch: options.keepBranch, discardIgnored: options.discardIgnored, base: options.base ?? null, deleteReview: options.deleteReview === true }, review, fingerprint, hooks: config.hooks?.preDelete ?? [],
   })).digest("hex");
   return { schemaVersion: 1 as const, snapshot, expiresAt: Date.now() + 10 * 60_000,
-    repository: identity, worktree: { ...worktree, canonicalPath, detached: worktree.branch === null }, options };
+    repository: identity, worktree: { ...worktree, canonicalPath, detached: worktree.branch === null }, options, review };
 }
 
 export async function applyCleanup(cwd: string, target: string, input: unknown, io: CommandIO) {
@@ -78,7 +86,8 @@ export async function applyCleanup(cwd: string, target: string, input: unknown, 
 }
 
 export async function runNativeCleanup(
-  action: string, target: string, options: { keepBranch?: boolean; keepIgnored?: boolean; base?: string; approvalFile?: string; resultFile?: string },
+  action: string, target: string,
+  options: { keepBranch?: boolean; keepIgnored?: boolean; deleteReview?: boolean; base?: string; approvalFile?: string; resultFile?: string },
   context: CommandContext,
 ): Promise<number> {
   if (action === "preview") {
@@ -86,12 +95,13 @@ export async function runNativeCleanup(
     const preview = await previewCleanup(context.cwd, target, {
       keepBranch: options.keepBranch === true, discardIgnored: options.keepIgnored !== true,
       ...(options.base === undefined ? {} : { base: options.base }),
+      ...(options.deleteReview === true ? { deleteReview: true } : {}),
     });
     context.io.stdout(JSON.stringify(preview) + "\n");
     return 0;
   }
   if (action !== "apply" || !options.approvalFile || !options.resultFile
-    || options.base !== undefined || options.keepBranch || options.keepIgnored) {
+    || options.base !== undefined || options.keepBranch || options.keepIgnored || options.deleteReview) {
     throw new Error("Apply requires an approval file and result file; settings come from the approved preview.");
   }
   const approvalFile = options.approvalFile;
@@ -101,10 +111,19 @@ export async function runNativeCleanup(
     const approval: unknown = JSON.parse(await readFile(approvalFile, "utf8"));
     const parsed = approvalSchema.parse(approval);
     const repository = await discoverRepository(context.cwd);
+    // Read before removal, as done does, so the review cleanup never depends on a later read.
+    const config = await loadRepositoryConfig(repository);
     await machineContext.machine?.repository(repository);
     const current = await previewCleanup(context.cwd, target, parsed.options);
     await machineContext.machine?.worktree(current.worktree, false);
     const result = await applyCleanup(context.cwd, target, approval, context.io);
     context.io.stdout(`Removed worktree at ${result.removedWorktreePath}\n`);
+    if (result.deletedLocalBranch === null) return;
+    const report = await cleanUpReview(repository, config, result.deletedLocalBranch,
+      current.options.deleteReview === true);
+    machineContext.machine?.reviewCleanup(report);
+    const described = describeReviewCleanup(report);
+    if (described.lines.length) context.io.stdout(described.lines.join("\n") + "\n");
+    if (described.error !== null) throw new Error(described.error);
   }, options.resultFile);
 }

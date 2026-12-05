@@ -12,6 +12,7 @@ import type { BaseChangeReport } from "./commands/base";
 import type { PublishReport } from "./git/publish";
 import type { PullRequestReport } from "./github/pull-request";
 import type { AssignmentReport } from "./issue-assignment";
+import type { ReviewCleanupReport } from "./review/cleanup";
 import type { CommandContext } from "./services";
 import type { RepositoryContext, Worktree } from "./types";
 
@@ -43,6 +44,8 @@ export interface MachineReporter {
   arenaPick(report: ArenaPickReport): void;
   /** Attaches the live `new --assign` report; it is read once the handler has finished. */
   assignment(report: AssignmentReport): void;
+  /** Attaches what `done` did with the deleted branch's review refs. */
+  reviewCleanup(report: ReviewCleanupReport): void;
   /** `new` or `open` with --no-setup left configured post_create hooks for the caller to run. */
   setupSkipped(): void;
   cancelled(): void;
@@ -107,6 +110,8 @@ export interface MachineRecord {
   arenaPick?: ArenaPickReport;
   /** Present only for new with --assign or --reassign, once the issue and the signed-in account were read. */
   assignment?: AssignmentReport;
+  /** Present only for done, once the local branch was deleted. */
+  reviewCleanup?: ReviewCleanupReport;
   /** Present, and true, only when --no-setup skipped configured post_create hooks. */
   setupSkipped?: true;
 }
@@ -168,6 +173,7 @@ export async function runMachineCommand(
     arenaNew: report => { record.arenaNew = report; },
     arenaPick: report => { record.arenaPick = report; },
     assignment: report => { record.assignment = report; },
+    reviewCleanup: report => { record.reviewCleanup = report; },
     setupSkipped: () => { record.setupSkipped = true; },
     cancelled: () => { record.outcome = "cancelled"; },
   };

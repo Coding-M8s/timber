@@ -53,6 +53,25 @@ test("done help describes safe cleanup and explicit preservation options", async
   expect(result.stdout).not.toContain("placeholder");
 });
 
+test("done and review help say which review refs done keeps and deletes", async () => {
+  const done = await cli("done", "--help");
+  expect(done.exitCode).toBe(0);
+  expect(done.stdout).toContain("--delete-review");
+  expect(done.stdout).toContain("deletes the remote review and every reviewer's decisions for everyone");
+  expect(done.stdout).toContain("also deletes its local review refs");
+  expect(done.stdout).toContain("--keep-branch keeps them");
+  const review = await cli("review", "--help");
+  expect(review.exitCode).toBe(0);
+  expect(review.stdout).toContain("timber done deletes the branch's local review refs");
+  expect(review.stdout).toContain("timber done --delete-review");
+});
+
+test("done refuses --keep-branch with --delete-review", async () => {
+  const result = await cli("done", "feature", "--keep-branch", "--delete-review");
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr).toContain("Cannot combine --keep-branch and --delete-review");
+});
+
 test("new help describes implemented command and supported options", async () => {
   const result = await cli("new", "--help");
   expect(result.exitCode).toBe(0);
