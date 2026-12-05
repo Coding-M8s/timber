@@ -2,7 +2,7 @@ import type { GithubRepository } from "../github/repository";
 import type { IssueSummary, IssueTrackerRuntime } from "../app-issue/trackers";
 import type { IssueListSettings, JiraConfig } from "../types";
 
-export type IssueQuery = "sprint" | "assigned" | "open" | "search" | "board-filters";
+export type IssueQuery = "sprint" | "assigned" | "open" | "search" | "board-filters" | "people";
 
 export type SprintSource = "jira-board" | "jira-jql" | "github-iteration" | "github-milestone" | "linear-cycle";
 
@@ -18,6 +18,22 @@ export interface BoardFilter {
   name: string;
   /** Null when the filter has none or it is blank. */
   description: string | null;
+}
+
+/** Someone an issue can be assigned to. */
+export interface Person {
+  /** What the tracker assigns by: a GitHub login, a Jira account ID or a Linear user ID. */
+  id: string;
+  /** The display name; the GitHub login, or the ID where the tracker gives a blank name. */
+  name: string;
+  /** Whether this is the signed-in account; null when the account could not be read. */
+  me: boolean | null;
+}
+
+/** People by name without case, then by ID, so the order never depends on the tracker's. */
+export function peopleOrder(people: Iterable<Person>): Person[] {
+  const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  return [...people].sort((a, b) => order(a.name.toLowerCase(), b.name.toLowerCase()) || order(a.id, b.id));
 }
 
 /**
@@ -50,7 +66,9 @@ export interface IssueList {
   issues: ListedSummary[];
   /** For board-filters, the board's custom filters; for a list read with `--board-filter`, the ones applied. Absent otherwise. */
   boardFilters?: BoardFilter[];
-  /** True when the tracker had more matching issues than the record holds. */
+  /** For people, everyone the tracker allows as an assignee. Absent otherwise. */
+  people?: Person[];
+  /** True when the tracker had more matching issues, or people, than the record holds. */
   truncated: boolean;
   /**
    * Reads the open pull requests the tracker links to these issues into `links`

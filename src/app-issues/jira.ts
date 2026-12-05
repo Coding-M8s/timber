@@ -6,8 +6,9 @@ import { jiraFieldCandidates, jiraFields, resolveJiraField } from "../jira/field
 import type { JiraFieldDefinition } from "../jira/fields";
 import { boardQuickFilters } from "./jira-board-filters";
 import type { QuickFilter } from "./jira-board-filters";
-import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured } from "./lists";
-import type { Blocker, BoardFilter, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PersonField, PullRequestLinks, SprintInfo } from "./lists";
+import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured, peopleOrder } from "./lists";
+import type { Blocker, BoardFilter, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Person, PersonField, PullRequestLinks,
+  SprintInfo } from "./lists";
 
 /** A Jira login with the fields every list search asks for. */
 type JiraRequest = Awaited<ReturnType<typeof jiraLogin>> & { fields: string };
@@ -113,7 +114,7 @@ function personValues(ctx: ListContext, definitions: readonly JiraFieldDefinitio
 }
 
 /** The signed-in account ID; null when Jira does not say, which some scoped tokens cause. */
-async function myself(ctx: ListContext, request: JiraRequest): Promise<string | null> {
+async function myself(ctx: ListContext, request: Pick<JiraRequest, "apiRoot" | "authorization">): Promise<string | null> {
   const parsed = z.object({ accountId: z.string().min(1) })
     .safeParse((await get(ctx, request, new URL(`${request.apiRoot}/rest/api/3/myself`))).body);
   return parsed.success ? parsed.data.accountId : null;
@@ -460,6 +461,41 @@ function openList(ctx: ListContext, request: JiraRequest, scope: string): Promis
     { label: ctx.label !== null, status: ctx.status !== null });
 }
 
+const assignableWording: MissingWording = {
+  forbidden: "The Jira login cannot list who can be assigned in [jira].project; it needs Browse users and groups or Assign issues.",
+  notFound: "Jira has no project with the key in [jira].project, or it is hidden from this login.",
+};
+
+/** Users per range of the assignable user search. */
+const userRange = 100;
+/** Jira's assignable user search looks only at the site's first 1,000 users. */
+const userRanges = 10;
+const assignableUser = z.object({ accountId: z.string().min(1), displayName: z.string().optional(), active: z.boolean().optional() });
+
+/**
+ * Everyone `GET /rest/api/3/user/assignable/search` allows in `[jira].project`. Jira takes each range of
+ * `startAt` and `maxResults` from the site's users before it keeps the assignable ones, so a short or empty
+ * range is not the end; every range up to the thousandth user is read. People in the last range mean the
+ * site may have users past it, which Jira never returns, so the list is then marked truncated.
+ */
+async function assignablePeople(ctx: ListContext, login: Pick<JiraRequest, "apiRoot" | "authorization">, project: string): Promise<IssueList> {
+  const ranges = await Promise.all(Array.from({ length: userRanges }, async (_unused, index) => {
+    const url = new URL(`${login.apiRoot}/rest/api/3/user/assignable/search`);
+    url.search = new URLSearchParams({ project, startAt: String(index * userRange), maxResults: String(userRange) }).toString();
+    const parsed = z.array(assignableUser).safeParse((await get(ctx, login, url, undefined, false, assignableWording)).body);
+    if (!parsed.success) throw unusable("jira");
+    return parsed.data;
+  }));
+  const found = new Map<string, Person>();
+  for (const user of ranges.flat()) {
+    // A blank display name still names someone, so the account ID stands in for it.
+    if (user.active !== false && !found.has(user.accountId)) found.set(user.accountId, { id: user.accountId, name: user.displayName?.trim() || user.accountId, me: null });
+  }
+  const account = found.size === 0 ? null : await myself(ctx, login).catch(error => { if (ctx.signal.aborted) throw error; return null; });
+  const people = [...found.values()].map(person => ({ ...person, me: account === null ? null : person.id === account }));
+  return { sprint: null, issues: [], truncated: ranges.at(-1)!.length > 0, people: peopleOrder(people) };
+}
+
 /** Board custom filters need the board itself, whether or not a Jira site is set. */
 function checkBoardSetting(query: IssueQuery, ctx: ListContext): void {
   if ((query === "board-filters" || ctx.boardFilters.length > 0) && ctx.settings.jira.board === undefined) {
@@ -476,7 +512,9 @@ function checkSettings(query: IssueQuery, ctx: ListContext): void {
     throw new NotConfigured("No Jira sprint is configured. Set [jira].board to a Scrum board, or [jira].sprint_jql.");
   }
   // The board scopes a list read through its custom filters, so open needs no project then.
-  if (query === "open" && project === undefined && ctx.boardFilters.length === 0) throw new NotConfigured("No Jira project is configured. Set [jira].project to a project key.");
+  if ((query === "open" && ctx.boardFilters.length === 0 || query === "people") && project === undefined) {
+    throw new NotConfigured("No Jira project is configured. Set [jira].project to a project key.");
+  }
 }
 
 /** One read-only Jira list. Returns null when a board is configured but has no active sprint. */
@@ -484,6 +522,7 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
   const { board, sprintJql, project } = ctx.settings.jira;
   checkSettings(query, ctx);
   const login = await jiraLogin(ctx.jira, ctx.runtime, ctx.signal);
+  if (query === "people") return assignablePeople(ctx, login, project!);
   if (query === "board-filters") {
     return { sprint: null, issues: [], truncated: false, boardFilters: (await readQuickFilters(ctx, login, board!)).map(plainFilter) };
   }

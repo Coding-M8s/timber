@@ -4,8 +4,8 @@ import type { IssueSummary } from "../app-issue/trackers";
 import { isJiraTicketKey } from "../jira/branch";
 import { missingIssue } from "../linear/client";
 import { pullUrl } from "./github";
-import { batches, keyPrefix, maxSprintIssues, NotConfigured } from "./lists";
-import type { Blocker, BlockerLinks, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PullRequestLinks } from "./lists";
+import { batches, keyPrefix, maxSprintIssues, NotConfigured, peopleOrder } from "./lists";
+import type { Blocker, BlockerLinks, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Person, PullRequestLinks } from "./lists";
 
 // Linear counts query cost by page size, so a few labels are read; an issue with more has null labels.
 const issueFields = "id identifier url title state { name type } assignee { displayName isMe } labels(first: 20) { pageInfo { hasNextPage } nodes { name } }";
@@ -247,13 +247,50 @@ async function linearBlockers(ctx: ListContext, token: string, ids: ReadonlyMap<
   }));
 }
 
+/** Team members per page, Linear's largest. */
+const memberPage = 250;
+/** Most member pages read, so the list stays within the time limit. */
+const memberPages = 4;
+const member = z.object({ id: z.string().min(1), name: z.string(), displayName: z.string(), isMe: z.boolean(), active: z.boolean().optional() });
+
+/**
+ * The members of `[linear].team`, who are the people its issues can be assigned to. Linear leaves out
+ * disabled and suspended accounts unless asked; one it marks inactive anyway is left out too.
+ */
+async function members(ctx: ListContext, token: string, team: string): Promise<IssueList> {
+  const query = `query TimberLinearPeople($team: String!, $first: Int!, $after: String) {
+    teams(first: 1, filter: { key: { eq: $team } }) { nodes { members(first: $first, after: $after) {
+      pageInfo { hasNextPage endCursor } nodes { id name displayName isMe active } } } } }`;
+  const found = new Map<string, Person>();
+  let after: string | null = null;
+  let more = true;
+  for (let page = 0; more && page < memberPages; page++) {
+    const parsed = data(z.object({ teams: z.object({ nodes: z.array(z.object({ members: z.object({
+      pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable().optional() }), nodes: z.array(member) }) })) }) }))
+      .safeParse(await graphql(ctx, token, query, { team, first: memberPage, after }));
+    if (!parsed.success) throw unusable("linear");
+    const teamFound = parsed.data.data.teams.nodes[0];
+    if (!teamFound) throw new IssueReadFailure("not-found", "Linear has no team with the key in [linear].team, or it is hidden from this login.");
+    for (const user of teamFound.members.nodes) {
+      if (user.active === false || found.has(user.id)) continue;
+      found.set(user.id, { id: user.id, name: user.displayName.trim() || user.name.trim() || user.id, me: user.isMe });
+    }
+    const { hasNextPage, endCursor } = teamFound.members.pageInfo;
+    more = hasNextPage && typeof endCursor === "string";
+    if (hasNextPage && !more) throw unusable("linear");
+    after = endCursor ?? null;
+  }
+  return { sprint: null, issues: [], truncated: more, people: peopleOrder(found.values()) };
+}
+
 /** One read-only Linear list. Returns null when the team has no active cycle. */
 export async function listLinear(query: IssueQuery, ctx: ListContext): Promise<IssueList | null> {
   const { team } = ctx.settings.linear;
-  if ((query === "sprint" || query === "open") && team === undefined) {
+  if ((query === "sprint" || query === "open" || query === "people") && team === undefined) {
     throw new NotConfigured("No Linear team is configured. Set [linear].team to a team key.");
   }
   const token = await linearLogin(ctx.runtime, ctx.signal);
+  if (query === "people") return members(ctx, token, team!);
   const ids = new Map<string, string>();
   const assigned = new Map<string, boolean | null>();
   const summarize: Summarize = issue => {

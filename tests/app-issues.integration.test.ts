@@ -1326,6 +1326,15 @@ test("missing settings and invalid input fail without reading a login or contact
       ["open", undefined, { tracker: "jira", boardFilter: ["1".repeat(19)] }, "failed", "--board-filter needs a board custom filter ID"],
       ["open", undefined, { tracker: "jira", boardFilter: [" 7"] }, "failed", "--board-filter needs a board custom filter ID"],
       ["open", undefined, { tracker: "jira", boardFilter: Array.from({ length: 21 }, () => "7") }, "failed", "At most 20 --board-filter"],
+      ["people", "x", { tracker: "github" }, "failed", "Only search takes text"],
+      ["people", undefined, { tracker: "github", limit: "5" }, "failed", "people lists the people an issue can be assigned to, not issues, so --limit does not apply"],
+      ["people", undefined, { tracker: "jira", assigned: true }, "failed", "--assigned does not apply"],
+      ["people", undefined, { tracker: "linear", label: "bot" }, "failed", "--label does not apply"],
+      ["people", undefined, { tracker: "github", status: "Done" }, "failed", "--status does not apply"],
+      ["people", undefined, { tracker: "jira", unblocked: true }, "failed", "--unblocked does not apply"],
+      ["people", undefined, { tracker: "linear", personField: ["Reviewer"] }, "failed", "--person-field does not apply"],
+      ["people", undefined, { tracker: "jira", boardFilter: ["7"] }, "failed", "--board-filter does not apply"],
+      ["people", undefined, { tracker: "gitlab" }, "failed", "Unknown tracker"],
       // The saved filter lists are gone; an old caller gets the unknown list record.
       ["filters", undefined, { tracker: "jira" }, "failed", "Unknown list"],
       ["filter", "77", { tracker: "jira" }, "failed", "Unknown list"],
@@ -1599,6 +1608,8 @@ test("the CLI prints one record per call with no prompt, no token and no change"
     const badSecond = await cli(primary, ["open", "--board-filter", "7", "--board-filter", "abc", "--tracker", "jira"], home);
     const boardFiltersLinear = await cli(primary, ["board-filters", "--tracker", "linear"], home);
     const oldFilters = await cli(primary, ["filters", "--tracker", "jira"], home);
+    const peopleOut = await cli(primary, ["people", "--tracker", "linear"], home);
+    const peopleLimit = await cli(primary, ["people", "--tracker", "linear", "--limit", "5"], home);
     // Repeated --person-field options collect, so a sixth is refused.
     const sixFields = await cli(primary, ["open", "--tracker", "linear", ..."abcdef".split("").flatMap(name => ["--person-field", name])], home);
     const fiveFields = await cli(primary, ["open", "--tracker", "linear", "--status", "Todo", ..."abcde".split("").flatMap(name => ["--person-field", name])], home);
@@ -1607,6 +1618,11 @@ test("the CLI prints one record per call with no prompt, no token and no change"
     await writeFile(join(primary, ".timber.toml"), "");
     const noTeam = await cli(primary, ["open", "--tracker", "linear"], home);
     expect(noTeam.record).toMatchObject({ outcome: "failed", reason: "not-configured" });
+    const peopleNoTeam = await cli(primary, ["people", "--tracker", "linear"], home);
+    expect(peopleNoTeam).toMatchObject({ exitCode: 1, record: { query: "people", tracker: "linear", reason: "not-configured", people: [] } });
+    expect(peopleOut).toMatchObject({ exitCode: 1, record: { query: "people", tracker: "linear", outcome: "failed", reason: "sign-in-needed", people: [] } });
+    expect(peopleLimit).toMatchObject({ exitCode: 1, record: { query: "people", reason: "failed",
+      diagnostic: "people lists the people an issue can be assigned to, not issues, so --limit does not apply." } });
     expect(linearOpen.record).toMatchObject({ outcome: "failed", reason: "sign-in-needed" });
     for (const [result, reason] of [[signedOut, "sign-in-needed"], [jiraOut, "sign-in-needed"], [offline, "offline"], [invalid, "failed"]] as const) {
       expect(result.exitCode).toBe(1);
@@ -1627,9 +1643,9 @@ test("the CLI prints one record per call with no prompt, no token and no change"
     expect(badSecond).toMatchObject({ exitCode: 1, record: { query: "open", reason: "failed",
       diagnostic: "--board-filter needs a board custom filter ID, a whole number such as 10042." } });
     expect(boardFiltersLinear).toMatchObject({ exitCode: 1, record: { query: "board-filters", tracker: "linear", reason: "not-configured" } });
-    expect(oldFilters).toMatchObject({ exitCode: 1, record: { query: null, reason: "failed", diagnostic: "Unknown list. Use sprint, assigned, open, search or board-filters." } });
+    expect(oldFilters).toMatchObject({ exitCode: 1, record: { query: null, reason: "failed", diagnostic: "Unknown list. Use sprint, assigned, open, search, board-filters or people." } });
     for (const result of [linearOpen, signedOut, jiraOut, offline, invalid, noTeam, notSprint, mineSignedOut, labelled, emptyLabel,
-      sprintStatus, sixFields, fiveFields, unblocked, boardOut, badSecond, boardFiltersLinear, oldFilters]) {
+      sprintStatus, sixFields, fiveFields, unblocked, boardOut, badSecond, boardFiltersLinear, oldFilters, peopleOut, peopleLimit, peopleNoTeam]) {
       expect(result.stdout.trim().split("\n")).toHaveLength(1);
       expect(result.stdout + result.stderr).not.toContain(githubToken);
     }
@@ -1887,5 +1903,189 @@ test("a list with --board-filter reads person fields, blockers and pull requests
     expect(record.issues[0]!.personFields).toEqual({ Reviewer: { me: true, names: ["Me"] } });
     expect(record.issues[0]).toMatchObject({ blocked: true, blockedBy: [{ key: "ENG-9", title: "Title ENG-9", url: "https://acme.atlassian.net/browse/ENG-9" }],
       pullRequests: [{ number: 1633, branch: "ENG-7-fix" }] });
+  });
+});
+
+/** A GitHub assignee as GET /repos/{owner}/{repo}/assignees answers it: a simple user, with no display name. */
+const githubAssignee = (login: string) => ({ login, id: login.length, type: "User", site_admin: false });
+
+test("people on GitHub lists the repository's assignees from every page, marks the login, and changes nothing", async () => {
+  await withFixture(async ({ primary, directory, all }) => {
+    const before = await snapshot(directory, all);
+    const seen = fresh();
+    const record = await run(primary, "people", undefined, { tracker: "github" }, services(seen, directory, url => {
+      if (url.href === "https://api.github.com/user") return Response.json({ login: "OCTO" });
+      if (url.searchParams.get("page") === null) {
+        expect(url.pathname).toBe("/repos/acme/widgets/assignees");
+        expect(url.searchParams.get("per_page")).toBe("100");
+        return Response.json([githubAssignee("zed"), githubAssignee("octo")],
+          { headers: { link: '<https://api.github.com/repositories/1/assignees?per_page=100&page=2>; rel="next"' } });
+      }
+      expect(url.href).toBe("https://api.github.com/repositories/1/assignees?per_page=100&page=2");
+      return Response.json([githubAssignee("Ada"), githubAssignee("octo")]);
+    }));
+    expect(record).toMatchObject({ query: "people", tracker: "github", outcome: "found", sprint: null, issues: [], boardFilters: [],
+      truncated: false, reason: null, diagnostic: null });
+    expect(record.people).toEqual([
+      { id: "Ada", name: "Ada", me: false },
+      { id: "octo", name: "octo", me: true },
+      { id: "zed", name: "zed", me: false },
+    ]);
+    expect(seen.requests.map(request => request.init.method)).toEqual(["GET", "GET", "GET"]);
+    noSecrets(record);
+
+    // A login that cannot read its own account still lists everyone, with me unknown.
+    const unknown = await run(primary, "people", undefined, { tracker: "github" }, services(fresh(), directory, url =>
+      url.pathname === "/user" ? new Response(null, { status: 403 }) : Response.json([githubAssignee("octo")])));
+    expect(unknown).toMatchObject({ outcome: "found", people: [{ id: "octo", name: "octo", me: null }] });
+
+    // GitHub still has a next page after the last one Timber reads: the list is cut off and says so.
+    let pages = 0;
+    const cut = await run(primary, "people", undefined, { tracker: "github" }, services(fresh(), directory, url => {
+      if (url.pathname === "/user") return Response.json({ login: "nobody" });
+      pages++;
+      return Response.json([githubAssignee(`user${pages}`)], { headers: { link: `<https://api.github.com/x?page=${pages + 1}>; rel="next"` } });
+    }));
+    expect(cut).toMatchObject({ outcome: "found", truncated: true });
+    expect(cut.people).toHaveLength(pages);
+
+    // A repository with no assignees is found and empty; the account is not read.
+    const noneSeen = fresh();
+    const none = await run(primary, "people", undefined, { tracker: "github" }, services(noneSeen, directory, () => Response.json([])));
+    expect(none).toMatchObject({ outcome: "found", people: [], truncated: false });
+    expect(noneSeen.requests).toHaveLength(1);
+
+    for (const [answer, reason] of [[() => new Response(null, { status: 401 }), "sign-in-needed"], [() => new Response(null, { status: 403 }), "forbidden"],
+      [() => new Response(null, { status: 404 }), "not-found"], [() => Response.json([{ id: 1 }]), "failed"], [() => Response.json({}), "failed"]] as const) {
+      const failed = await run(primary, "people", undefined, { tracker: "github" }, services(fresh(), directory, answer));
+      expect(failed).toMatchObject({ query: "people", outcome: "failed", reason, people: [], truncated: false });
+      noSecrets(failed);
+    }
+    expect(await snapshot(directory, all)).toBe(before);
+  });
+});
+
+/** A user as GET /rest/api/3/user/assignable/search answers, shaped after Atlassian's documented User. */
+const jiraUser = (accountId: string, displayName: string, active = true) => ({ accountId, accountType: "atlassian", displayName, active,
+  self: `https://acme.atlassian.net/rest/api/3/user?accountId=${accountId}` });
+
+test("people on Jira reads every range of assignable users in [jira].project, keeps active ones once, and marks the login", async () => {
+  await withFixture(async ({ primary, directory, all }) => {
+    const before = await snapshot(directory, all);
+    const seen = fresh();
+    /** Jira filters each range after taking it, so ranges come back short or empty with more after them. */
+    const ranges: Record<string, object[]> = {
+      0: [jiraUser("acc-b", "Bea"), jiraUser("acc-gone", "Gone", false)],
+      100: [],
+      300: [jiraUser("acc-me", "Me"), jiraUser("acc-b", "Bea"), jiraUser("acc-blank", " ")],
+      700: [jiraUser("acc-a", "ada")],
+    };
+    const answer = (last: object[] = []): Answer => url => {
+      if (url.pathname === "/rest/api/3/myself") return Response.json({ accountId: "acc-me" });
+      expect(url.pathname).toBe("/rest/api/3/user/assignable/search");
+      expect(url.searchParams.get("project")).toBe("ENG");
+      expect(url.searchParams.get("maxResults")).toBe("100");
+      const start = url.searchParams.get("startAt")!;
+      return Response.json(start === "900" ? last : ranges[start] ?? []);
+    };
+    const record = await run(primary, "people", undefined, {}, services(seen, directory, answer()));
+    expect(record).toMatchObject({ query: "people", tracker: "jira", outcome: "found", issues: [], truncated: false, reason: null });
+    expect(record.people).toEqual([
+      { id: "acc-blank", name: "acc-blank", me: false },
+      { id: "acc-a", name: "ada", me: false },
+      { id: "acc-b", name: "Bea", me: false },
+      { id: "acc-me", name: "Me", me: true },
+    ]);
+    const starts = seen.requests.map(request => new URL(request.url)).filter(url => url.pathname.endsWith("/search"))
+      .map(url => Number(url.searchParams.get("startAt"))).sort((a, b) => a - b);
+    expect(starts).toEqual([0, 100, 200, 300, 400, 500, 600, 700, 800, 900]);
+    expect(seen.requests.every(request => request.init.method === "GET")).toBeTrue();
+    noSecrets(record);
+
+    // Someone in the last range Jira looks at means the site may have users Jira never returns.
+    const cut = await run(primary, "people", undefined, {}, services(fresh(), directory, answer([jiraUser("acc-z", "Zoe")])));
+    expect(cut).toMatchObject({ outcome: "found", truncated: true });
+
+    // An account Jira will not name leaves me unknown, without failing the list.
+    const unknown = await run(primary, "people", undefined, {}, services(fresh(), directory, url =>
+      url.pathname === "/rest/api/3/myself" ? Response.json({}) : answer()(url, {})));
+    expect(unknown.people.map(person => person.me)).toEqual([null, null, null, null]);
+
+    for (const [response, reason] of [[() => new Response(null, { status: 401 }), "sign-in-needed"], [() => new Response(null, { status: 403 }), "forbidden"],
+      [() => new Response(null, { status: 404 }), "not-found"], [() => Response.json([{ displayName: "No ID" }]), "failed"],
+      [() => Response.json({ values: [] }), "failed"]] as const) {
+      const failed = await run(primary, "people", undefined, {}, services(fresh(), directory, response));
+      expect(failed).toMatchObject({ outcome: "failed", reason, people: [] });
+      noSecrets(failed);
+    }
+    expect(await snapshot(directory, all)).toBe(before);
+  });
+});
+
+/** Answers one page of the Linear team members query. */
+const linearMembers = (nodes: object[], hasNextPage = false, endCursor: string | null = null) =>
+  Response.json({ data: { teams: { nodes: [{ members: { pageInfo: { hasNextPage, endCursor }, nodes } }] } } });
+const linearMember = (id: string, displayName: string, extra: object = {}) => ({ id, name: `Full ${displayName}`, displayName, isMe: false, active: true, ...extra });
+
+test("people on Linear lists the members of [linear].team from every page, leaving out inactive accounts", async () => {
+  await withFixture(async ({ primary, directory, all }) => {
+    const before = await snapshot(directory, all);
+    const seen = fresh();
+    const record = await run(primary, "people", undefined, { tracker: "linear" }, services(seen, directory, (_url, init) => {
+      const { query, variables } = graphqlBody(init);
+      expect(query).toStartWith("query TimberLinearPeople(");
+      expect(query).not.toContain("mutation");
+      expect(variables).toMatchObject({ team: "LIN", first: 250 });
+      if (variables.after === null) {
+        return linearMembers([linearMember("u-me", "me", { isMe: true }), linearMember("u-off", "off", { active: false })], true, "c1");
+      }
+      expect(variables.after).toBe("c1");
+      return linearMembers([linearMember("u-a", "Ada"), linearMember("u-blank", " "), linearMember("u-me", "me", { isMe: true })]);
+    }));
+    expect(record).toMatchObject({ query: "people", tracker: "linear", outcome: "found", issues: [], truncated: false, reason: null });
+    expect(record.people).toEqual([
+      { id: "u-a", name: "Ada", me: false },
+      // A blank display name falls back to the full name.
+      { id: "u-blank", name: "Full", me: false },
+      { id: "u-me", name: "me", me: true },
+    ]);
+    expect(seen.requests).toHaveLength(2);
+    noSecrets(record);
+
+    // More members than Timber reads: the list is cut off and says so.
+    let pages = 0;
+    const cut = await run(primary, "people", undefined, { tracker: "linear" }, services(fresh(), directory, () =>
+      linearMembers([linearMember(`u-${++pages}`, `User ${pages}`)], true, `c${pages}`)));
+    expect(cut).toMatchObject({ outcome: "found", truncated: true });
+    expect(cut.people).toHaveLength(4);
+
+    for (const [response, reason] of [
+      [() => Response.json({ data: { teams: { nodes: [] } } }), "not-found"],
+      [() => new Response(null, { status: 401 }), "sign-in-needed"],
+      [() => Response.json({ data: { teams: { nodes: [{ members: { nodes: [{ id: "u" }] } }] } } }), "failed"],
+      [() => linearMembers([], true, null), "failed"],
+    ] as const) {
+      const failed = await run(primary, "people", undefined, { tracker: "linear" }, services(fresh(), directory, response));
+      expect(failed).toMatchObject({ outcome: "failed", reason, people: [] });
+      noSecrets(failed);
+    }
+    expect(await snapshot(directory, all)).toBe(before);
+  });
+});
+
+test("people is not-configured without [jira].project or [linear].team, or a tracker, and reads no login", async () => {
+  await withFixture(async ({ primary, directory }) => {
+    await writeFile(join(primary, ".timber.toml"), `[jira]\nsite_url = "https://acme.atlassian.net"\nboard = 12\n[linear]\n`);
+    const refuse = { githubToken: async () => { throw new Error("must not read a login"); },
+      jiraCredentials: async () => { throw new Error("must not read a login"); },
+      linearToken: async () => { throw new Error("must not read a login"); } };
+    for (const [options, diagnostic] of [[{ tracker: "jira" }, "[jira].project"], [{ tracker: "linear" }, "[linear].team"],
+      [{}, "No tracker named"]] as const) {
+      const seen = fresh();
+      const record = await run(primary, "people", undefined, options, services(seen, directory, noFetch, refuse));
+      expect(record).toMatchObject({ query: "people", outcome: "failed", reason: "not-configured", people: [] });
+      expect(record.diagnostic).toContain(diagnostic);
+      expect(seen).toEqual({ requests: [], logins: 0 });
+    }
   });
 });
