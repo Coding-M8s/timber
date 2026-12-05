@@ -72,10 +72,10 @@ async function check(primary: string, services: BotTakeServices, name = "fixer")
 }
 
 async function take(primary: string, key: string, digests: { digest?: string; workflowDigest?: string }, services: BotTakeServices,
-  name = "fixer"): Promise<BotTakeRecord> {
+  name = "fixer", slack = false): Promise<BotTakeRecord> {
   const run = context(primary);
   const options = { ...(digests.digest === undefined ? {} : { digest: digests.digest }),
-    ...(digests.workflowDigest === undefined ? {} : { workflowDigest: digests.workflowDigest }) };
+    ...(digests.workflowDigest === undefined ? {} : { workflowDigest: digests.workflowDigest }), ...(slack ? { slack: true } : {}) };
   const code = await runAppBot("take", [name, key], run.context, undefined, undefined, { options, take: () => services });
   expect(run.out().split("\n")).toHaveLength(2);
   const record = JSON.parse(run.out()) as BotTakeRecord;
@@ -102,6 +102,14 @@ async function gitState(primary: string) {
 }
 
 const bug = (number: number, extra: Partial<GithubIssue> = {}): GithubIssue => ({ number, labels: ["bot:bug"], assignees: [], ...extra });
+
+/** FIXER with a Slack block in issue mode: a Slack message becomes an issue it takes with --slack. */
+const SLACK_FIXER = FIXER.replace("workflow: review\n", "workflow: review\nslack:\n  mode: issue\n  callers: [U012ABCDE]\n");
+const ANSWERER = "---\nslack:\n  mode: answer\n  callers: [U012ABCDE]\n---\nAnswer it.\n";
+/** An issue made from a Slack message: no trigger label. */
+const fromSlack = (number: number, extra: Partial<GithubIssue> = {}): GithubIssue => ({ number, labels: [], assignees: [], ...extra });
+const issueLists = (double: ReturnType<typeof githubDouble>) =>
+  double.sent.filter(request => request.method === "GET" && request.url.pathname === "/repos/acme/widgets/issues");
 
 test("take claims with the label, creates the worktree from the base, applies the claimed event, and runs no hook", async () => {
   await withFixture([bug(10)], FIXER, async ({ primary, directory, double }) => {
@@ -309,6 +317,14 @@ test("the CLI passes take's options through and keeps stdout to the record", asy
       "--workflow-digest", "0".repeat(64)], { cwd: primary, reject: false, stdin: "ignore" });
     expect(JSON.parse(result.stdout)).toMatchObject({ outcome: "stale-digest" });
     expect(result.exitCode).toBe(0);
+    // --slack reaches take: a bot without a slack block is refused before the digests are compared.
+    const slack = await execa(process.execPath, [entry, "__app-bot", "take", "fixer", "10", "--slack", "--digest", "0".repeat(64),
+      "--workflow-digest", "0".repeat(64)], { cwd: primary, reject: false, stdin: "ignore" });
+    expect(JSON.parse(slack.stdout)).toMatchObject({ outcome: "failed", diagnostic: "take --slack needs a bot with slack mode issue." });
+    expect(slack.exitCode).toBe(1);
+    const straySlack = await execa(process.execPath, [entry, "__app-bot", "check", "fixer", "--slack"], { cwd: primary, reject: false, stdin: "ignore" });
+    expect(straySlack.exitCode).toBe(1);
+    expect(straySlack.stdout).toBe("");
     // Every --skip reaches check: the second is the bad one, refused before any request.
     const skipped = await execa(process.execPath, [entry, "__app-bot", "check", "fixer", "--skip", "1", "--skip", "ENG-1"],
       { cwd: primary, reject: false, stdin: "ignore" });
@@ -397,5 +413,135 @@ test("a Jira field claim sets the field to me, and clears it when the worktree c
     expect(record).toMatchObject({ key: "ENG-4", outcome: "failed", released: true, worktree: null });
     const writes = sent.filter(request => request.method === "PUT").map(request => request.body);
     expect(writes).toEqual([{ fields: { customfield_200: { accountId: "me-1" } } }, { fields: { customfield_200: null } }]);
+  });
+});
+
+test("take --slack takes an issue without the trigger label for a slack issue bot, and take without it refuses as before", async () => {
+  await withFixture([fromSlack(12), bug(10)], SLACK_FIXER, async ({ primary, directory, double }) => {
+    const services = takeServices(directory, double.fetch);
+    const checked = await check(primary, services);
+    expect(checked.candidates.map(issue => issue.key)).toEqual(["10"]);
+    const before = await gitState(primary);
+    const refused = await take(primary, "12", checked, services);
+    expect(refused).toMatchObject({ outcome: "failed", worktree: null, update: null, released: false });
+    expect(refused.diagnostic).toContain("no longer matches the bot's trigger");
+    expect(issueLists(double).at(-1)!.url.searchParams.get("labels")).toBe("bot:bug");
+    expect(await gitState(primary)).toEqual(before);
+
+    const record = await take(primary, "12", checked, services, "fixer", true);
+    expect(record).toMatchObject({ key: "12", outcome: "taken", released: false, diagnostic: null, worktree: { branch: "GH-12-fix-thing-12" } });
+    // The --slack list reads the newest open issues, not the trigger's label.
+    expect(issueLists(double).at(-1)!.url.searchParams.has("labels")).toBe(false);
+    const writes = double.writes().filter(request => request.url.pathname !== "/graphql");
+    expect(writes.map(request => [request.method, request.url.pathname])).toEqual([
+      ["POST", "/repos/acme/widgets/issues/12/labels"], ["POST", "/repos/acme/widgets/issues/12/comments"]]);
+    expect(writes[0]!.body).toEqual({ labels: ["bot:taken"] });
+    // An issue that does match the trigger is taken with --slack too.
+    expect(await take(primary, "10", checked, services, "fixer", true)).toMatchObject({ outcome: "taken", worktree: { branch: "GH-10-fix-thing-10" } });
+  });
+});
+
+test("take --slack refuses a bot without slack mode issue before reading the tracker", async () => {
+  await withFixture([fromSlack(12)], FIXER, async ({ primary, directory, double }) => {
+    const services = takeServices(directory, double.fetch);
+    const checked = await check(primary, services);
+    await writeBot(primary, "answerer", ANSWERER);
+    const sent = double.sent.length;
+    const before = await gitState(primary);
+    for (const name of ["fixer", "answerer"]) {
+      const record = await take(primary, "12", checked, services, name, true);
+      expect(record).toMatchObject({ outcome: "failed", worktree: null, update: null, released: false });
+      expect(record.diagnostic).toContain("take --slack needs a bot with slack mode issue");
+    }
+    expect(double.sent.length).toBe(sent);
+    expect(await gitState(primary)).toEqual(before);
+  });
+});
+
+test("take --slack reports already-claimed, refuses blocked and closed issues, and changes nothing", async () => {
+  const issues = [fromSlack(13, { state: "closed" }), fromSlack(12, { labels: ["bot:taken"] }), fromSlack(11, { blockedBy: [12] })];
+  await withFixture(issues, SLACK_FIXER, async ({ primary, directory, double }) => {
+    const services = takeServices(directory, double.fetch);
+    const checked = await check(primary, services);
+    const before = await gitState(primary);
+    expect(await take(primary, "12", checked, services, "fixer", true))
+      .toMatchObject({ outcome: "already-claimed", worktree: null, update: null, released: false, diagnostic: null });
+    const blocked = await take(primary, "11", checked, services, "fixer", true);
+    expect(blocked).toMatchObject({ outcome: "failed", worktree: null });
+    expect(blocked.diagnostic).toContain("The issue is blocked");
+    for (const key of ["13", "99"]) {
+      const closed = await take(primary, key, checked, services, "fixer", true);
+      expect(closed).toMatchObject({ outcome: "failed", worktree: null });
+      expect(closed.diagnostic).toBe("The issue is not among the open issues the bot's tracker lists; nothing was changed.");
+    }
+    expect(double.writes().filter(request => request.url.pathname !== "/graphql")).toEqual([]);
+    expect(await gitState(primary)).toEqual(before);
+  });
+});
+
+test("take --slack removes its label claim when the worktree cannot be created", async () => {
+  const issues = [fromSlack(12)];
+  await withFixture(issues, SLACK_FIXER, async ({ primary, directory, double }) => {
+    await git(primary, "branch", "GH-12-fix-thing-12");
+    const services = takeServices(directory, double.fetch);
+    const before = await gitState(primary);
+    const record = await take(primary, "12", await check(primary, services), services, "fixer", true);
+    expect(record).toMatchObject({ outcome: "failed", worktree: null, update: null, released: true });
+    expect(record.diagnostic).toContain("already exists");
+    const writes = double.writes().filter(request => request.url.pathname !== "/graphql");
+    expect(writes.map(request => [request.method, request.url.pathname])).toEqual([
+      ["POST", "/repos/acme/widgets/issues/12/labels"], ["DELETE", "/repos/acme/widgets/issues/12/labels/bot%3Ataken"]]);
+    expect(issues[0]!.labels).toEqual([]);
+    expect(await gitState(primary)).toEqual(before);
+  });
+});
+
+test("take --slack on Jira leaves out the trigger's column and field, and still reads and writes the claim field", async () => {
+  await withRepository(async (primary, directory) => {
+    await addOrigin(primary, directory);
+    await writeFile(join(primary, ".timber.toml"), `default_tracker = "jira"\nbase_branch = "trunk"\n[jira]\nsite_url = "https://acme.atlassian.net"\nproject = "ENG"\n`);
+    await writeBot(primary, "reviewer", "---\nlevel: start\ntrigger:\n  column: Ready\n  field: { Initial Reviewer: me }\n"
+      + "claim: { field: Bot Owner }\nslack:\n  mode: issue\n  callers: [U012ABCDE]\n---\nDo it.\n");
+    const owner: { value: unknown } = { value: null };
+    const sent: Sent[] = [];
+    const fetch = async (url: string, init: RequestInit) => {
+      const request: Sent = { method: init.method ?? "GET", url: new URL(url), body: init.body === undefined ? undefined : JSON.parse(String(init.body)) };
+      sent.push(request);
+      const path = request.url.pathname;
+      if (path === "/rest/api/3/field") {
+        return Response.json([{ id: "customfield_200", name: "Bot Owner", schema: { type: "user" } },
+          { id: "customfield_201", name: "Initial Reviewer", schema: { type: "user" } }]);
+      }
+      if (path === "/rest/api/3/myself") return Response.json({ accountId: "me-1", displayName: "Me" });
+      if (path === "/rest/api/3/search/jql") {
+        if (request.url.searchParams.get("jql")!.includes("development")) return Response.json({ issues: [] });
+        // A Slack-made issue: in To Do, with nobody in the trigger's field.
+        return Response.json({ issues: [{ key: "ENG-5", fields: { summary: "Fix the thing", status: { name: "To Do", statusCategory: { key: "new" } },
+          assignee: null, labels: [], issuelinks: [], project: { id: "1000", key: "ENG" }, customfield_200: owner.value, customfield_201: null } }] });
+      }
+      if (path === "/rest/api/3/issue/ENG-5" && request.method === "GET") {
+        return Response.json({ key: "ENG-5", fields: { status: { name: "To Do", statusCategory: { key: "new" } }, project: { id: "1000", key: "ENG" } } });
+      }
+      if (path === "/rest/api/3/issue/ENG-5" && request.method === "PUT") {
+        owner.value = (request.body as { fields: Record<string, unknown> }).fields.customfield_200;
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected request ${request.method} ${url}`);
+    };
+    const services = takeServices(directory, fetch);
+    const checked = await check(primary, services, "reviewer");
+    expect(checked.candidates).toEqual([]);
+    const refused = await take(primary, "ENG-5", checked, services, "reviewer");
+    expect(refused.diagnostic).toContain("no longer matches the bot's trigger");
+    const lists = () => sent.filter(request => request.url.pathname === "/rest/api/3/search/jql"
+      && !request.url.searchParams.get("jql")!.includes("development")).map(request => request.url.searchParams.get("jql")!);
+    expect(lists().at(-1)).toContain("Ready");
+
+    const record = await take(primary, "ENG-5", checked, services, "reviewer", true);
+    expect(record).toMatchObject({ key: "ENG-5", outcome: "taken", released: false, worktree: { branch: "ENG-5-fix-the-thing" } });
+    expect(lists().at(-1)).not.toContain("Ready");
+    expect(sent.filter(request => request.method === "PUT").map(request => request.body)).toEqual([{ fields: { customfield_200: { accountId: "me-1" } } }]);
+    // A second take sees the worktree and the claim.
+    expect(await take(primary, "ENG-5", checked, services, "reviewer", true)).toMatchObject({ outcome: "already-claimed" });
   });
 });

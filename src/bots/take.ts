@@ -29,7 +29,12 @@ export interface BotTakeRecord {
   diagnostic: string | null;
 }
 
-export interface BotTakeOptions { digest?: string; workflowDigest?: string }
+export interface BotTakeOptions {
+  digest?: string;
+  workflowDigest?: string;
+  /** Take an issue that does not match the trigger, as made from a Slack message; only for a bot whose `slack.mode` is `issue`. */
+  slack?: boolean;
+}
 
 /**
  * Tracker reads and writes go through the list and update services; Git work is
@@ -76,12 +81,16 @@ function updateServices(services: BotTakeServices): IssueUpdateServices {
     trackers: services.trackers, timeoutMs: services.updateTimeoutMs };
 }
 
-/** The issue take read again, while it may go on to the claim check; otherwise why it must not claim it. */
-function takeable(list: AppIssuesRecord, key: string, settings: TriggeredBotSettings): ListedIssue | BotFailure {
+/**
+ * The issue take read again, while it may go on to the claim check; otherwise
+ * why it must not claim it. With `slack` the trigger is not matched.
+ */
+function takeable(list: AppIssuesRecord, key: string, settings: TriggeredBotSettings, slack: boolean): ListedIssue | BotFailure {
   const issue = list.issues.find(value => value.key.toUpperCase() === key);
-  if (issue === undefined || issue.status.category === "closed" || !matchesField(issue, settings)) {
-    return new BotFailure(`The issue no longer matches the bot's trigger${list.truncated ? ", or is not among the newest 100 matching issues" : ""}; nothing was changed.`);
-  }
+  const notOpen = () => new BotFailure(`The issue is not among the open issues the bot's tracker lists${list.truncated ? ", or is not among the newest 100" : ""}; nothing was changed.`);
+  const notMatching = () => new BotFailure(`The issue no longer matches the bot's trigger${list.truncated ? ", or is not among the newest 100 matching issues" : ""}; nothing was changed.`);
+  if (issue === undefined || issue.status.category === "closed") return slack ? notOpen() : notMatching();
+  if (!slack && !matchesField(issue, settings)) return notMatching();
   return botBlocked(issue) ? new BotFailure("The issue is blocked, or Timber could not tell whether it is; nothing was changed.") : issue;
 }
 
@@ -89,7 +98,8 @@ function takeable(list: AppIssuesRecord, key: string, settings: TriggeredBotSett
  * Claim one issue for a bot and create its worktree, then apply the bot's
  * `claimed` event. Refuses before any request when the approved digests no
  * longer match the files. Re-reads the issue first and takes it only while it
- * still matches, is not blocked, and nobody has it. A failure after the claim removes the
+ * still matches, is not blocked, and nobody has it. With `slack`, only for a
+ * bot whose `slack.mode` is `issue`, the issue need not match the trigger. A failure after the claim removes the
  * claim again. Runs no setup hook, editor, or agent.
  */
 export async function takeBot(cwd: string, name: string, key: string, options: BotTakeOptions,
@@ -111,7 +121,7 @@ export async function takeBot(cwd: string, name: string, key: string, options: B
   let tracker: LinkedTracker;
   try {
     repository = await services.discoverRepository(cwd);
-    const bot = await namedBot(repository, name);
+    const bot = await namedBot(repository, name, options.slack === true);
     config = await services.loadConfig(repository);
     settings = bot.settings;
     const workflowDigest = botWorkflowDigest(config, settings);
@@ -128,10 +138,11 @@ export async function takeBot(cwd: string, name: string, key: string, options: B
     return failed(error, "Cannot read this repository's bots or settings.");
   }
 
-  // The same list as check, read again right before the claim.
-  const list = await readAppIssues(cwd, "open", undefined, botListOptions(tracker, settings), services);
+  // The same list as check, read again right before the claim; with --slack, without the trigger.
+  const slack = options.slack === true;
+  const list = await readAppIssues(cwd, "open", undefined, botListOptions(tracker, settings, !slack), services);
   if (list.outcome === "failed") return Object.assign(record, { outcome: "failed", diagnostic: list.diagnostic });
-  const issue = takeable(list, record.key, settings);
+  const issue = takeable(list, record.key, settings, slack);
   if (issue instanceof BotFailure) return failed(issue);
   if (isClaimed(issue, settings)) return Object.assign(record, { outcome: "already-claimed" });
 

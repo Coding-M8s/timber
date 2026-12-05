@@ -48,6 +48,7 @@ timber __app-bot new -- '<template>' '<name>'
 timber __app-bot verify -- '<name>' '/absolute/worktree path'
 timber __app-bot check --skip '<key>' -- '<name>'
 timber __app-bot take --digest '<hex>' --workflow-digest '<hex>' -- '<name>' '<key>'
+timber __app-bot take --slack --digest '<hex>' --workflow-digest '<hex>' -- '<name>' '<key>'
 timber arena new '<name>' --prompt-file /private/temp/task.txt --tool codex --runs 2 --no-editor --no-agent --result-file /private/temp/arena.json
 timber arena pick '<arena>' --inspect --json
 timber arena pick '<arena>' --winner '<label>' --result-file /private/temp/pick.json
@@ -3120,11 +3121,26 @@ type BotIssue = { key: string; title: string; url: string }; // key: a GitHub nu
 
 ### Taking an issue
 
-`timber __app-bot take <name> <key> --digest <hex> --workflow-digest <hex>`
+`timber __app-bot take <name> <key> --digest <hex> --workflow-digest <hex> [--slack]`
 claims one issue for a `stage`, `start`, or `pr` bot and creates its worktree.
 Run it inside the repository's turn, as New worktree, once per free slot. It
 runs no setup hook, editor, or agent. It prints one `BotTakeRecord` plus
 newline and exits 1 only when the outcome is `failed`.
+
+`--slack` takes an open issue that does not match the bot's trigger, such as
+one the app made from a Slack message, which has no trigger label. Only a bot
+whose `slack.mode` is `issue` takes it; any other bot, an answer bot or one
+with no `slack` block, is refused before the digests are compared and before
+any tracker request: the outcome is `failed` with the diagnostic "take --slack
+needs a bot with slack mode issue.", and nothing is read, written, or created.
+Without `--slack`, such an issue is refused as in step 2. Everything else is
+as below: the claim, its release on failure, the `claimed` event, and the
+record. Timber cannot tell where an issue came from, so any open issue the
+check rules allow can be taken with `--slack`; pass it only for an issue the
+app made. Make the issue unassigned: an assigned issue is `already-claimed`
+by the claim rules in step 2 (for `claim: assignee`, any assignee). A Timber
+older than the flag fails with `error: unknown option '--slack'` on stderr;
+pass it only when `features` names `slack`.
 
 ```ts
 type BotTakeRecord = {
@@ -3148,7 +3164,11 @@ In order:
    read from the tracker, written, or created. Approve again first.
 2. The issue is read again with the check's list. It must still be open and
    match; otherwise `failed`, with nothing written (an issue past the 100
-   newest matches cannot be taken either). An issue the check would skip as
+   newest matches cannot be taken either). With `--slack` the list leaves the
+   trigger out (its label, column, and person field), so it is the 100 newest
+   open issues, and the issue need only be open and among them. Take a
+   Slack-made issue soon after making it: once 100 newer issues are open, it
+   can no longer be taken. An issue the check would skip as
    `blocked` is `failed` too, with nothing written. When it is claimed by the
    check's rules, the outcome is `already-claimed` and nothing is written.
 3. The claim, through `__app-issue-update`: the claim label is added, or the

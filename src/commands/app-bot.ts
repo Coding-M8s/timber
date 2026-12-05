@@ -28,7 +28,7 @@ export type { BotVerifyServices } from "../bots/verify";
 export type { BotTakeServices } from "../bots/take";
 
 /** Options of `__app-bot`; each applies to one action only. */
-export interface AppBotOptions { skip?: string[]; digest?: string; workflowDigest?: string; withAnswerBots?: boolean }
+export interface AppBotOptions { skip?: string[]; digest?: string; workflowDigest?: string; withAnswerBots?: boolean; slack?: boolean }
 
 export const defaultAppBotServices = (env: NodeJS.ProcessEnv = process.env): AppBotServices => ({
   discoverRepository: cwd => discoverRepository(cwd),
@@ -85,7 +85,7 @@ export async function runAppBot(
   verify: () => BotVerifyServices = () => defaultBotVerifyServices(), extras: AppBotExtras = {},
 ): Promise<number> {
   const options = extras.options ?? {};
-  const allowed: Record<string, (keyof AppBotOptions)[]> = { list: ["withAnswerBots"], check: ["skip"], take: ["digest", "workflowDigest"] };
+  const allowed: Record<string, (keyof AppBotOptions)[]> = { list: ["withAnswerBots"], check: ["skip"], take: ["digest", "workflowDigest", "slack"] };
   const flags: Partial<Record<keyof AppBotOptions, string>> = { workflowDigest: "workflow-digest", withAnswerBots: "with-answer-bots" };
   const given = (Object.keys(options) as (keyof AppBotOptions)[]).filter(key => options[key] !== undefined);
   const stray = given.find(key => !(allowed[action] ?? []).includes(key));
@@ -114,11 +114,12 @@ export async function runAppBot(
     return print(await checkBot(context.cwd, operands[0]!, { skip: options.skip ?? [] }, issues));
   }
   if (action === "take") {
-    if (operands.length !== 2) throw new Error("Use __app-bot take <name> <key> --digest <hex> --workflow-digest <hex>.");
+    if (operands.length !== 2) throw new Error("Use __app-bot take <name> <key> --digest <hex> --workflow-digest <hex> [--slack].");
     const take = extras.take?.() ?? defaultBotTakeServices(context.cwd);
     return print(await takeBot(context.cwd, operands[0]!, operands[1]!,
       { ...(options.digest === undefined ? {} : { digest: options.digest }),
-        ...(options.workflowDigest === undefined ? {} : { workflowDigest: options.workflowDigest }) }, take));
+        ...(options.workflowDigest === undefined ? {} : { workflowDigest: options.workflowDigest }),
+        slack: options.slack === true }, take));
   }
   throw new Error("Unknown __app-bot action. Use list, new, verify, check, or take.");
 }

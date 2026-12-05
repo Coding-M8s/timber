@@ -57,7 +57,7 @@ export interface BotEventWrites {
   comment: string | null;
 }
 
-// fallow-ignore-next-line unused-type -- kept for take --slack (#283) and the record the app reads
+// fallow-ignore-next-line unused-type -- part of the bot record the app reads
 export interface BotSlack {
   mode: SlackMode;
   /** The Slack app's ID, written by the app's Connect Slack; null until then. */
