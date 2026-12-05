@@ -2,7 +2,7 @@ import type { GithubRepository } from "../github/repository";
 import type { IssueSummary, IssueTrackerRuntime } from "../app-issue/trackers";
 import type { IssueListSettings, JiraConfig } from "../types";
 
-export type IssueQuery = "sprint" | "assigned" | "open" | "search" | "board-filters" | "people";
+export type IssueQuery = "sprint" | "assigned" | "open" | "search" | "board-filters" | "people" | "milestones";
 
 export type SprintSource = "jira-board" | "jira-jql" | "github-iteration" | "github-milestone" | "linear-cycle";
 
@@ -30,6 +30,31 @@ export interface Person {
   me: boolean | null;
 }
 
+/** The milestone an issue belongs to: a GitHub milestone, a Jira fix version or a Linear project. */
+export interface IssueMilestone {
+  /** What `--milestone` takes: a GitHub milestone number, a Jira version ID or a Linear project ID. */
+  id: string;
+  name: string;
+}
+
+/** An open milestone as `milestones` lists it. */
+export interface Milestone extends IssueMilestone {
+  /** The due date as YYYY-MM-DD; null when none is set. */
+  dueOn: string | null;
+  /** Open issues in it as the tracker counts them; null when that could not be read. */
+  openIssues: number | null;
+}
+
+/** A `--milestone` value: one milestone's ID, or `none` for issues without one. */
+export type MilestoneFilter = { id: string } | "none";
+
+/** Milestones by due date (none last), then by name without case, then by ID, so the order never depends on the tracker's. */
+export function milestoneOrder(milestones: Iterable<Milestone>): Milestone[] {
+  const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  return [...milestones].sort((a, b) => (a.dueOn === null ? 1 : 0) - (b.dueOn === null ? 1 : 0) || order(a.dueOn ?? "", b.dueOn ?? "")
+    || order(a.name.toLowerCase(), b.name.toLowerCase()) || order(a.id, b.id));
+}
+
 /** People by name without case, then by ID, so the order never depends on the tracker's. */
 export function peopleOrder(people: Iterable<Person>): Person[] {
   const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -51,6 +76,8 @@ export type PersonFields = Record<string, PersonField | null>;
  * the record fills in null for the rest.
  */
 export type ListedSummary = IssueSummary & { labels: string[] | null; projectStatus?: string | null; personFields?: PersonFields;
+  /** The issue's milestone; null when it has none or it could not be read. */
+  milestone: IssueMilestone | null;
   /** Open blockers read with the list itself (Jira); absent when a `blockers` reader fills them in, or none does. */
   blockedBy?: Blocker[] | null };
 
@@ -68,6 +95,8 @@ export interface IssueList {
   boardFilters?: BoardFilter[];
   /** For people, everyone the tracker allows as an assignee. Absent otherwise. */
   people?: Person[];
+  /** For milestones, the open ones. Absent otherwise. */
+  milestones?: Milestone[];
   /** True when the tracker had more matching issues, or people, than the record holds. */
   truncated: boolean;
   /**
@@ -143,6 +172,8 @@ export interface ListContext {
   label: string | null;
   /** For open: keep only issues in this status (a GitHub Project Status option); null for every other list. */
   status: string | null;
+  /** For sprint, assigned and open: keep only issues in this milestone, or without one; null for no filter. */
+  milestone: MilestoneFilter | null;
   /** Person fields to read on every issue, by name; empty when none were asked for. */
   personFields: readonly string[];
   /** Today, for choosing a GitHub project's current iteration. */

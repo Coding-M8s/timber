@@ -6,14 +6,14 @@ import { jiraFieldCandidates, jiraFields, resolveJiraField } from "../jira/field
 import type { JiraFieldDefinition } from "../jira/fields";
 import { boardQuickFilters } from "./jira-board-filters";
 import type { QuickFilter } from "./jira-board-filters";
-import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured, peopleOrder } from "./lists";
-import type { Blocker, BoardFilter, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Person, PersonField, PullRequestLinks,
-  SprintInfo } from "./lists";
+import { batches, keyPrefix, maxSprintIssues, milestoneOrder, mine, NotConfigured, peopleOrder } from "./lists";
+import type { Blocker, BoardFilter, IssueList, IssueMilestone, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone, Person, PersonField,
+  PullRequestLinks, SprintInfo } from "./lists";
 
 /** A Jira login with the fields every list search asks for. */
 type JiraRequest = Awaited<ReturnType<typeof jiraLogin>> & { fields: string };
 
-const baseFields = "summary,status,assignee,labels,issuelinks";
+const baseFields = "summary,status,assignee,labels,issuelinks,fixVersions";
 /** Fields read per person field name, so a name shared by many team-managed projects stays one search. */
 const maxFieldCandidates = 10;
 const listIssue = z.object({
@@ -27,8 +27,27 @@ const listIssue = z.object({
     labels: z.unknown().optional(),
     // Read apart too, so unreadable links leave the issue listed with null blockers.
     issuelinks: z.unknown().optional(),
+    // And the fix versions, so unreadable ones leave the issue listed with a null milestone.
+    fixVersions: z.unknown().optional(),
   }),
 });
+
+const fixVersion = z.object({ id: z.string().regex(/^[1-9][0-9]{0,17}$/u), name: z.string(), released: z.boolean().optional(),
+  archived: z.boolean().optional(), releaseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).nullable().optional() });
+
+/**
+ * The fix version that stands for an issue's milestone: of its unreleased, unarchived versions the one with the
+ * earliest release date, one without a date after dated ones and Jira's order breaking ties; when every one is
+ * released or archived, the first in Jira's order. Null when it has none or they are unreadable.
+ */
+function jiraMilestone(value: unknown): IssueMilestone | null {
+  const parsed = z.array(fixVersion).safeParse(value);
+  if (!parsed.success || parsed.data.length === 0) return null;
+  const pending = parsed.data.filter(version => version.released !== true && version.archived !== true);
+  const date = (version: z.infer<typeof fixVersion>) => version.releaseDate ?? "9999-99-99";
+  const chosen = pending.length === 0 ? parsed.data[0]! : pending.reduce((best, version) => date(version) < date(best) ? version : best);
+  return { id: chosen.id, name: chosen.name };
+}
 
 const issueLink = z.object({
   type: z.object({ inward: z.string() }),
@@ -71,7 +90,7 @@ function summary(request: JiraRequest, issue: z.infer<typeof listIssue>): Listed
     assignee: value.assignee ? value.assignee.displayName.trim() || value.assignee.accountId || null : null,
     // Jira reserves "undefined" for statuses outside the three groups; they are not started.
     status: { name: value.status.name, category: key in jiraCategories ? jiraCategories[key as keyof typeof jiraCategories] : "open" },
-    labels: labels.success ? labels.data : null, blockedBy: jiraBlockers(request.siteOrigin, value.issuelinks) };
+    labels: labels.success ? labels.data : null, blockedBy: jiraBlockers(request.siteOrigin, value.issuelinks), milestone: jiraMilestone(value.fixVersions) };
   const { assignee } = value;
   assigneeIds.set(result, assignee === undefined ? undefined : assignee === null ? []
     : assignee.accountId === undefined ? undefined : [assignee.accountId]);
@@ -140,14 +159,14 @@ const searchPage = z.object({ issues: z.array(listIssue), nextPageToken: z.strin
  * Whether a rejected search names one field, as Jira does for a label or status value it does not know.
  * Jira words its messages in the login's language, so this match is best effort.
  */
-function rejectsField(body: unknown, field: "labels" | "status"): boolean {
+function rejectsField(body: unknown, field: "labels" | "status" | "fixVersion"): boolean {
   const parsed = z.object({ errorMessages: z.array(z.string()).optional(), errors: z.record(z.string(), z.unknown()).optional() }).safeParse(body);
   if (!parsed.success) return false;
   return field in (parsed.data.errors ?? {}) || (parsed.data.errorMessages ?? []).some(message => message.includes(`does not exist for the field '${field}'`));
 }
 
 /** Which values the caller gave a search, so a rejection of one of them can be told apart. */
-interface Filtered { label: boolean; status: boolean }
+interface Filtered { label: boolean; status: boolean; milestone?: boolean }
 
 /**
  * A search Jira rejected with 400: not-found when it names the status value, no issues when it names
@@ -157,6 +176,9 @@ function rejectedSearch(body: unknown, filtered: Filtered, rejected: string,
   unknownStatus = "Jira has no status with the --status name; check its spelling."): IssueList {
   // Status first: an unknown status is a setting to fix, while an unknown label only means no issue has it.
   if (filtered.status && rejectsField(body, "status")) throw new IssueReadFailure("not-found", unknownStatus);
+  if (filtered.milestone === true && rejectsField(body, "fixVersion")) {
+    throw new IssueReadFailure("not-found", "Jira has no fix version with the --milestone ID; list them with milestones.");
+  }
   if (filtered.label && rejectsField(body, "labels")) return { sprint: null, issues: [], truncated: false };
   throw new IssueReadFailure("failed", rejected);
 }
@@ -167,7 +189,8 @@ function rejectedSearch(body: unknown, filtered: Filtered, rejected: string,
  */
 async function search(ctx: ListContext, request: JiraRequest, jql: string, limit: number, rejected: string,
   filtered: Filtered = { label: false, status: false }): Promise<IssueList> {
-  const readBody = filtered.label || filtered.status;
+  filtered = { ...filtered, milestone: ctx.milestone !== null };
+  const readBody = filtered.label || filtered.status || filtered.milestone;
   const issues: ListedSummary[] = [];
   let token: string | null | undefined;
   do {
@@ -202,8 +225,8 @@ async function activeSprints(ctx: ListContext, request: JiraRequest, board: numb
 async function boardSprint(ctx: ListContext, request: JiraRequest, board: number): Promise<IssueList | null> {
   const sprints = await activeSprints(ctx, request, board);
   if (sprints.length === 0) return null;
-  const mine = ctx.assignedOnly ? " AND assignee = currentUser()" : "";
-  const list = await search(ctx, request, `sprint in (${sprints.map(sprint => sprint.id).join(", ")})${mine} ORDER BY Rank ASC`,
+  const own = [`sprint in (${sprints.map(sprint => sprint.id).join(", ")})`, ...(ctx.assignedOnly ? ["assignee = currentUser()"] : []), ...milestoneClause(ctx)];
+  const list = await search(ctx, request, `${own.join(" AND ")} ORDER BY Rank ASC`,
     maxSprintIssues, "Jira rejected the sprint query; try again later.");
   return { ...list, sprint: { name: sprints.map(sprint => sprint.name).join(", "), source: "jira-board" } };
 }
@@ -362,11 +385,23 @@ function splitOrder(jql: string): { filter: string; order: string } {
   return { filter: jql.slice(0, split).trim(), order: jql.slice(split).trim() };
 }
 
+/** Adds clauses to a saved query with AND, wrapping it in parentheses and keeping its ORDER BY clause last. */
+export function narrowJql(jql: string, clauses: readonly string[]): string {
+  if (clauses.length === 0) return jql;
+  const { filter, order } = splitOrder(jql);
+  const narrowed = [...(filter.length === 0 ? [] : [`(${filter})`]), ...clauses].join(" AND ");
+  return order.length === 0 ? narrowed : `${narrowed} ${order}`;
+}
+
 /** Adds `assignee = currentUser()` to a saved sprint query, keeping its ORDER BY clause last. */
 export function assignedJql(jql: string): string {
-  const { filter, order } = splitOrder(jql);
-  const mine = filter.length === 0 ? "assignee = currentUser()" : `(${filter}) AND assignee = currentUser()`;
-  return order.length === 0 ? mine : `${mine} ${order}`;
+  return narrowJql(jql, ["assignee = currentUser()"]);
+}
+
+/** The `--milestone` clause: the fix version by ID, which is digits only, or no fix version at all. */
+function milestoneClause(ctx: ListContext): string[] {
+  if (ctx.milestone === null) return [];
+  return [ctx.milestone === "none" ? "fixVersion is EMPTY" : `fixVersion = ${ctx.milestone.id}`];
 }
 
 const boardPage = z.object({ issues: z.array(listIssue), total: z.number().int().nonnegative().optional() });
@@ -387,13 +422,14 @@ function boardIssuesUrl(request: JiraRequest, board: number, jql: string, startA
  */
 async function boardSearch(ctx: ListContext, request: JiraRequest, board: number, jql: string, limit: number, rejected: string,
   filtered: Filtered): Promise<IssueList> {
+  filtered = { ...filtered, milestone: ctx.milestone !== null };
   const issues: ListedSummary[] = [];
   let total = Infinity;
   let sent: number;
   do {
     // Jira may send fewer than asked, so the offset moves by what it sent.
     const url = boardIssuesUrl(request, board, jql, issues.length, limit);
-    const result = await get(ctx, request, url, status => status === 400, filtered.label || filtered.status);
+    const result = await get(ctx, request, url, status => status === 400, filtered.label || filtered.status || filtered.milestone);
     // A ticked filter's own query can name the unknown status too, so the diagnostic names both.
     if (result.status === 400) return rejectedSearch(result.body, filtered, rejected,
       "Jira has no status with the --status name, or a ticked board custom filter names one it does not have; check both.");
@@ -435,15 +471,16 @@ async function boardList(query: IssueQuery, ctx: ListContext, request: JiraReque
     const sprints = await activeSprints(ctx, request, board);
     if (sprints.length === 0) return null;
     sprint = { name: sprints.map(one => one.name).join(", "), source: "jira-board" };
-    const own = [`sprint in (${sprints.map(one => one.id).join(", ")})`, ...(ctx.assignedOnly ? ["assignee = currentUser()"] : [])];
+    const own = [`sprint in (${sprints.map(one => one.id).join(", ")})`, ...(ctx.assignedOnly ? ["assignee = currentUser()"] : []), ...milestoneClause(ctx)];
     list = await boardSearch(ctx, request, board, `${[...parts, ...own].join(" AND ")} ORDER BY Rank ASC`, maxSprintIssues, rejected,
       { label: false, status: false });
   } else if (query === "assigned") {
-    list = await boardSearch(ctx, request, board, `${[...parts, "assignee = currentUser()", "statusCategory != Done"].join(" AND ")} ORDER BY updated DESC`,
+    list = await boardSearch(ctx, request, board,
+      `${[...parts, "assignee = currentUser()", ...milestoneClause(ctx), "statusCategory != Done"].join(" AND ")} ORDER BY updated DESC`,
       ctx.limit, rejected, { label: false, status: false });
   } else {
     const own = [...(ctx.label === null ? [] : [`labels = ${jqlString(ctx.label)}`]), ...(ctx.status === null ? [] : [`status = ${jqlString(ctx.status)}`]),
-      "statusCategory != Done"];
+      ...milestoneClause(ctx), "statusCategory != Done"];
     list = await boardSearch(ctx, request, board, `${[...parts, ...own].join(" AND ")} ORDER BY created DESC`, ctx.limit, rejected,
       { label: ctx.label !== null, status: ctx.status !== null });
   }
@@ -457,7 +494,8 @@ function openList(ctx: ListContext, request: JiraRequest, scope: string): Promis
   // Atlassian notes JQL matches labels without case (JRACLOUD-41181); untested against a real site.
   const label = ctx.label === null ? "" : `labels = ${jqlString(ctx.label)} AND `;
   const status = ctx.status === null ? "" : `status = ${jqlString(ctx.status)} AND `;
-  return search(ctx, request, `${scope}${label}${status}statusCategory != Done ORDER BY created DESC`, ctx.limit, rejected,
+  const milestone = milestoneClause(ctx).map(clause => `${clause} AND `).join("");
+  return search(ctx, request, `${scope}${label}${status}${milestone}statusCategory != Done ORDER BY created DESC`, ctx.limit, rejected,
     { label: ctx.label !== null, status: ctx.status !== null });
 }
 
@@ -496,6 +534,42 @@ async function assignablePeople(ctx: ListContext, login: Pick<JiraRequest, "apiR
   return { sprint: null, issues: [], truncated: ranges.at(-1)!.length > 0, people: peopleOrder(people) };
 }
 
+const versionWording: MissingWording = {
+  forbidden: "The Jira login cannot list the versions of [jira].project; check its access to the project.",
+  notFound: assignableWording.notFound,
+};
+
+/** Version pages read, at most; a project with more unreleased versions is marked truncated. */
+const versionPages = 20;
+const projectVersion = fixVersion.extend({ issuesStatusForFixVersion: z.object({ unmapped: z.number().int().nonnegative().optional(),
+  toDo: z.number().int().nonnegative().optional(), inProgress: z.number().int().nonnegative().optional() }).optional() });
+
+/**
+ * The unreleased, unarchived versions of `[jira].project` from `GET /rest/api/3/project/<key>/version`, page
+ * by page until Jira says it is done. The open count is the version's issues not in the done category.
+ */
+async function projectVersions(ctx: ListContext, login: Pick<JiraRequest, "apiRoot" | "authorization">, project: string): Promise<IssueList> {
+  const found = new Map<string, Milestone>();
+  let last = false;
+  let startAt = 0;
+  for (let page = 0; !last && page < versionPages; page++) {
+    const url = new URL(`${login.apiRoot}/rest/api/3/project/${encodeURIComponent(project)}/version`);
+    url.search = new URLSearchParams({ status: "unreleased", expand: "issuesstatus", startAt: String(startAt), maxResults: "50" }).toString();
+    const parsed = z.object({ values: z.array(projectVersion), isLast: z.boolean().optional() })
+      .safeParse((await get(ctx, login, url, undefined, false, versionWording)).body);
+    if (!parsed.success) throw unusable("jira");
+    for (const version of parsed.data.values) {
+      if (version.released === true || version.archived === true) continue;
+      const counts = version.issuesStatusForFixVersion;
+      found.set(version.id, { id: version.id, name: version.name, dueOn: version.releaseDate ?? null,
+        openIssues: counts === undefined ? null : (counts.unmapped ?? 0) + (counts.toDo ?? 0) + (counts.inProgress ?? 0) });
+    }
+    startAt += parsed.data.values.length;
+    last = parsed.data.isLast !== false || parsed.data.values.length === 0;
+  }
+  return { sprint: null, issues: [], truncated: !last, milestones: milestoneOrder(found.values()) };
+}
+
 /** Board custom filters need the board itself, whether or not a Jira site is set. */
 function checkBoardSetting(query: IssueQuery, ctx: ListContext): void {
   if ((query === "board-filters" || ctx.boardFilters.length > 0) && ctx.settings.jira.board === undefined) {
@@ -512,7 +586,7 @@ function checkSettings(query: IssueQuery, ctx: ListContext): void {
     throw new NotConfigured("No Jira sprint is configured. Set [jira].board to a Scrum board, or [jira].sprint_jql.");
   }
   // The board scopes a list read through its custom filters, so open needs no project then.
-  if ((query === "open" && ctx.boardFilters.length === 0 || query === "people") && project === undefined) {
+  if ((query === "open" && ctx.boardFilters.length === 0 || query === "people" || query === "milestones") && project === undefined) {
     throw new NotConfigured("No Jira project is configured. Set [jira].project to a project key.");
   }
 }
@@ -523,6 +597,7 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
   checkSettings(query, ctx);
   const login = await jiraLogin(ctx.jira, ctx.runtime, ctx.signal);
   if (query === "people") return assignablePeople(ctx, login, project!);
+  if (query === "milestones") return projectVersions(ctx, login, project!);
   if (query === "board-filters") {
     return { sprint: null, issues: [], truncated: false, boardFilters: (await readQuickFilters(ctx, login, board!)).map(plainFilter) };
   }
@@ -541,11 +616,13 @@ export async function listJira(query: IssueQuery, ctx: ListContext): Promise<Iss
     if (applied !== null) return boardList(query, ctx, request, board!, applied);
     if (query === "sprint") {
       if (board !== undefined) return boardSprint(ctx, request, board);
-      const list = await search(ctx, request, ctx.assignedOnly ? assignedJql(sprintJql!) : sprintJql!, maxSprintIssues, "Jira rejected [jira].sprint_jql; check the query.");
+      const narrowing = [...(ctx.assignedOnly ? ["assignee = currentUser()"] : []), ...milestoneClause(ctx)];
+      const list = await search(ctx, request, narrowJql(sprintJql!, narrowing), maxSprintIssues, "Jira rejected [jira].sprint_jql; check the query.");
       return { ...list, sprint: { name: null, source: "jira-jql" } };
     }
     if (query === "assigned") {
-      return search(ctx, request, `${scope}assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`, ctx.limit,
+      const milestone = milestoneClause(ctx).map(clause => `${clause} AND `).join("");
+      return search(ctx, request, `${scope}assignee = currentUser() AND ${milestone}statusCategory != Done ORDER BY updated DESC`, ctx.limit,
         "Jira rejected the assigned issues query; check [jira].project.");
     }
     if (query === "open") return openList(ctx, request, scope);

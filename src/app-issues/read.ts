@@ -11,8 +11,8 @@ import { listGithub } from "./github";
 import { listJira } from "./jira";
 import { listLinear } from "./linear";
 import { boardFilterIdPattern, NotConfigured } from "./lists";
-import type { Blocker, BlockerLinks, BoardFilter, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Person, PersonFields,
-  PullRequestLinks, SprintInfo } from "./lists";
+import type { Blocker, BlockerLinks, BoardFilter, IssueList, IssueMilestone, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone,
+  MilestoneFilter, Person, PersonFields, PullRequestLinks, SprintInfo } from "./lists";
 
 export type IssueListReason = IssueReadReason | "not-configured";
 
@@ -45,6 +45,8 @@ export interface ListedIssue extends IssueSummary {
    * in any case; false when neither; null when the links or labels could not be read and nothing else shows a block.
    */
   blocked: boolean | null;
+  /** The GitHub milestone, Jira fix version or Linear project the issue is in; null when none, or when it could not be read. */
+  milestone: IssueMilestone | null;
 }
 
 export interface AppIssuesRecord {
@@ -61,6 +63,8 @@ export interface AppIssuesRecord {
   boardFilters: BoardFilter[];
   /** For a found people list, everyone the tracker allows as an assignee; else empty. */
   people: Person[];
+  /** For a found milestones list, the open milestones; else empty. */
+  milestones: Milestone[];
   issues: ListedIssue[];
   truncated: boolean;
   /** True when `--unblocked` kept issues whose `blocked` is null, so some kept issues may be blocked. */
@@ -77,6 +81,8 @@ export interface AppIssuesOptions {
   unblocked?: boolean;
   /** Repeated `--person-field` values, in the order given. */
   personField?: readonly string[];
+  /** A milestone ID from `milestones`, or `none`. */
+  milestone?: string;
 }
 
 /** Local reads are real Git; tracker access is the seam. `timeoutMs` bounds the login read and every request together. */
@@ -91,7 +97,7 @@ export interface AppIssuesServices {
   now: () => Date;
 }
 
-const queries: readonly IssueQuery[] = ["sprint", "assigned", "open", "search", "board-filters", "people"];
+const queries: readonly IssueQuery[] = ["sprint", "assigned", "open", "search", "board-filters", "people", "milestones"];
 const trackers: readonly LinkedTracker[] = ["github", "jira", "linear"];
 export const defaultListLimit = 50;
 export const defaultSearchLimit = 10;
@@ -127,19 +133,43 @@ export function checkName(option: string, value: string, what: string): void {
 
 interface ParsedInput {
   query: IssueQuery; tracker: LinkedTracker | null; limit: number; text: string; assignedOnly: boolean; boardFilters: string[];
-  label: string | null; status: string | null; personFields: string[]; unblocked: boolean;
+  label: string | null; status: string | null; personFields: string[]; unblocked: boolean; milestone: MilestoneFilter | null;
 }
 
-/** board-filters and people list filters and people, not issues, so no issue list option applies. */
+/** What board-filters, people and milestones list instead of issues. */
+const notIssues: Partial<Record<IssueQuery, string>> = { "board-filters": "the board's custom filters",
+  people: "the people an issue can be assigned to", milestones: "the open milestones" };
+
+/** board-filters, people and milestones list filters, people and milestones, not issues, so no issue list option applies. */
 function checkNotIssuesOptions(known: IssueQuery, options: AppIssuesOptions): void {
-  if (known !== "board-filters" && known !== "people") return;
+  const what = notIssues[known];
+  if (what === undefined) return;
   const given: [string, unknown][] = [["--limit", options.limit], ["--assigned", options.assigned], ["--label", options.label],
     ["--status", options.status], ["--unblocked", options.unblocked], ["--person-field", options.personField?.length],
-    ["--board-filter", options.boardFilter?.length]];
+    ["--board-filter", options.boardFilter?.length], ["--milestone", options.milestone]];
   const option = given.find(([, value]) => value !== undefined && value !== false && value !== 0)?.[0];
   if (option === undefined) return;
-  const what = known === "people" ? "the people an issue can be assigned to" : "the board's custom filters";
   throw new InvalidInput(`${known} lists ${what}, not issues, so ${option} does not apply.`);
+}
+
+/** A milestone ID as each tracker spells it: a GitHub milestone number, a Jira version ID or a Linear project ID (a UUID). */
+const milestoneIdPatterns: Record<LinkedTracker, RegExp> = {
+  github: /^[1-9][0-9]{0,9}$/u,
+  jira: /^[1-9][0-9]{0,17}$/u,
+  linear: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u,
+};
+
+/** The `--milestone` filter; only sprint, assigned and open take it, and the ID must have its tracker's shape. */
+function milestoneFilter(known: IssueQuery, value: string | undefined, tracker: LinkedTracker | null): MilestoneFilter | null {
+  if (value === undefined) return null;
+  if (known !== "sprint" && known !== "assigned" && known !== "open") throw new InvalidInput("--milestone applies only to sprint, assigned and open.");
+  if (value === "none") return "none";
+  // Without a tracker the list is not-configured, which is reported next.
+  if (tracker !== null && !milestoneIdPatterns[tracker].test(value)) {
+    throw new InvalidInput(`--milestone needs none or a milestone ID from milestones: ${{ github: "a GitHub milestone number such as 3",
+      jira: "a Jira version ID such as 10042", linear: "a Linear project ID" }[tracker]}.`);
+  }
+  return { id: value };
 }
 
 /** The text and options that only some lists take. */
@@ -160,7 +190,7 @@ function boardFilterIds(known: IssueQuery, options: AppIssuesOptions): string[] 
 }
 
 function parseInput(query: string, text: string | undefined, options: AppIssuesOptions, config: RepositoryConfig): ParsedInput {
-  if (!queries.includes(query as IssueQuery)) throw new InvalidInput("Unknown list. Use sprint, assigned, open, search, board-filters or people.");
+  if (!queries.includes(query as IssueQuery)) throw new InvalidInput("Unknown list. Use sprint, assigned, open, search, board-filters, people or milestones.");
   const known = query as IssueQuery;
   if (options.tracker !== undefined && !trackers.includes(options.tracker as LinkedTracker)) {
     throw new InvalidInput("Unknown tracker. Use github, jira or linear.");
@@ -195,7 +225,8 @@ function parseInput(query: string, text: string | undefined, options: AppIssuesO
   }
   return { query: known, tracker, limit, text: text ?? "", assignedOnly: options.assigned === true, boardFilters,
     label: options.label ?? null,
-    status: options.status ?? null, personFields: [...new Set(personFields)], unblocked: options.unblocked === true };
+    status: options.status ?? null, personFields: [...new Set(personFields)], unblocked: options.unblocked === true,
+    milestone: milestoneFilter(known, options.milestone, tracker) };
 }
 
 async function linkedWorktrees(repository: RepositoryContext, trees: readonly WorktreeInventory[],
@@ -256,8 +287,9 @@ function listTracker(query: IssueQuery, tracker: LinkedTracker | null, boardFilt
 }
 
 /** The record fields a found list sets as the tracker read them. */
-function listFields(result: IssueList): Pick<AppIssuesRecord, "sprint" | "boardFilters" | "people" | "truncated"> {
-  return { sprint: result.sprint, boardFilters: result.boardFilters ?? [], people: result.people ?? [], truncated: result.truncated };
+function listFields(result: IssueList): Pick<AppIssuesRecord, "sprint" | "boardFilters" | "people" | "milestones" | "truncated"> {
+  return { sprint: result.sprint, boardFilters: result.boardFilters ?? [], people: result.people ?? [], milestones: result.milestones ?? [],
+    truncated: result.truncated };
 }
 
 /**
@@ -268,10 +300,10 @@ function listFields(result: IssueList): Pick<AppIssuesRecord, "sprint" | "boardF
 export async function readAppIssues(cwd: string, query: string, text: string | undefined, options: AppIssuesOptions,
   services: AppIssuesServices): Promise<AppIssuesRecord> {
   const record: AppIssuesRecord = { schemaVersion: 1, repository: null, query: null, tracker: null, outcome: "failed",
-    sprint: null, boardFilters: [], people: [], issues: [], truncated: false, unblockedPartial: false, reason: null, diagnostic: null };
+    sprint: null, boardFilters: [], people: [], milestones: [], issues: [], truncated: false, unblockedPartial: false, reason: null, diagnostic: null };
   const secrets = knownSecrets(services.trackers.env);
   const fail = (reason: IssueListReason, error: unknown, fallback: string) => {
-    Object.assign(record, { outcome: "failed", sprint: null, boardFilters: [], people: [], issues: [], truncated: false, unblockedPartial: false, reason,
+    Object.assign(record, { outcome: "failed", sprint: null, boardFilters: [], people: [], milestones: [], issues: [], truncated: false, unblockedPartial: false, reason,
       diagnostic: safeAppDiagnostic(error, [...secrets].sort((a, b) => b.length - a.length), fallback) });
     return record;
   };
@@ -320,6 +352,7 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
     label: input.label,
     status: input.status,
     personFields: input.personFields,
+    milestone: input.milestone,
     now: services.now,
   };
   const list = { github: listGithub, jira: listJira, linear: listLinear }[tracker];
