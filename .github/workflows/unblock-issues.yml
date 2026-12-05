@@ -1,0 +1,70 @@
+name: Unblock issues
+
+# When an issue closes, take the "blocked" label off every open issue whose
+# blocked-by links are now all closed, in this repository and in timber-app
+# (issues there can be blocked by issues here). An issue labeled blocked with
+# no blocked-by links keeps its label, since someone set it by hand. The daily
+# run and the manual trigger catch anything an event missed.
+#
+# The workflow token can only edit this repository. To edit timber-app issues
+# too, set the repository secret UNBLOCK_ISSUES_TOKEN to a fine-grained token
+# with Issues read and write on Coding-M8s/timber and Coding-M8s/timber-app.
+# Without it, timber-app is skipped.
+on:
+  issues:
+    types: [closed, reopened]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: unblock-issues
+  cancel-in-progress: false
+
+permissions:
+  issues: write
+
+jobs:
+  unblock:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Remove blocked label from unblocked issues
+        env:
+          OWNER: ${{ github.repository_owner }}
+          THIS_REPO: ${{ github.event.repository.name }}
+          WORKFLOW_TOKEN: ${{ github.token }}
+          CROSS_REPO_TOKEN: ${{ secrets.UNBLOCK_ISSUES_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          unblock() {
+            local repo="$1"
+            gh api graphql --paginate -F owner="$OWNER" -F repo="$repo" -f query='
+              query($owner: String!, $repo: String!, $endCursor: String) {
+                repository(owner: $owner, name: $repo) {
+                  issues(states: OPEN, labels: ["blocked"], first: 50, after: $endCursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      number
+                      blockedBy(first: 50) { totalCount nodes { state } }
+                    }
+                  }
+                }
+              }' \
+              --jq '.data.repository.issues.nodes[]
+                    | select(.blockedBy.totalCount > 0)
+                    | select(all(.blockedBy.nodes[]; .state == "CLOSED"))
+                    | .number' |
+            while read -r number; do
+              echo "Unblocking $OWNER/$repo#$number"
+              gh issue edit "$number" --repo "$OWNER/$repo" --remove-label blocked
+            done
+          }
+
+          GH_TOKEN="${CROSS_REPO_TOKEN:-$WORKFLOW_TOKEN}" unblock "$THIS_REPO"
+
+          if [ -n "$CROSS_REPO_TOKEN" ]; then
+            GH_TOKEN="$CROSS_REPO_TOKEN" unblock timber-app
+          else
+            echo "::warning::UNBLOCK_ISSUES_TOKEN is not set; skipping timber-app."
+          fi
