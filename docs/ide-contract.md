@@ -1348,11 +1348,12 @@ suggestions while typing a worktree name. It uses Timber's own tracker login,
 so the app never holds a token.
 
 ```sh
-timber __app-issues sprint   [--tracker github|jira|linear] [--assigned] [--board-filter <id>]... [--milestone <id>|none]
-timber __app-issues assigned [--tracker github|jira|linear] [--limit <1-100>] [--board-filter <id>]... [--milestone <id>|none]
-timber __app-issues open     [--tracker github|jira|linear] [--limit <1-100>] [--label <name>] [--status <name>] [--board-filter <id>]... [--milestone <id>|none]
+timber __app-issues sprint   [--tracker github|jira|linear] [--assigned] [--board-filter <id>]... [--filter <id>]... [--milestone <id>|none]
+timber __app-issues assigned [--tracker github|jira|linear] [--limit <1-100>] [--board-filter <id>]... [--filter <id>]... [--milestone <id>|none]
+timber __app-issues open     [--tracker github|jira|linear] [--limit <1-100>] [--label <name>] [--status <name>] [--board-filter <id>]... [--filter <id>]... [--milestone <id>|none]
 timber __app-issues search    --tracker github|jira|linear  [--limit <1-100>] -- '<text>'
 timber __app-issues board-filters [--tracker jira]
+timber __app-issues filters  [--tracker jira]
 timber __app-issues people   [--tracker github|jira|linear]
 timber __app-issues milestones [--tracker github|jira|linear]
 ```
@@ -1363,13 +1364,16 @@ takes `--unblocked`, which leaves out blocked issues; see
 [Blocked issues](#blocked-issues). `board-filters` lists the custom filters of
 `[jira].board`, not issues, and takes neither; `--board-filter` narrows
 `sprint`, `assigned` and `open` with them. See
-[Board custom filters](#board-custom-filters). `people` lists the people an
+[Board custom filters](#board-custom-filters). `filters` lists the saved Jira
+filters the login can see, not issues, and takes none of those options either;
+`--filter` narrows `sprint`, `assigned` and `open` with them. See
+[Saved Jira filters](#saved-jira-filters). `people` lists the people an
 issue can be assigned to, not issues, and takes none of those options; see
 [Assignable people](#assignable-people). `milestones` lists the open
 milestones, not issues, and takes none of them either; `--milestone` narrows
 `sprint`, `assigned` and `open` to one of them. See [Milestones](#milestones).
 
-Without `--tracker`, `sprint`, `assigned`, `open`, `board-filters`, `people` and `milestones` use
+Without `--tracker`, `sprint`, `assigned`, `open`, `board-filters`, `filters`, `people` and `milestones` use
 the repository's `default_tracker`. `search` always names its tracker, so it does not depend on
 the default. The search text is one argument of at most 200 characters, after
 `--`. `--limit` defaults to 50, or 10 for `search`; a sprint is listed whole, up to
@@ -1391,7 +1395,7 @@ seconds.
 type IssueListRecord = {
   schemaVersion: 1;
   repository: RepositoryIdentity | null; // null when discovery failed
-  query: "sprint" | "assigned" | "open" | "search" | "board-filters" | "people" | "milestones" | null; // null for an unknown query
+  query: "sprint" | "assigned" | "open" | "search" | "board-filters" | "filters" | "people" | "milestones" | null; // null for an unknown query
   tracker: "github" | "jira" | "linear" | null; // null when none was named or configured
   outcome: "found" | "none" | "failed";
   sprint: {                    // non-null only for a found sprint
@@ -1399,10 +1403,11 @@ type IssueListRecord = {
     source: "jira-board" | "jira-jql" | "github-iteration" | "github-milestone" | "linear-cycle";
   } | null;
   boardFilters: BoardFilter[]; // a found board-filters list: every one; a found list with --board-filter: those applied; else []
+  filters: SavedFilter[] | AppliedFilter[]; // a found filters list: SavedFilter[]; a found list with --filter: AppliedFilter[], those applied; else []
   people: Person[];            // a found people list: who an issue can be assigned to; else []
   milestones: Milestone[];     // a found milestones list: the open milestones; else []
   issues: ListedIssue[];       // empty unless found
-  truncated: boolean;          // the tracker had more matching issues, or people, than the record holds
+  truncated: boolean;          // the tracker had more matching issues, people or saved filters than the record holds
   unblockedPartial: boolean;   // --unblocked kept issues whose blocked is null; false without --unblocked
   reason: "offline" | "sign-in-needed" | "not-configured" | "not-found" | "forbidden" | "failed" | null;
   diagnostic: string | null;   // terminal-safe failure text, not a stable code; non-null only when failed
@@ -1437,6 +1442,17 @@ type BoardFilter = {
   description: string | null;  // null when the filter has none or it is blank
 };
 
+type AppliedFilter = {
+  id: string;                  // Jira's saved filter ID, a whole number as text; pass it to --filter
+  name: string;
+};
+
+type SavedFilter = AppliedFilter & {
+  owner: string | null;        // the owner's display name, or account ID where the name is blank; null when Jira did not say
+  mine: boolean;               // the signed-in login owns it
+  starred: boolean;            // the signed-in login starred it
+};
+
 type Person = {
   id: string;                  // a GitHub login, a Jira account ID or a Linear user ID: what the tracker assigns by
   name: string;                // the display name; the login on GitHub; the ID where the tracker gives a blank name
@@ -1468,18 +1484,20 @@ consumer written before it ignores it like any other additional field. A
 consumer that reads it must accept a record without it from an older Timber
 and treat that like `null`. `assignedToMe`, `branch`, `labels`, `projectStatus`,
 `personFields`, `blockedBy`, `blocked`, `milestone` and the record's `unblockedPartial`,
-`boardFilters`, `people` and `milestones` are additive in the same way; a newer Timber always sets
-`projectStatus`, `personFields`, `unblockedPartial`, `boardFilters`, `people`, `milestone` and
-`milestones`, as `null`, `{}`, `false`, `[]`, `[]`, `null` and `[]` when they do not apply. A consumer must
+`boardFilters`, `filters`, `people` and `milestones` are additive in the same way; a newer Timber always sets
+`projectStatus`, `personFields`, `unblockedPartial`, `boardFilters`, `filters`, `people`, `milestone` and
+`milestones`, as `null`, `{}`, `false`, `[]`, `[]`, `[]`, `null` and `[]` when they do not apply. A consumer must
 treat a missing `blocked` as unknown (`null`), and a missing `milestone` as
 unknown too, not as "no milestone".
 
 The saved filter lists `filters` and `filter <id>`, with `filter --sprint` and
 the record's `filter` and `filters` fields, were removed in favour of
 [Board custom filters](#board-custom-filters). That is a breaking change inside
-experimental v1, and `schemaVersion` stays 1: `filters` and `filter <id>` now
-get the unknown-query record (`query: null`, `reason: "failed"`), and
-`--sprint` is rejected as an unknown option, with no record.
+experimental v1, and `schemaVersion` stays 1: `filter <id>` gets the
+unknown-query record (`query: null`, `reason: "failed"`), and `--sprint` is
+rejected as an unknown option, with no record. `filters` came back later with a
+new shape; see [Saved Jira filters](#saved-jira-filters) for what each Timber
+answers.
 
 `labels` holds the issue's label names as the tracker spells them, in the
 tracker's order, for every list. It is `null` when Timber could not read them:
@@ -1538,10 +1556,12 @@ Each list reads:
 | `open --label` | The same, keeping issues GitHub's `labels` filter matches | The same query with `labels = "<name>"` added | The same, keeping issues with a label of that name |
 | `open --status` | Open issues of the selected remote's repository whose `[github].project` item has that Status, newest first | The same query with `status = "<name>"` added | The same, keeping issues whose workflow state has that name |
 | `board-filters` | `not-configured` | The custom filters of `[jira].board`, in board order | `not-configured` |
+| `filters` | `not-configured` | The saved filters the login can see: starred, owned, then shared | `not-configured` |
 | `people` | The selected remote repository's assignees | The users Jira allows as assignees in `[jira].project` | The members of `[linear].team` |
 | `milestones` | The selected remote repository's open milestones | The unreleased versions of `[jira].project` | The open projects of `[linear].team` |
 | `sprint`, `assigned` or `open` with `--milestone` | The same list, keeping issues in that milestone, or without one for `none` | The same query with `fixVersion = <id>` or `fixVersion is EMPTY` added | The same list, keeping issues in that project, or without one |
 | `sprint`, `assigned` or `open` with `--board-filter` | `not-configured` | The issues of `[jira].board` matching every ticked filter and the list's own part | `not-configured` |
+| `sprint`, `assigned` or `open` with `--filter` | `not-configured` | The same query with `(filter = <id>)` added for each saved filter | `not-configured` |
 | `search` | Issue `12` in any state for `12` or `#12`, then open issues whose number starts with `12`, then open issues whose titles contain every word, also as part of a word | Jira's issue picker, which matches key prefixes such as `ENG-4` and title words; an exact key comes first | The exact key, then Linear's issue search |
 
 Settings live in the repository's `.timber.toml`, beside the existing `[jira]`
@@ -1571,14 +1591,18 @@ team = "ENG"           # needed for sprint and open; narrows assigned and search
   no iteration field, or, for `open --status` on GitHub, `[github].project` is
   unset or its project has no single select field named `Status`. It also means
   `board-filters` or `--board-filter` on GitHub or Linear, which have no board
-  custom filters Timber reads, or without `[jira].board`, and `people` and
+  custom filters Timber reads, or without `[jira].board`, `filters` or
+  `--filter` on GitHub or Linear, which have no saved filters Timber reads,
+  and `people` and
   `milestones` on Jira without `[jira].project` or on Linear without
   `[linear].team`. Timber reads no login and contacts nothing when a
   setting is missing. Hide the list or show a quiet reason.
 - `not-found` means the configured board, project, milestone or team does not
   exist or is hidden from this login, that the tracker does not know the
   `--status` name, see [Open issues in a status](#open-issues-in-a-status),
-  that `[jira].board` has no custom filter with a `--board-filter` ID, or that
+  that `[jira].board` has no custom filter with a `--board-filter` ID, that
+  Jira has no saved filter with a `--filter` ID or does not share it with the
+  login, or that
   the tracker refused a `--milestone` ID it does not know; see
   [Milestones](#milestones).
 - `sign-in-needed`, `offline`, `forbidden` and `failed` mean what they mean for
@@ -1596,7 +1620,10 @@ team = "ENG"           # needed for sprint and open; narrows assigned and search
   covers a `--board-filter` ID that is not a whole number from 1 to 18 digits,
   more than 20 `--board-filter` options, `--board-filter` with `search` or
   `board-filters`, and any of `--limit`, `--assigned`, `--label`, `--status`,
-  `--person-field` and `--unblocked` with `board-filters`. For `people` it
+  `--person-field` and `--unblocked` with `board-filters`. For saved filters it
+  covers a `--filter` ID of the wrong shape, more than 20 `--filter` options,
+  `--filter` with `search`, `board-filters`, `filters`, `people` or
+  `milestones`, and any issue list option with `filters`. For `people` it
   covers text and any of `--limit`, `--assigned`, `--label`, `--status`,
   `--person-field`, `--unblocked`, `--board-filter` and `--milestone`, and
   `milestones` refuses the same. For milestones it also covers `--milestone`
@@ -1832,6 +1859,89 @@ A record with `query: null` and `reason: "failed"` for `board-filters` means
 the Timber is older than these lists; an app should hide its custom filter
 choice then. A Timber older than `--board-filter` rejects it as an unknown
 option, with no record.
+
+### Saved Jira filters
+
+A Jira saved filter, such as "Needs my attention", is a named query kept in
+Jira. Unlike a board custom filter it belongs to no board: it is owned by one
+person and can be shared with a project, a group or everyone signed in to the
+site. A team-managed board has no custom filters Timber can read, so saved
+filters are where such a team keeps them.
+`timber __app-issues filters` lists those the login can see, so an app can offer
+them, and `--filter <id>` narrows `sprint`, `assigned` and `open` to the issues
+that match them. Both are Jira only: on GitHub and Linear the reason is
+`not-configured`, with no login read and nothing contacted. Neither needs
+`[jira].board` or `[jira].project`, except that `sprint` still needs
+`[jira].board` or `[jira].sprint_jql` to know the current sprint.
+
+`filters` reads three lists side by side:
+
+- `GET /rest/api/3/filter/favourite`, the login's starred filters, whole;
+- `GET /rest/api/3/filter/my`, the filters it owns, whole;
+- `GET /rest/api/3/filter/search?expand=owner&orderBy=name`, 50 a page, from
+  the offset where the last page ended, for the filters shared with it.
+
+It lists each filter once in `filters`, as `{ id, name, owner, mine, starred }`,
+up to 200: starred ones first, then the other filters the login owns, then the
+rest, each group by name without case and then by `id`. `mine` and `starred`
+come from the first two lists, so every starred and owned filter is listed even
+when the site has hundreds of shared ones. The shared ones are read by name
+until Jira says it is done, more than 200 are known, or 8 pages were read;
+`truncated` is true when Jira had more than the record holds. `issues` is empty
+and `sprint` is null. A login with no filter is `found` with `filters: []`. A
+login that may not read them is `sign-in-needed` or `forbidden`, as Jira
+answers 401 or 403. `filters` takes no text and refuses `--limit`,
+`--assigned`, `--label`, `--status`, `--person-field`, `--unblocked`,
+`--board-filter`, `--filter` and `--milestone`.
+
+`--filter <id>` takes an ID from `filters`. It can be given up to 20 times,
+counted as given; a repeated ID is applied once. With one or more, Timber first
+reads each filter with `GET /rest/api/3/filter/<id>`, side by side and before
+the sprint, so an ID Jira does not know, or does not share with the login, is
+`not-found` even when no sprint is active; Jira answers 400 or 404 for one.
+When several are unknown, the first in the order given is named, and an
+unknown `--board-filter` ID is named before any of them. Timber then adds
+`(filter = <id>)` for each, in the order given, joined with `AND`. Jira
+resolves the filter itself, so Timber never reads or quotes its query:
+
+| Query | Jira query |
+| --- | --- |
+| `sprint`, `[jira].board` | `sprint in (<active sprint IDs>) AND (filter = <id>) ORDER BY Rank ASC`, with `AND assignee = currentUser()` after the filters for `--assigned` |
+| `sprint`, `[jira].sprint_jql` | `(<sprint_jql>) AND (filter = <id>)`, keeping the saved query's own `ORDER BY` last |
+| `assigned` | `project = "<key>" AND (filter = <id>) AND assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC` |
+| `open` | `project = "<key>" AND (filter = <id>) AND` the `--label` and `--status` clauses, then `statusCategory != Done ORDER BY created DESC` |
+
+`project = "<key>"` is there only when `[jira].project` is set; `open` with
+`--filter` does not need it, since the filter scopes the list. A `--milestone`
+clause comes before `statusCategory != Done`, as without `--filter`. With
+`--board-filter` too, the list is read through the board as in
+[Board custom filters](#board-custom-filters), and the `(filter = <id>)`
+clauses follow the ticked custom filters' queries, before the list's own part;
+that list adds no project, as with `--board-filter` alone. Without
+`--board-filter`, the list is read through Jira's search, as without
+`--filter`.
+
+The record's `filters` names the applied filters as `{ id, name }`, in the
+order given, on a `found` list; it is `[]` when the outcome is `none` or
+`failed`. A list narrowed by `--filter` with no issue is `found` with
+`issues: []`. Otherwise the list reads like the same list without the option.
+When Jira rejects the query (400), the reason is `failed`, and Jira's text is
+never shown; the diagnostic names the list's own cause, such as
+`[jira].project` or `[jira].sprint_jql`, and adds that a ticked saved filter
+may be the cause too. A rejection Timber reads as naming a `--status` value is
+`not-found` with a diagnostic naming both the status and the saved filters,
+since a filter's own query can name it. Without `--filter`, every list reads as
+before and `filters` is `[]`.
+
+These lists have been tested against Atlassian's documented response shapes,
+not against a real Jira site.
+
+What each Timber answers for `filters`: a Timber before the board custom
+filters change answers with entries `{ id, name, owner, starred, ownedByMe }`
+and no `mine`; one between that change and this list answers with the
+unknown-query record (`query: null`, `reason: "failed"`), and an app should
+then hide its saved filter choice. A Timber older than `--filter` rejects it as
+an unknown option, with no record.
 
 ### Assignable people
 

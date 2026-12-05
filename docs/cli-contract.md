@@ -1306,6 +1306,15 @@ filter, with the list's own conditions added. Both need `[jira].board` and are
 `not-configured` without it or on GitHub and Linear. See
 [board custom filters](ide-contract.md#board-custom-filters).
 
+`timber __app-issues filters` lists the Jira saved filters the login can see,
+up to 200: starred ones, then owned ones, then those shared with it through a
+project, a group or every signed-in user. `--filter <id>`, up to 20 times on
+`sprint`, `assigned` and `open`, adds `(filter = <id>)` for each to the list's
+query, joined with `AND`, beside any `--board-filter`; it needs no
+`[jira].board`, except that `sprint` still needs `[jira].board` or
+`[jira].sprint_jql`. Both are `not-configured` on GitHub and Linear. See
+[saved Jira filters](ide-contract.md#saved-jira-filters).
+
 `timber __app-issues people` lists the people an issue can be assigned to:
 GitHub repository assignees, the users Jira allows as assignees in
 `[jira].project`, or the members of `[linear].team`, each as `{ id, name, me }`.

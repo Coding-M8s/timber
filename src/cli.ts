@@ -455,6 +455,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--unblocked")
     .option("--person-field <name>", "", repeated)
     .option("--board-filter <id>", "", repeated)
+    .option("--filter <id>", "", repeated)
     .option("--milestone <id>")
     .action(async (query: string, text: string | undefined, options: AppIssuesOptions) => {
       onExitCode(await (await import("./commands/app-issues")).runAppIssues(query, text, options, context));
