@@ -1306,6 +1306,11 @@ filter, with the list's own conditions added. Both need `[jira].board` and are
 `not-configured` without it or on GitHub and Linear. See
 [board custom filters](ide-contract.md#board-custom-filters).
 
+`timber __app-issues people` lists the people an issue can be assigned to:
+GitHub repository assignees, the users Jira allows as assignees in
+`[jira].project`, or the members of `[linear].team`, each as `{ id, name, me }`.
+See [assignable people](ide-contract.md#assignable-people).
+
 Every listed issue carries `blockedBy`, the open issues the tracker links as
 blocking it (GitHub issue dependencies, Jira `is blocked by` links, Linear
 `blocks` relations; a closed or done blocker does not count), `[]` when none

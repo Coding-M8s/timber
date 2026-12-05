@@ -3,8 +3,8 @@ import { githubHeaders, githubLogin, IssueReadFailure, json, send, unusable } fr
 import type { IssueSummary, MissingWording } from "../app-issue/trackers";
 import { jsonDisplay } from "../display";
 import type { GithubRepository } from "../github/repository";
-import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured, searchWords } from "./lists";
-import type { Blocker, BlockerLinks, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PullRequestLinks } from "./lists";
+import { batches, keyPrefix, maxSprintIssues, mine, NotConfigured, peopleOrder, searchWords } from "./lists";
+import type { Blocker, BlockerLinks, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Person, PullRequestLinks } from "./lists";
 
 const api = "https://api.github.com";
 const maxPages = 5;
@@ -451,6 +451,31 @@ async function githubPullRequests(ctx: ListContext, token: string, issues: reado
 }
 
 /** One read-only GitHub list. Returns null when a sprint is configured but none is current. */
+const assigneeWording: MissingWording = {
+  forbidden: "The GitHub login cannot list this repository's assignees; check its access.",
+  notFound: repositoryWording.notFound,
+};
+
+/**
+ * The repository's assignees from `GET /repos/<owner>/<repo>/assignees`, page by page up to
+ * `maxPages` of 100. GitHub gives logins only, so each name is the login.
+ */
+async function people(ctx: ListContext, token: string, repo: GithubRepository): Promise<IssueList> {
+  const found = new Map<string, Person>();
+  let url: string | null = `${repoPath(repo)}/assignees?per_page=100`;
+  for (let page = 0; url !== null && page < maxPages; page++) {
+    const result = await get(ctx, token, url, assigneeWording);
+    const parsed = z.array(z.object({ login: z.string().min(1) })).safeParse(result.body);
+    if (!parsed.success) throw unusable("github");
+    for (const { login: id } of parsed.data) found.set(id.toLowerCase(), { id, name: id, me: null });
+    url = result.next;
+  }
+  // The account is read after the list, so a login that cannot read it still lists everyone.
+  const account = found.size === 0 ? null : await login(ctx, token).catch(error => { if (ctx.signal.aborted) throw error; return null; });
+  const marked = [...found.values()].map(person => ({ ...person, me: account === null ? null : person.id.toLowerCase() === account.toLowerCase() }));
+  return { sprint: null, issues: [], truncated: url !== null, people: peopleOrder(marked) };
+}
+
 export async function listGithub(query: IssueQuery, ctx: ListContext): Promise<IssueList | null> {
   const { project: projectSetting, milestone } = ctx.settings.github;
   if (query === "sprint" && projectSetting === undefined && milestone === undefined) {
@@ -462,6 +487,7 @@ export async function listGithub(query: IssueQuery, ctx: ListContext): Promise<I
   // The repository is local Git state, read before the login so a bad remote never reads one.
   const repo = query === "sprint" && projectSetting !== undefined ? null : await ctx.githubRepository();
   const token = await githubLogin(ctx.runtime, ctx.signal);
+  if (query === "people") return people(ctx, token, repo!);
   const read = (): Promise<IssueList | null> => {
     if (query === "sprint") {
       return projectSetting !== undefined ? iterationSprint(ctx, token, projectSetting) : milestoneSprint(ctx, token, repo!, milestone!);

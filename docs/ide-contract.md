@@ -1353,6 +1353,7 @@ timber __app-issues assigned [--tracker github|jira|linear] [--limit <1-100>] [-
 timber __app-issues open     [--tracker github|jira|linear] [--limit <1-100>] [--label <name>] [--status <name>] [--board-filter <id>]...
 timber __app-issues search    --tracker github|jira|linear  [--limit <1-100>] -- '<text>'
 timber __app-issues board-filters [--tracker jira]
+timber __app-issues people   [--tracker github|jira|linear]
 ```
 
 Every query that lists issues also takes `--person-field <name>`, up to five
@@ -1361,13 +1362,16 @@ takes `--unblocked`, which leaves out blocked issues; see
 [Blocked issues](#blocked-issues). `board-filters` lists the custom filters of
 `[jira].board`, not issues, and takes neither; `--board-filter` narrows
 `sprint`, `assigned` and `open` with them. See
-[Board custom filters](#board-custom-filters).
+[Board custom filters](#board-custom-filters). `people` lists the people an
+issue can be assigned to, not issues, and takes none of those options; see
+[Assignable people](#assignable-people).
 
-Without `--tracker`, `sprint`, `assigned`, `open` and `board-filters` use
+Without `--tracker`, `sprint`, `assigned`, `open`, `board-filters` and `people` use
 the repository's `default_tracker`. `search` always names its tracker, so it does not depend on
 the default. The search text is one argument of at most 200 characters, after
 `--`. `--limit` defaults to 50, or 10 for `search`; a sprint is listed whole, up to
-500 issues, and the `board-filters` list is whole too. `--assigned` limits `sprint`
+500 issues, and the `board-filters` list is whole too. `people` reads up to
+the limit each tracker allows and sets `truncated` when the list is cut off. `--assigned` limits `sprint`
 to the issues assigned to the signed-in account; see
 [My issues in the sprint](#my-issues-in-the-sprint).
 `--label` limits `open` to the issues carrying one label; see
@@ -1384,7 +1388,7 @@ seconds.
 type IssueListRecord = {
   schemaVersion: 1;
   repository: RepositoryIdentity | null; // null when discovery failed
-  query: "sprint" | "assigned" | "open" | "search" | "board-filters" | null; // null for an unknown query
+  query: "sprint" | "assigned" | "open" | "search" | "board-filters" | "people" | null; // null for an unknown query
   tracker: "github" | "jira" | "linear" | null; // null when none was named or configured
   outcome: "found" | "none" | "failed";
   sprint: {                    // non-null only for a found sprint
@@ -1392,8 +1396,9 @@ type IssueListRecord = {
     source: "jira-board" | "jira-jql" | "github-iteration" | "github-milestone" | "linear-cycle";
   } | null;
   boardFilters: BoardFilter[]; // a found board-filters list: every one; a found list with --board-filter: those applied; else []
+  people: Person[];            // a found people list: who an issue can be assigned to; else []
   issues: ListedIssue[];       // empty unless found
-  truncated: boolean;          // the tracker had more matching issues than the record holds
+  truncated: boolean;          // the tracker had more matching issues, or people, than the record holds
   unblockedPartial: boolean;   // --unblocked kept issues whose blocked is null; false without --unblocked
   reason: "offline" | "sign-in-needed" | "not-configured" | "not-found" | "forbidden" | "failed" | null;
   diagnostic: string | null;   // terminal-safe failure text, not a stable code; non-null only when failed
@@ -1415,6 +1420,12 @@ type BoardFilter = {
   id: string;                  // Jira's custom filter ID, a whole number as text; pass it to --board-filter
   name: string;
   description: string | null;  // null when the filter has none or it is blank
+};
+
+type Person = {
+  id: string;                  // a GitHub login, a Jira account ID or a Linear user ID: what the tracker assigns by
+  name: string;                // the display name; the login on GitHub; the ID where the tracker gives a blank name
+  me: boolean | null;          // the signed-in account; null when that account could not be read
 };
 
 type Blocker = {
@@ -1441,10 +1452,10 @@ type LinkedPullRequest = {
 consumer written before it ignores it like any other additional field. A
 consumer that reads it must accept a record without it from an older Timber
 and treat that like `null`. `assignedToMe`, `branch`, `labels`, `projectStatus`,
-`personFields`, `blockedBy`, `blocked` and the record's `unblockedPartial` and
-`boardFilters` are additive in the same way; a newer Timber always sets
-`projectStatus`, `personFields`, `unblockedPartial` and `boardFilters`, as
-`null`, `{}`, `false` and `[]` when they do not apply. A consumer must
+`personFields`, `blockedBy`, `blocked` and the record's `unblockedPartial`,
+`boardFilters` and `people` are additive in the same way; a newer Timber always sets
+`projectStatus`, `personFields`, `unblockedPartial`, `boardFilters` and `people`, as
+`null`, `{}`, `false`, `[]` and `[]` when they do not apply. A consumer must
 treat a missing `blocked` as unknown (`null`).
 
 The saved filter lists `filters` and `filter <id>`, with `filter --sprint` and
@@ -1511,6 +1522,7 @@ Each list reads:
 | `open --label` | The same, keeping issues GitHub's `labels` filter matches | The same query with `labels = "<name>"` added | The same, keeping issues with a label of that name |
 | `open --status` | Open issues of the selected remote's repository whose `[github].project` item has that Status, newest first | The same query with `status = "<name>"` added | The same, keeping issues whose workflow state has that name |
 | `board-filters` | `not-configured` | The custom filters of `[jira].board`, in board order | `not-configured` |
+| `people` | The selected remote repository's assignees | The users Jira allows as assignees in `[jira].project` | The members of `[linear].team` |
 | `sprint`, `assigned` or `open` with `--board-filter` | `not-configured` | The issues of `[jira].board` matching every ticked filter and the list's own part | `not-configured` |
 | `search` | Issue `12` in any state for `12` or `#12`, then open issues whose number starts with `12`, then open issues whose titles contain every word, also as part of a word | Jira's issue picker, which matches key prefixes such as `ENG-4` and title words; an exact key comes first | The exact key, then Linear's issue search |
 
@@ -1541,7 +1553,8 @@ team = "ENG"           # needed for sprint and open; narrows assigned and search
   no iteration field, or, for `open --status` on GitHub, `[github].project` is
   unset or its project has no single select field named `Status`. It also means
   `board-filters` or `--board-filter` on GitHub or Linear, which have no board
-  custom filters Timber reads, or without `[jira].board`. Timber reads no login and contacts nothing when a
+  custom filters Timber reads, or without `[jira].board`, and `people` on
+  Jira without `[jira].project` or on Linear without `[linear].team`. Timber reads no login and contacts nothing when a
   setting is missing. Hide the list or show a quiet reason.
 - `not-found` means the configured board, project, milestone or team does not
   exist or is hidden from this login, that the tracker does not know the
@@ -1562,7 +1575,9 @@ team = "ENG"           # needed for sprint and open; narrows assigned and search
   covers a `--board-filter` ID that is not a whole number from 1 to 18 digits,
   more than 20 `--board-filter` options, `--board-filter` with `search` or
   `board-filters`, and any of `--limit`, `--assigned`, `--label`, `--status`,
-  `--person-field` and `--unblocked` with `board-filters`.
+  `--person-field` and `--unblocked` with `board-filters`. For `people` it
+  covers text and any of `--limit`, `--assigned`, `--label`, `--status`,
+  `--person-field`, `--unblocked` and `--board-filter`.
 - `worktree` is set when a registered worktree's saved issue link names the
   same issue: the same repository and number for GitHub, the same site and key
   for Jira, the same key for Linear. Invalid or stale links count as no link.
@@ -1794,6 +1809,44 @@ A record with `query: null` and `reason: "failed"` for `board-filters` means
 the Timber is older than these lists; an app should hide its custom filter
 choice then. A Timber older than `--board-filter` rejects it as an unknown
 option, with no record.
+
+### Assignable people
+
+`timber __app-issues people` lists the people the tracker allows as an issue's
+assignee, so an app can offer them when it assigns or reassigns an issue. Each
+is `{ id, name, me }` in `people`, once, sorted by name without case and then
+by `id`. `id` is what the tracker assigns by: a GitHub login, a Jira account
+ID or a Linear user ID. `me` is true for the signed-in account, and `null` for
+everyone when Timber could not read that account; reading it never fails the
+list. `issues` is empty and `sprint` is null. A tracker with nobody to list is
+`found` with `people: []`.
+
+| Tracker | Reads | Name | Cut off |
+| --- | --- | --- | --- |
+| GitHub | `GET /repos/<owner>/<repo>/assignees` of the selected remote, 100 a page, up to 5 pages | The login, as GitHub gives no other name there | More than 500 assignees |
+| Jira | `GET /rest/api/3/user/assignable/search?project=<[jira].project>`, every range of 100 up to the thousandth user; inactive users are left out | The display name | Anyone in the last range |
+| Linear | The `members` of `[linear].team`, 250 a page, up to 4 pages; inactive accounts are left out | The display name, then the full name | More than 1,000 members |
+
+Jira takes each `startAt` and `maxResults` range from the site's users before it
+keeps those who can be assigned, and looks no further than the thousandth
+user. A short or empty range is therefore not the end, so Timber reads all ten
+ranges. When the last one still holds someone, the site may have users Jira
+never returns, so `truncated` is true. Jira gives no count of the site's users,
+so on a site with more than 1,000 users of whom nobody in the last range can be
+assigned, the list can be cut off with `truncated` false. Jira lists app
+accounts it allows as assignees, such as its agents, beside people. Timber has
+been tested on a real site with fewer than 100 users, so whether Jira honours
+`maxResults` of 100 on every site is not known.
+
+`people` needs `[jira].project` on Jira and `[linear].team` on Linear; without
+them the reason is `not-configured`, with no login read and nothing contacted.
+On GitHub a remote that is not on github.com is `failed`. A login that may not
+list them is `sign-in-needed` or `forbidden`; a repository, project or team that
+does not exist or is hidden is `not-found`.
+
+A record with `query: null` and `reason: "failed"` for `people` means the
+Timber is older than this list; an app should then offer only the signed-in
+account.
 
 ### Person fields
 

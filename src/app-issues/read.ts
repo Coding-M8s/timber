@@ -11,8 +11,8 @@ import { listGithub } from "./github";
 import { listJira } from "./jira";
 import { listLinear } from "./linear";
 import { boardFilterIdPattern, NotConfigured } from "./lists";
-import type { Blocker, BlockerLinks, BoardFilter, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, PersonFields, PullRequestLinks,
-  SprintInfo } from "./lists";
+import type { Blocker, BlockerLinks, BoardFilter, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Person, PersonFields,
+  PullRequestLinks, SprintInfo } from "./lists";
 
 export type IssueListReason = IssueReadReason | "not-configured";
 
@@ -59,6 +59,8 @@ export interface AppIssuesRecord {
   sprint: SprintInfo | null;
   /** For a found board-filters list, the board's custom filters; for a found list read with `--board-filter`, the ones applied; else empty. */
   boardFilters: BoardFilter[];
+  /** For a found people list, everyone the tracker allows as an assignee; else empty. */
+  people: Person[];
   issues: ListedIssue[];
   truncated: boolean;
   /** True when `--unblocked` kept issues whose `blocked` is null, so some kept issues may be blocked. */
@@ -89,7 +91,7 @@ export interface AppIssuesServices {
   now: () => Date;
 }
 
-const queries: readonly IssueQuery[] = ["sprint", "assigned", "open", "search", "board-filters"];
+const queries: readonly IssueQuery[] = ["sprint", "assigned", "open", "search", "board-filters", "people"];
 const trackers: readonly LinkedTracker[] = ["github", "jira", "linear"];
 export const defaultListLimit = 50;
 export const defaultSearchLimit = 10;
@@ -128,20 +130,22 @@ interface ParsedInput {
   label: string | null; status: string | null; personFields: string[]; unblocked: boolean;
 }
 
-/** board-filters lists the board's custom filters, not issues, so no issue list option applies. */
-function checkBoardFiltersOptions(known: IssueQuery, options: AppIssuesOptions): void {
-  if (known !== "board-filters") return;
+/** board-filters and people list filters and people, not issues, so no issue list option applies. */
+function checkNotIssuesOptions(known: IssueQuery, options: AppIssuesOptions): void {
+  if (known !== "board-filters" && known !== "people") return;
   const given: [string, unknown][] = [["--limit", options.limit], ["--assigned", options.assigned], ["--label", options.label],
     ["--status", options.status], ["--unblocked", options.unblocked], ["--person-field", options.personField?.length],
     ["--board-filter", options.boardFilter?.length]];
   const option = given.find(([, value]) => value !== undefined && value !== false && value !== 0)?.[0];
-  if (option !== undefined) throw new InvalidInput(`board-filters lists the board's custom filters, not issues, so ${option} does not apply.`);
+  if (option === undefined) return;
+  const what = known === "people" ? "the people an issue can be assigned to" : "the board's custom filters";
+  throw new InvalidInput(`${known} lists ${what}, not issues, so ${option} does not apply.`);
 }
 
 /** The text and options that only some lists take. */
 function checkListOptions(known: IssueQuery, text: string | undefined, options: AppIssuesOptions): void {
   if (known !== "search" && text !== undefined) throw new InvalidInput("Only search takes text.");
-  checkBoardFiltersOptions(known, options);
+  checkNotIssuesOptions(known, options);
   if (options.assigned === true && known !== "sprint") throw new InvalidInput("--assigned applies only to sprint.");
 }
 
@@ -156,7 +160,7 @@ function boardFilterIds(known: IssueQuery, options: AppIssuesOptions): string[] 
 }
 
 function parseInput(query: string, text: string | undefined, options: AppIssuesOptions, config: RepositoryConfig): ParsedInput {
-  if (!queries.includes(query as IssueQuery)) throw new InvalidInput("Unknown list. Use sprint, assigned, open, search or board-filters.");
+  if (!queries.includes(query as IssueQuery)) throw new InvalidInput("Unknown list. Use sprint, assigned, open, search, board-filters or people.");
   const known = query as IssueQuery;
   if (options.tracker !== undefined && !trackers.includes(options.tracker as LinkedTracker)) {
     throw new InvalidInput("Unknown tracker. Use github, jira or linear.");
@@ -252,8 +256,8 @@ function listTracker(query: IssueQuery, tracker: LinkedTracker | null, boardFilt
 }
 
 /** The record fields a found list sets as the tracker read them. */
-function listFields(result: IssueList): Pick<AppIssuesRecord, "sprint" | "boardFilters" | "truncated"> {
-  return { sprint: result.sprint, boardFilters: result.boardFilters ?? [], truncated: result.truncated };
+function listFields(result: IssueList): Pick<AppIssuesRecord, "sprint" | "boardFilters" | "people" | "truncated"> {
+  return { sprint: result.sprint, boardFilters: result.boardFilters ?? [], people: result.people ?? [], truncated: result.truncated };
 }
 
 /**
@@ -264,10 +268,10 @@ function listFields(result: IssueList): Pick<AppIssuesRecord, "sprint" | "boardF
 export async function readAppIssues(cwd: string, query: string, text: string | undefined, options: AppIssuesOptions,
   services: AppIssuesServices): Promise<AppIssuesRecord> {
   const record: AppIssuesRecord = { schemaVersion: 1, repository: null, query: null, tracker: null, outcome: "failed",
-    sprint: null, boardFilters: [], issues: [], truncated: false, unblockedPartial: false, reason: null, diagnostic: null };
+    sprint: null, boardFilters: [], people: [], issues: [], truncated: false, unblockedPartial: false, reason: null, diagnostic: null };
   const secrets = knownSecrets(services.trackers.env);
   const fail = (reason: IssueListReason, error: unknown, fallback: string) => {
-    Object.assign(record, { outcome: "failed", sprint: null, boardFilters: [], issues: [], truncated: false, unblockedPartial: false, reason,
+    Object.assign(record, { outcome: "failed", sprint: null, boardFilters: [], people: [], issues: [], truncated: false, unblockedPartial: false, reason,
       diagnostic: safeAppDiagnostic(error, [...secrets].sort((a, b) => b.length - a.length), fallback) });
     return record;
   };
