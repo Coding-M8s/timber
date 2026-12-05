@@ -257,6 +257,20 @@ type RecordV1 = {
   arenaPick?: ArenaPickReport;  // arena-pick, once a winner was chosen
   setupSkipped?: true;          // new/open: --no-setup skipped configured post_create hooks
   assignment?: AssignmentRecord; // new with --assign or --reassign, once the issue and account were read
+  reviewCleanup?: ReviewCleanupRecord; // done, once the local branch was deleted
+};
+
+type ReviewCleanupRecord = {
+  branch: string;
+  deletedRefs: { ref: string; commit: string }[]; // local review refs deleted, with the commit each held
+  retainedRefs: { ref: string; diagnostic: string }[]; // local review refs that could not be deleted
+  remote: {
+    name: string;             // the review remote; "" when none could be selected
+    ref: string;              // refs/timber/reviews/<branch>
+    outcome: "kept" | "deleted" | "absent" | "failed";
+    diagnostic: string | null; // terminal-safe reason; non-null only when outcome is failed
+  } | null;                   // null without --delete-review when no local review ref existed
+  failed: boolean;            // a review ref was left behind; the record outcome is then failed
 };
 
 type AssignmentRecord = {
@@ -711,11 +725,11 @@ object:
 
 ## Native cleanup approval (experimental v1)
 
-`timber __ide-done preview [--keep-branch] [--keep-ignored] [--base <ref>] -- <absolute-registered-path>` writes one JSON preview to stdout without hooks or deletion. It includes `schemaVersion: 1`, `repository`, `worktree`, normalized `options`, `snapshot` and `expiresAt` (Unix milliseconds, ten minutes). The consumer must show the exact target, loss of modified/untracked and ignored content, local branch effect, and unchanged remote refs before its single Remove confirmation. Unsaved editors and live sessions require independent IDE handling. `--keep-ignored` refuses while ignored content exists; it does not copy files.
+`timber __ide-done preview [--keep-branch] [--keep-ignored] [--delete-review] [--base <ref>] -- <absolute-registered-path>` writes one JSON preview to stdout without hooks or deletion. It includes `schemaVersion: 1`, `repository`, `worktree`, normalized `options`, `snapshot` and `expiresAt` (Unix milliseconds, ten minutes). The consumer must show the exact target, loss of modified/untracked and ignored content, local branch effect, and unchanged remote refs before its single Remove confirmation. With `--delete-review` (refused with `--keep-branch`, on a detached worktree, or without a review remote) the options carry `deleteReview: true`, the preview's `review` names the `remote` and `ref` to delete (it is null otherwise), the snapshot binds both, and the consumer must instead show that the branch's review on the remote and every reviewer's decisions are deleted for everyone. Unsaved editors and live sessions require independent IDE handling. `--keep-ignored` refuses while ignored content exists; it does not copy files.
 
 After that confirmation, save the unchanged preview into a private temporary file and invoke `timber __ide-done apply --approval-file <path> --result-file <new-path> -- <same-absolute-path>`. Apply never asks a terminal question. It validates preview expiry, repository, reciprocal target identity, root inode, HEAD/branch, base, options, hooks and changed-file/index content before entering cleanup, and again at cleanup's ordinary discard decision. The native snapshot is checked unconditionally again immediately before Git removal, including after cleanup hooks. When discarding ignored files, approval covers all ignored paths and bytes, including ignored runtime files changed by cleanup hooks; those bytes are deliberately excluded from the changed-file fingerprint, matching ordinary Done semantics. The UI must explicitly describe this scope. Existing post-hook checks and primary, operation, ignored-file and ref protections remain. A changed snapshot is an error requiring an updated preview; it never silently broadens approval or retries. Approval is scoped to one target state, not a general noninteractive force flag.
 
-Result files use the existing v1 mutation envelope with `command: "done"`, the captured pre-deletion worktree, and `materialized: false`. Failures may occur after folder removal but before branch removal; consumers must reconcile `ls --json` after every outcome and must never infer current availability from the captured result. Hooks retain normal IO; no prompt parser or automatic terminal answer is involved. Existing interactive `done` behavior is unchanged.
+Result files use the existing v1 mutation envelope with `command: "done"`, the captured pre-deletion worktree, and `materialized: false`. Once the local branch is deleted, `reviewCleanup` reports the [review refs](cli-contract.md#review-refs-and-done-285) deleted and the remote outcome; a review ref left behind makes the outcome `failed` with exit 1 after the worktree and branch are already gone. Failures may occur after folder removal but before branch removal; consumers must reconcile `ls --json` after every outcome and must never infer current availability from the captured result. Hooks retain normal IO; no prompt parser or automatic terminal answer is involved. Existing interactive `done` behavior is unchanged.
 
 ## Settings for app consumers (experimental v1)
 

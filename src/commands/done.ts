@@ -1,7 +1,8 @@
 import { CleanupCancelled } from "../git/cleanup-discard";
 import { FormattedError, safeDiagnostic } from "../display";
-import type { CommandHandlers, CommandServices } from "../services";
-import type { Worktree } from "../types";
+import { assertReviewDeletable, describeReviewCleanup } from "../review/cleanup";
+import type { CommandHandlers, CommandIO, CommandServices } from "../services";
+import type { CleanupOptions, RepositoryConfig, RepositoryContext, Worktree } from "../types";
 
 const controls = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu;
 
@@ -32,7 +33,7 @@ function ambiguousMessage(input: string, candidates: readonly Worktree[]): strin
 /** Resolve one existing worktree; fresh safety checks and all mutations belong to cleanup. */
 export function createDoneHandler(
   services: Pick<CommandServices,
-    "discoverRepository" | "loadConfig" | "resolveOpenTarget" | "cleanupWorktree" | "retainedBackups">,
+    "discoverRepository" | "loadConfig" | "resolveOpenTarget" | "cleanupWorktree" | "retainedBackups" | "cleanUpReview">,
 ): CommandHandlers["done"] {
   return async (input, options, context) => {
     if (!input.trim()) throw new Error("Provide an existing branch or absolute worktree path to clean up.");
@@ -79,6 +80,7 @@ export function createDoneHandler(
     }
     const worktree = selected.worktree;
     if (worktree.isPrimary) throw new Error(`Cannot clean up the primary worktree at ${display(worktree.path)}.`);
+    if (options.deleteReview) refuseReviewDeletion(repository, config, worktree, options);
 
     const choose = context.choose;
     const confirmDiscard = choose ? async (reason: string) => {
@@ -105,22 +107,49 @@ export function createDoneHandler(
     } else if (result.retainedLocalBranch !== null) {
       context.io.stdout(`Retained local branch ${display(result.retainedLocalBranch)}\n`);
     }
-    if (!services.retainedBackups) return;
-    // Cleanup already succeeded; a backup read failure only changes this report.
-    let kept: readonly { id: string; detail: string }[];
-    try { kept = await services.retainedBackups(repository, result.removedWorktreePath); }
-    catch {
-      context.io.stdout("Could not check for recovery backups of this worktree; review them with timber backup list.\n");
-      return;
-    }
-    if (!kept.length) return;
-    context.io.stdout([
-      `Kept ${kept.length} recovery backup${kept.length === 1 ? "" : "s"} of this worktree:`,
-      ...kept.map(backup => `  ${backup.id} (${backup.detail})`),
-      "Backups are not removed by timber done and can still contain copies of ignored files, including secrets such as .env.",
-      "Review with timber backup list, restore with timber backup restore <id> <new-directory>, delete with timber backup done.",
-      "Expired backups are deleted by a later timber backup create or timber backup cleanup; keep one with timber backup keep <id>.",
-      "",
-    ].join("\n"));
+    const reviewError = result.deletedLocalBranch === null ? null
+      : await reportReview(services, repository, config, result.deletedLocalBranch, options, context.io);
+    // Report kept backups even when a review ref was left behind, then fail.
+    await reportBackups(services, repository, result.removedWorktreePath, context.io);
+    if (reviewError !== null) throw new FormattedError(reviewError);
   };
+}
+
+/** Refuse what is knowable now, so a review deletion that cannot work never follows a removal. */
+function refuseReviewDeletion(repository: RepositoryContext, config: RepositoryConfig, worktree: Worktree, options: CleanupOptions): void {
+  if (options.keepBranch) throw new Error("Cannot combine --keep-branch and --delete-review; the review is deleted only with its branch.");
+  assertReviewDeletable(repository, config, worktree.branch);
+}
+
+/** Clean up the deleted branch's review refs and print what happened; returns the error to fail with, if any. */
+async function reportReview(
+  services: Pick<CommandServices, "cleanUpReview">, repository: RepositoryContext, config: RepositoryConfig,
+  branch: string, options: CleanupOptions, io: CommandIO,
+): Promise<string | null> {
+  if (!services.cleanUpReview) return null;
+  const described = describeReviewCleanup(await services.cleanUpReview(repository, config, branch, options.deleteReview === true));
+  if (described.lines.length) io.stdout(described.lines.join("\n") + "\n");
+  return described.error;
+}
+
+async function reportBackups(
+  services: Pick<CommandServices, "retainedBackups">, repository: RepositoryContext, removedWorktreePath: string, io: CommandIO,
+): Promise<void> {
+  if (!services.retainedBackups) return;
+  // Cleanup already succeeded; a backup read failure only changes this report.
+  let kept: readonly { id: string; detail: string }[];
+  try { kept = await services.retainedBackups(repository, removedWorktreePath); }
+  catch {
+    io.stdout("Could not check for recovery backups of this worktree; review them with timber backup list.\n");
+    return;
+  }
+  if (!kept.length) return;
+  io.stdout([
+    `Kept ${kept.length} recovery backup${kept.length === 1 ? "" : "s"} of this worktree:`,
+    ...kept.map(backup => `  ${backup.id} (${backup.detail})`),
+    "Backups are not removed by timber done and can still contain copies of ignored files, including secrets such as .env.",
+    "Review with timber backup list, restore with timber backup restore <id> <new-directory>, delete with timber backup done.",
+    "Expired backups are deleted by a later timber backup create or timber backup cleanup; keep one with timber backup keep <id>.",
+    "",
+  ].join("\n"));
 }

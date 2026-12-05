@@ -203,6 +203,8 @@ export interface CleanupOptions {
   base?: string;
   keepBranch: boolean;
   discardIgnored: boolean;
+  /** Also delete the branch's review on the review remote after the branch is deleted. Not with keepBranch. */
+  deleteReview?: boolean;
 }
 
 /** Internal caller policy, never a CLI discard bypass. */

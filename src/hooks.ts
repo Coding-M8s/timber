@@ -76,7 +76,7 @@ export async function runPreDelete(
       await runHook(source, worktree.path, env, io);
     } catch (error) {
       const flags = [options.keepBranch ? "--keep-branch" : "", !options.discardIgnored ? "--keep-ignored" : "",
-        options.base === undefined ? "" : `--base ${shellQuoteForDisplay(options.base)}`]
+        options.base === undefined ? "" : `--base ${shellQuoteForDisplay(options.base)}`, options.deleteReview ? "--delete-review" : ""]
         .filter(Boolean).join(" ");
       const ordinary = `timber done ${flags ? flags + " " : ""}-- '${worktree.path.replaceAll("'", "'\\''")}'`;
       const retry = retryForDisplay(worktree.path, ordinary, flags, "done");
