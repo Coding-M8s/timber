@@ -4,11 +4,11 @@ import type { IssueSummary } from "../app-issue/trackers";
 import { isJiraTicketKey } from "../jira/branch";
 import { missingIssue } from "../linear/client";
 import { pullUrl } from "./github";
-import { batches, keyPrefix, maxSprintIssues, milestoneOrder, NotConfigured, peopleOrder } from "./lists";
+import { batches, keyPrefix, maxSprintIssues, milestoneOrder, NotConfigured, peopleOrder, priorityNamed } from "./lists";
 import type { Blocker, BlockerLinks, IssueList, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone, Person, PullRequestLinks } from "./lists";
 
 // Linear counts query cost by page size, so a few labels are read; an issue with more has null labels.
-const issueFields = "id identifier url title state { name type } assignee { displayName isMe } labels(first: 20) { pageInfo { hasNextPage } nodes { name } } project { id name }";
+const issueFields = "id identifier url title state { name type } assignee { displayName isMe } labels(first: 20) { pageInfo { hasNextPage } nodes { name } } project { id name } priority priorityLabel";
 const closedTypes = ["completed", "canceled", "duplicate"];
 
 const node = z.object({
@@ -22,6 +22,9 @@ const node = z.object({
   labels: z.unknown().optional(),
   // Read apart too, so an unreadable project leaves the issue listed with a null milestone.
   project: z.unknown().optional(),
+  // And the priority, so an unreadable one leaves the issue listed with a null priority.
+  priority: z.unknown().optional(),
+  priorityLabel: z.unknown().optional(),
 });
 const connection = z.object({ pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable().optional() }).optional(),
   nodes: z.array(node) });
@@ -58,6 +61,8 @@ const toSummary = (issue: Node): ListedSummary => ({
   status: { name: issue.state.name, category: linearCategories[issue.state.type] ?? "open" },
   labels: labelNames(issue.labels),
   milestone: projectOf(issue.project),
+  // Linear's priority 0 is "No priority".
+  priority: typeof issue.priority === "number" && issue.priority > 0 ? priorityNamed(issue.priorityLabel) : null,
 });
 
 async function graphql(ctx: ListContext, token: string, query: string, variables: Record<string, unknown>,

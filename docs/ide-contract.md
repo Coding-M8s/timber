@@ -1541,6 +1541,7 @@ type ListedIssue = Issue & {   // Issue as in __app-issue
   blockedBy: Blocker[] | null; // open issues the tracker links as blocking it; [] when none; null when the links could not be read
   blocked: boolean | null;     // an open blocker or a "blocked" label; null when that cannot be told
   milestone: IssueMilestone | null; // GitHub milestone, Jira fix version or Linear project; null when none or unreadable
+  priority: { name: string } | null; // as in __app-issue --details; null when none, unreadable, or GitHub without a project
 };
 
 type IssueMilestone = {
@@ -1600,12 +1601,12 @@ type LinkedPullRequest = {
 consumer written before it ignores it like any other additional field. A
 consumer that reads it must accept a record without it from an older Timber
 and treat that like `null`. `assignedToMe`, `branch`, `labels`, `projectStatus`,
-`personFields`, `blockedBy`, `blocked`, `milestone` and the record's `unblockedPartial`,
+`personFields`, `blockedBy`, `blocked`, `milestone`, `priority` and the record's `unblockedPartial`,
 `boardFilters`, `filters`, `people` and `milestones` are additive in the same way; a newer Timber always sets
-`projectStatus`, `personFields`, `unblockedPartial`, `boardFilters`, `filters`, `people`, `milestone` and
-`milestones`, as `null`, `{}`, `false`, `[]`, `[]`, `[]`, `null` and `[]` when they do not apply. A consumer must
-treat a missing `blocked` as unknown (`null`), and a missing `milestone` as
-unknown too, not as "no milestone".
+`projectStatus`, `personFields`, `unblockedPartial`, `boardFilters`, `filters`, `people`, `milestone`, `priority` and
+`milestones`, as `null`, `{}`, `false`, `[]`, `[]`, `[]`, `null`, `null` and `[]` when they do not apply. A consumer must
+treat a missing `blocked` as unknown (`null`), and a missing `milestone` or
+`priority` as unknown too, not as "no milestone" or "no priority".
 
 The saved filter lists `filters` and `filter <id>`, with `filter --sprint` and
 the record's `filter` and `filters` fields, were removed in favour of
@@ -1661,6 +1662,19 @@ the list, and only when some listed issue has an assignee. It is `null` when the
 account or an issue's assignees cannot be read, for example a Jira scoped token
 that may not read `/myself`; that never fails the list. On GitHub, `assignee` is
 the first assignee only, and an issue whose list GitHub did not return is `null`.
+
+`priority` has the meaning of [Issue details](#issue-details): Jira's priority
+name; Linear's priority label, `null` for "No priority"; on GitHub the value of
+a single select or text field named Priority on the issue's item on
+`[github].project`, `null` without a project, off the project, or without a
+value. It never costs a request per issue. Jira and Linear read it with the
+list's own search. GitHub lists read from the project (`sprint` with an
+iteration, `open --status`) read it with each item; other GitHub lists read it
+in the same query as `pullRequests` and `blockedBy`, so like them it is `null`
+when that query fails or runs out of time. A GitHub login that cannot read
+Projects (no `read:project` scope) gets `null` priorities while
+`pullRequests` and `blockedBy` are still read, at the cost of one more query
+per batch of issues. `priority` is `null` too when the value is unreadable.
 
 Each list reads:
 

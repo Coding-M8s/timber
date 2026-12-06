@@ -1618,6 +1618,12 @@ listed issue carries `milestone: { id, name } | null`, and
 `--milestone <id|none>` on `sprint`, `assigned` and `open` keeps the issues in
 that milestone, or in none. See [milestones](ide-contract.md#milestones).
 
+Every listed issue carries `priority: { name } | null`, with the meaning
+`__app-issue --details` gives it: Jira's priority, Linear's priority label
+(`null` for No priority), or GitHub's Priority field on `[github].project`
+(`null` without a project). It is read with the list, never with a request per
+issue. See [issue lists](ide-contract.md#issue-lists-for-app-consumers-experimental-v1).
+
 Every listed issue carries `blockedBy`, the open issues the tracker links as
 blocking it (GitHub issue dependencies, Jira `is blocked by` links, Linear
 `blocks` relations; a closed or done blocker does not count), `[]` when none

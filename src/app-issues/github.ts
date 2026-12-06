@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { githubHeaders, githubLogin, IssueReadFailure, json, send, unusable } from "../app-issue/trackers";
 import type { IssueSummary, MissingWording } from "../app-issue/trackers";
+import { optionName, optionValue } from "../app-issue-details/github";
 import { jsonDisplay } from "../display";
 import type { GithubRepository } from "../github/repository";
-import { batches, keyPrefix, maxSprintIssues, milestoneOrder, mine, NotConfigured, peopleOrder, searchWords } from "./lists";
-import type { Blocker, BlockerLinks, IssueList, IssueMilestone, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone, Person,
-  PullRequestLinks } from "./lists";
+import { batches, keyPrefix, maxSprintIssues, milestoneOrder, mine, NotConfigured, peopleOrder, priorityNamed, searchWords } from "./lists";
+import type { Blocker, BlockerLinks, IssueList, IssueMilestone, IssuePriority, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone, Person,
+  PriorityLinks, PullRequestLinks } from "./lists";
 
 const api = "https://api.github.com";
 const maxPages = 5;
@@ -72,11 +73,18 @@ function graphqlLabels(value: unknown): string[] | null {
   return parsed.data.nodes.map(label => label.name);
 }
 
+/** A project item's Priority value, single select or text, as `--details` reads it; null when none, blank or unreadable. */
+const priorityValue = (value: z.infer<typeof optionValue>): IssuePriority | null => priorityNamed(optionName(value));
+
+/** Item fields read on `[github].project`; absent for an issues listing, whose priority the link query reads. */
+interface ItemFields { projectStatus: string | null; priority: IssuePriority | null }
+
 function summary(number: number, url: string, title: string, open: boolean, assignee: string | null,
-  assignees: readonly string[] | undefined, labels: string[] | null, milestone: IssueMilestone | null, projectStatus: string | null = null): ListedSummary {
+  assignees: readonly string[] | undefined, labels: string[] | null, milestone: IssueMilestone | null, item?: ItemFields): ListedSummary {
   if (!issueUrl.test(url)) throw unusable("github");
   const result: ListedSummary = { tracker: "github", key: String(number), url, title, assignee,
-    status: open ? { name: "Open", category: "open" } : { name: "Closed", category: "closed" }, labels, milestone, projectStatus };
+    status: open ? { name: "Open", category: "open" } : { name: "Closed", category: "closed" }, labels, milestone,
+    projectStatus: item?.projectStatus ?? null, ...(item === undefined ? {} : { priority: item.priority }) };
   assigneeLogins.set(result, assignees);
   return result;
 }
@@ -262,6 +270,7 @@ const itemsQuery = `query TimberProjectItems($owner: String!, $number: Int!, $fi
       nodes {
         fieldValueByName(name: $field) { ... on ProjectV2ItemFieldIterationValue { iterationId } }
         status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+        priority: fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } ... on ProjectV2ItemFieldTextValue { text } }
         content { ... on Issue { number url title state assignees(first: 10) { totalCount nodes { login } } labels(first: 20) { totalCount nodes { name } } milestone { number title } } }
       }
     }
@@ -285,6 +294,7 @@ const itemsPage = z.object({ items: z.object({
   nodes: z.array(z.object({
     fieldValueByName: z.object({ iterationId: z.string().optional() }).nullable().optional(),
     status: statusValue,
+    priority: optionValue,
     content: z.object({ number: z.number().optional(), url: z.string().optional(), title: z.string().optional(),
       state: z.string().optional(), assignees: z.object({ totalCount: z.number().optional(), nodes: z.array(z.object({ login: z.string() })) }).optional(),
       labels: z.unknown().optional(), milestone: z.unknown().optional() }).nullable().optional(),
@@ -337,7 +347,8 @@ async function iterationSprint(ctx: ListContext, token: string, setting: string)
       // A list cut short could leave the login out, so it counts as unknown.
       const complete = assignees !== undefined && (assignees.totalCount === undefined || assignees.totalCount <= assignees.nodes.length);
       issues.push(summary(content.number, content.url, content.title, content.state === "OPEN", assignees?.nodes[0]?.login ?? null,
-        complete ? assignees.nodes.map(user => user.login) : undefined, graphqlLabels(content.labels), issueMilestone(milestone), statusName(node.status)));
+        complete ? assignees.nodes.map(user => user.login) : undefined, graphqlLabels(content.labels), issueMilestone(milestone),
+        { projectStatus: statusName(node.status), priority: priorityValue(node.priority) }));
     }
     more = items.pageInfo.hasNextPage;
     after = items.pageInfo.endCursor;
@@ -354,6 +365,7 @@ const statusItemsQuery = `query TimberProjectStatus($owner: String!, $number: In
       pageInfo { hasNextPage endCursor }
       nodes {
         status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+        priority: fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } ... on ProjectV2ItemFieldTextValue { text } }
         content { ... on Issue { number url title state assignees(first: 10) { totalCount nodes { login } } labels(first: 100) { totalCount nodes { name } } milestone { number title } } }
       }
     }
@@ -406,7 +418,8 @@ async function statusList(ctx: ListContext, token: string, setting: string, repo
       const assignees = content.assignees;
       const complete = assignees !== undefined && (assignees.totalCount === undefined || assignees.totalCount <= assignees.nodes.length);
       issues.push(summary(content.number, content.url, content.title, true, assignees?.nodes[0]?.login ?? null,
-        complete ? assignees.nodes.map(user => user.login) : undefined, labels, issueMilestone(milestone), statusName(node!.status)));
+        complete ? assignees.nodes.map(user => user.login) : undefined, labels, issueMilestone(milestone),
+        { projectStatus: statusName(node!.status), priority: priorityValue(node!.priority) }));
     }
     more = board.items.pageInfo.hasNextPage;
     after = board.items.pageInfo.endCursor;
@@ -454,15 +467,36 @@ function openBlockers(node: unknown): Blocker[] | null {
   return nodes.filter(issue => issue.state === "OPEN").map(issue => ({ key: String(issue.number), title: issue.title, url: issue.url }));
 }
 
+/** Project items read per issue for its priority; an issue on more projects than this may miss its priority. */
+const projectItemsPerIssue = 50;
+const projectItemsPart = ` projectItems(first: ${projectItemsPerIssue}) { nodes { project { number owner { ... on Organization { login } ... on User { login } } } priority: fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } ... on ProjectV2ItemFieldTextValue { text } } } }`;
+const projectItems = z.object({ projectItems: z.object({ nodes: z.array(z.object({
+  project: z.object({ number: z.number(), owner: z.object({ login: z.string().optional() }) }), priority: optionValue }).nullable()) }) });
+
+/** `[github].project` as the link query matches an item's project: by owner login without case and number. */
+interface ProjectRef { owner: string; number: number }
+
+/** The Priority value of the issue's item on `project`; null when it is not on it, has none, or the answer is unreadable. */
+function projectPriority(node: unknown, project: ProjectRef): IssuePriority | null {
+  const parsed = projectItems.safeParse(node);
+  if (!parsed.success) return null;
+  const item = parsed.data.projectItems.nodes.find(entry => entry !== null && entry.project.number === project.number
+    && entry.project.owner.login?.toLowerCase() === project.owner);
+  return item ? priorityValue(item.priority) : null;
+}
+
 /**
  * Reads the pull requests GitHub links to each issue: those that close it or
  * were linked in its Development section, and in the same query the issues
- * that block it. One GraphQL query per batch of issues, grouped by repository;
- * an issue GitHub does not answer for is null in both maps.
+ * that block it and, with `[github].project`, the Priority of each issue whose
+ * list did not read one. One GraphQL query per batch of issues, grouped by
+ * repository; an issue GitHub does not answer for is null in every map. A login
+ * that cannot read Projects reads the batch again without priorities.
  */
 async function githubPullRequests(ctx: ListContext, token: string, issues: readonly IssueSummary[], links: PullRequestLinks,
-  blockers: BlockerLinks): Promise<void> {
+  blockers: BlockerLinks, priorities: PriorityLinks, project: ProjectRef | null): Promise<void> {
   const unique = [...new Map(issues.map(issue => [issue.url, issue])).values()];
+  const wantsPriority = (issue: IssueSummary) => project !== null && (issue as ListedSummary).priority === undefined;
   await Promise.all(batches(unique).map(async batch => {
     const repositories = new Map<string, { owner: string; name: string; issues: IssueSummary[] }>();
     for (const issue of batch) {
@@ -473,20 +507,32 @@ async function githubPullRequests(ctx: ListContext, token: string, issues: reado
       repositories.set(key, repository);
     }
     const grouped = [...repositories.values()];
-    const variables: Record<string, string> = {};
-    const parts = grouped.map((repository, index) => {
-      variables[`o${index}`] = repository.owner;
-      variables[`n${index}`] = repository.name;
-      // Issue numbers come from validated issue URLs, so they are plain digits.
-      const fields = repository.issues.map(issue => `i${issue.key}: issue(number: ${issue.key}) { closedByPullRequestsReferences(first: ${pullRequestsPerIssue}, includeClosedPrs: false) { totalCount nodes { number url state isDraft isCrossRepository headRefName } } blockedBy(first: ${blockersPerIssue}) { totalCount nodes { number title url state } } }`);
-      return `r${index}: repository(owner: $o${index}, name: $n${index}) { ${fields.join(" ")} }`;
-    });
-    const declarations = Object.keys(variables).map(name => `$${name}: String!`).join(", ");
-    const response = await send("github", ctx.runtime, `${api}/graphql`, {
-      method: "POST", headers: { ...githubHeaders(token), "Content-Type": "application/json" },
-      body: JSON.stringify({ query: `query TimberIssuePullRequests(${declarations}) { ${parts.join(" ")} }`, variables }),
-    }, ctx.signal);
-    const body = await json("github", response, undefined, repositoryWording);
+    const read = async (withPriority: boolean): Promise<unknown> => {
+      const variables: Record<string, string> = {};
+      const parts = grouped.map((repository, index) => {
+        variables[`o${index}`] = repository.owner;
+        variables[`n${index}`] = repository.name;
+        // Issue numbers come from validated issue URLs, so they are plain digits.
+        const fields = repository.issues.map(issue => `i${issue.key}: issue(number: ${issue.key}) { closedByPullRequestsReferences(first: ${pullRequestsPerIssue}, includeClosedPrs: false) { totalCount nodes { number url state isDraft isCrossRepository headRefName } } blockedBy(first: ${blockersPerIssue}) { totalCount nodes { number title url state } }${withPriority && wantsPriority(issue) ? projectItemsPart : ""} }`);
+        return `r${index}: repository(owner: $o${index}, name: $n${index}) { ${fields.join(" ")} }`;
+      });
+      const declarations = Object.keys(variables).map(name => `$${name}: String!`).join(", ");
+      const response = await send("github", ctx.runtime, `${api}/graphql`, {
+        method: "POST", headers: { ...githubHeaders(token), "Content-Type": "application/json" },
+        body: JSON.stringify({ query: `query TimberIssuePullRequests(${declarations}) { ${parts.join(" ")} }`, variables }),
+      }, ctx.signal);
+      return json("github", response, undefined, repositoryWording);
+    };
+    const withPriority = batch.some(wantsPriority);
+    let body = await read(withPriority);
+    let priorityRead = withPriority;
+    // GitHub refuses the whole query when the login lacks the read:project scope; any refusal of the
+    // whole query with the project part is read again without it, so priorities never cost the links.
+    const refused = graphqlErrors.safeParse(body).success && z.object({ data: z.object({}) }).safeParse(body).success === false;
+    if (withPriority && refused) {
+      body = await read(false);
+      priorityRead = false;
+    }
     // GitHub answers what it can; a missing repository or issue is null beside an error.
     const parsed = z.object({ data: z.record(z.string(), z.record(z.string(), z.unknown()).nullable()) }).safeParse(body);
     if (!parsed.success) throw unusable("github");
@@ -496,6 +542,7 @@ async function githubPullRequests(ctx: ListContext, token: string, issues: reado
         const node = answered?.[`i${issue.key}`];
         links.set(issue.url, node === undefined ? null : openPullRequests(node));
         blockers.set(issue.url, node === undefined ? null : openBlockers(node));
+        if (priorityRead && wantsPriority(issue)) priorities.set(issue.url, node === undefined ? null : projectPriority(node, project!));
       }
     });
   }));
@@ -584,7 +631,9 @@ export async function listGithub(query: IssueQuery, ctx: ListContext): Promise<I
   const account = list === null || allMine
     || !list.issues.some(issue => (assigneeLogins.get(issue)?.length ?? 0) > 0) ? null
     : await login(ctx, token).catch(error => { if (ctx.signal.aborted) throw error; return null; });
-  return list && { ...list, pullRequests: (issues, links, blockers) => githubPullRequests(ctx, token, issues, links, blockers),
+  const [projectOwner, projectNumber] = projectSetting?.split("/") ?? [];
+  const project = projectOwner === undefined ? null : { owner: projectOwner.toLowerCase(), number: Number(projectNumber) };
+  return list && { ...list, pullRequests: (issues, links, blockers, priorities) => githubPullRequests(ctx, token, issues, links, blockers, priorities, project),
     assignedToMe: issue => allMine ? true
       : mine(assigneeLogins.get(issue), account, (a, b) => a.toLowerCase() === b.toLowerCase()) };
 }

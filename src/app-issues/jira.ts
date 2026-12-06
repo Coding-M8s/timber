@@ -7,14 +7,14 @@ import type { JiraFieldDefinition } from "../jira/fields";
 import { boardQuickFilters } from "./jira-board-filters";
 import type { QuickFilter } from "./jira-board-filters";
 import { savedFilters, savedFiltersForbidden } from "./jira-filters";
-import { batches, keyPrefix, maxSprintIssues, milestoneOrder, mine, NotConfigured, peopleOrder } from "./lists";
+import { batches, keyPrefix, maxSprintIssues, milestoneOrder, mine, NotConfigured, peopleOrder, priorityNamed } from "./lists";
 import type { AppliedFilter, Blocker, BoardFilter, IssueList, IssueMilestone, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone, Person, PersonField,
   PullRequestLinks, SprintInfo } from "./lists";
 
 /** A Jira login with the fields every list search asks for. */
 type JiraRequest = Awaited<ReturnType<typeof jiraLogin>> & { fields: string };
 
-const baseFields = "summary,status,assignee,labels,issuelinks,fixVersions";
+const baseFields = "summary,status,assignee,labels,issuelinks,fixVersions,priority";
 /** Fields read per person field name, so a name shared by many team-managed projects stays one search. */
 const maxFieldCandidates = 10;
 const listIssue = z.object({
@@ -30,6 +30,8 @@ const listIssue = z.object({
     issuelinks: z.unknown().optional(),
     // And the fix versions, so unreadable ones leave the issue listed with a null milestone.
     fixVersions: z.unknown().optional(),
+    // And the priority, so an unreadable one leaves the issue listed with a null priority.
+    priority: z.unknown().optional(),
   }),
 });
 
@@ -91,7 +93,8 @@ function summary(request: JiraRequest, issue: z.infer<typeof listIssue>): Listed
     assignee: value.assignee ? value.assignee.displayName.trim() || value.assignee.accountId || null : null,
     // Jira reserves "undefined" for statuses outside the three groups; they are not started.
     status: { name: value.status.name, category: key in jiraCategories ? jiraCategories[key as keyof typeof jiraCategories] : "open" },
-    labels: labels.success ? labels.data : null, blockedBy: jiraBlockers(request.siteOrigin, value.issuelinks), milestone: jiraMilestone(value.fixVersions) };
+    labels: labels.success ? labels.data : null, blockedBy: jiraBlockers(request.siteOrigin, value.issuelinks), milestone: jiraMilestone(value.fixVersions),
+    priority: priorityNamed(z.object({ name: z.unknown() }).safeParse(value.priority).data?.name) };
   const { assignee } = value;
   assigneeIds.set(result, assignee === undefined ? undefined : assignee === null ? []
     : assignee.accountId === undefined ? undefined : [assignee.accountId]);

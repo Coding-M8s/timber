@@ -303,17 +303,17 @@ test("the current sprint of GitHub, Jira and Linear lists every issue, marks lin
           // Merged pull requests are left out; a fork's draft keeps its own head branch.
           { number: 50, url: "https://github.com/acme/widgets/pull/50", branch: "fix-50", fromFork: false, draft: false },
           { number: 52, url: "https://github.com/acme/widgets/pull/52", branch: "patch-1", fromFork: true, draft: true }], assignedToMe: true,
-        branch: "GH-42-issue-42", labels: ["bot"], projectStatus: "In progress", personFields: {}, blockedBy: [], blocked: false, milestone: null },
+        branch: "GH-42-issue-42", labels: ["bot"], projectStatus: "In progress", personFields: {}, blockedBy: [], blocked: false, milestone: null, priority: null },
       { tracker: "github", key: "43", url: "https://github.com/acme/widgets/issues/43", title: "Issue 43",
         status: { name: "Closed", category: "closed" }, assignee: "octo", worktree: null, pullRequests: [], assignedToMe: true,
-        branch: "GH-43-issue-43", labels: [], projectStatus: null, personFields: {}, blockedBy: [], blocked: false, milestone: null },
+        branch: "GH-43-issue-43", labels: [], projectStatus: null, personFields: {}, blockedBy: [], blocked: false, milestone: null, priority: null },
       // The same number in another repository is a different issue, so it has no worktree, and
       // timber new github:42 would look up acme/widgets#42 instead, so no branch is predicted.
       { tracker: "github", key: "42", url: "https://github.com/other/repo/issues/42", title: "Issue 42",
         status: { name: "Open", category: "open" }, assignee: "octo", worktree: null,
         pullRequests: [{ number: 7, url: "https://github.com/other/repo/pull/7", branch: "fix-7", fromFork: false, draft: false }], assignedToMe: true,
         // More labels than were read, so the list is unknown, and so is whether a blocked label is among them.
-        branch: null, labels: null, projectStatus: null, personFields: {}, blockedBy: [], blocked: null, milestone: null },
+        branch: null, labels: null, projectStatus: null, personFields: {}, blockedBy: [], blocked: null, milestone: null, priority: null },
     ]);
 
     expect(jira).toMatchObject({ tracker: "jira", outcome: "found", sprint: { name: "ENG Sprint 9", source: "jira-board" }, truncated: false });
@@ -793,7 +793,7 @@ test("open --label lists only issues with the label, filtered by each tracker, a
       const panel = jiraPanel(url, {}, {});
       if (panel !== null) return panel;
       expect(url.searchParams.get("jql")).toBe('project = "ENG" AND labels = "bot\\" OR project = OTHER OR labels = \\"x\\\\" AND statusCategory != Done ORDER BY created DESC');
-      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks,fixVersions");
+      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks,fixVersions,priority");
       return Response.json({ issues: [jiraIssue("ENG-7"), { ...jiraIssue("ENG-8"), fields: { ...jiraIssue("ENG-8").fields, labels: [] } },
         { ...jiraIssue("ENG-9"), fields: { ...jiraIssue("ENG-9").fields, labels: undefined } }] });
     }));
@@ -1014,7 +1014,7 @@ test("--person-field reads Jira person fields by name per project, and is null w
       if (url.pathname === "/rest/api/3/field") { fieldReads++; return Response.json(fieldList); }
       if (url.pathname === "/rest/api/3/myself") return Response.json(account);
       expect(url.pathname).toBe("/rest/api/3/search/jql");
-      expect(url.searchParams.get("fields")).toStartWith("summary,status,assignee,labels,issuelinks,fixVersions,project,customfield_100,customfield_200");
+      expect(url.searchParams.get("fields")).toStartWith("summary,status,assignee,labels,issuelinks,fixVersions,priority,project,customfield_100,customfield_200");
       return Response.json({ issues: [
         issue("ENG-7", "1000", { customfield_100: [{ accountId: "me-1", displayName: "Ada" }, { accountId: "u-2", displayName: " " }] }),
         issue("ENG-8", "1000", { customfield_100: null }),
@@ -1031,7 +1031,7 @@ test("--person-field reads Jira person fields by name per project, and is null w
     expect(jira).toMatchObject({ tracker: "jira", outcome: "found" });
     // Every person field candidate is read by ID, beside each issue's project to pick between them; rich text is not one.
     const searched = new URL(seen.requests.find(request => request.url.includes("/search/jql"))!.url);
-    expect(searched.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks,fixVersions,project,customfield_100,customfield_200,customfield_400,customfield_401");
+    expect(searched.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks,fixVersions,priority,project,customfield_100,customfield_200,customfield_400,customfield_401");
     const reviewer = jira.issues.map(found => [found.key, found.personFields["Initial Reviewer"]]);
     expect(reviewer).toEqual([
       ["ENG-7", { me: true, names: ["Ada", "u-2"] }],
@@ -1081,7 +1081,7 @@ test("--person-field reads Jira person fields by name per project, and is null w
     // Without --person-field nothing more is read or asked for.
     const plain = await run(primary, "open", undefined, {}, services(fresh(), directory, url => {
       expect(url.pathname).not.toBe("/rest/api/3/field");
-      if (url.pathname === "/rest/api/3/search/jql") expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks,fixVersions");
+      if (url.pathname === "/rest/api/3/search/jql") expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks,fixVersions,priority");
       return jiraPanel(url, {}, {}) ?? (url.pathname === "/rest/api/3/myself" ? Response.json({ accountId: "me-1" }) : Response.json({ issues: [jiraIssue("ENG-7")] }));
     }));
     expect(plain.issues[0]!.personFields).toEqual({});
@@ -1145,7 +1145,7 @@ test("assigned and search lists carry each issue's labels too", async () => {
     const jira = await run(primary, "assigned", undefined, {}, services(fresh(), directory, url => {
       const panel = jiraPanel(url, {}, {});
       if (panel !== null) return panel;
-      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks,fixVersions");
+      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks,fixVersions,priority");
       return Response.json({ issues: [jiraIssue("ENG-7")] });
     }));
     expect(jira.issues.map(issue => issue.labels)).toEqual([["backend"]]);
@@ -1154,7 +1154,7 @@ test("assigned and search lists carry each issue's labels too", async () => {
       const panel = jiraPanel(url, {}, {});
       if (panel !== null) return panel;
       if (url.pathname === "/rest/api/3/issue/picker") return Response.json({ sections: [{ id: "cs", issues: [{ key: "ENG-7" }] }] });
-      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks,fixVersions");
+      expect(url.searchParams.get("fields")).toBe("summary,status,assignee,labels,issuelinks,fixVersions,priority");
       return Response.json({ issues: [jiraIssue("ENG-7")] });
     }));
     expect(jiraSearch.issues.map(issue => [issue.key, issue.labels])).toEqual([["ENG-7", ["backend"]]]);
@@ -1559,7 +1559,7 @@ test("Jira reports open is-blocked-by links and the blocked label, and --unblock
       if (target.pathname === "/rest/agile/1.0/board/12/sprint") return Response.json({ values: [{ id: 301, name: "Sprint" }] });
       if (target.pathname === "/rest/api/3/issue/picker") return Response.json({ sections: [{ id: "cs", issues: keys.map(key => ({ key })) }] });
       expect(target.pathname).toBe("/rest/api/3/search/jql");
-      expect(target.searchParams.get("fields")).toStartWith("summary,status,assignee,labels,issuelinks,fixVersions");
+      expect(target.searchParams.get("fields")).toStartWith("summary,status,assignee,labels,issuelinks,fixVersions,priority");
       if (target.searchParams.get("jql")!.includes("development")) return Response.json({ issues: [] });
       return Response.json({ issues: keys.map(issue) });
     };
