@@ -92,7 +92,20 @@ export type ListedSummary = IssueSummary & { labels: string[] | null; projectSta
   /** The issue's milestone; null when it has none or it could not be read. */
   milestone: IssueMilestone | null;
   /** Open blockers read with the list itself (Jira); absent when a `blockers` reader fills them in, or none does. */
-  blockedBy?: Blocker[] | null };
+  blockedBy?: Blocker[] | null;
+  /** The priority read with the list itself; absent when the `pullRequests` reader fills it in (GitHub issues lists), or none does. */
+  priority?: IssuePriority | null };
+
+/** An issue's priority, with the same meaning as `__app-issue --details`. */
+export interface IssuePriority { name: string }
+
+/** Priorities by issue URL; null for an issue with none, or whose priority could not be read. */
+export type PriorityLinks = Map<string, IssuePriority | null>;
+
+/** A priority from its name; null when the name is missing, not text, or blank. */
+export function priorityNamed(name: unknown): IssuePriority | null {
+  return typeof name === "string" && name.trim().length > 0 ? { name } : null;
+}
 
 /** An open issue that blocks a listed one. On GitHub `key` is the number, and `url` says which repository holds it. */
 export interface Blocker { key: string; title: string; url: string }
@@ -118,9 +131,10 @@ export interface IssueList {
    * Reads the open pull requests the tracker links to these issues into `links`
    * as each answer arrives, so a read cut short keeps what it found. Absent when
    * the tracker has no reader. GitHub reads each issue's open blockers in the
-   * same query, into `blockers`.
+   * same query, into `blockers`, and with `[github].project` the priority of
+   * each issue whose list did not carry one, into `priorities`.
    */
-  pullRequests?: (issues: readonly IssueSummary[], links: PullRequestLinks, blockers: BlockerLinks) => Promise<void>;
+  pullRequests?: (issues: readonly IssueSummary[], links: PullRequestLinks, blockers: BlockerLinks, priorities: PriorityLinks) => Promise<void>;
   /**
    * Reads each issue's open blockers into `links` as each answer arrives, in a
    * request of its own. Absent when the tracker reads them with the list, or

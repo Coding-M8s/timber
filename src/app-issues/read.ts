@@ -11,8 +11,8 @@ import { listGithub } from "./github";
 import { listJira } from "./jira";
 import { listLinear } from "./linear";
 import { jiraFilterIdPattern, NotConfigured } from "./lists";
-import type { AppliedFilter, Blocker, BlockerLinks, BoardFilter, IssueList, IssueMilestone, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone,
-  MilestoneFilter, Person, PersonFields, PullRequestLinks, SavedFilter, SprintInfo } from "./lists";
+import type { AppliedFilter, Blocker, BlockerLinks, BoardFilter, IssueList, IssueMilestone, IssuePriority, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone,
+  MilestoneFilter, Person, PersonFields, PriorityLinks, PullRequestLinks, SavedFilter, SprintInfo } from "./lists";
 
 export type IssueListReason = IssueReadReason | "not-configured";
 
@@ -47,6 +47,11 @@ export interface ListedIssue extends IssueSummary {
   blocked: boolean | null;
   /** The GitHub milestone, Jira fix version or Linear project the issue is in; null when none, or when it could not be read. */
   milestone: IssueMilestone | null;
+  /**
+   * As `__app-issue --details` gives it: the Jira priority, the Linear priority label (null for No priority), or the
+   * GitHub Priority field value on `[github].project` (null without a project). Null too when it could not be read.
+   */
+  priority: IssuePriority | null;
 }
 
 export interface AppIssuesRecord {
@@ -268,8 +273,9 @@ function blockState(issue: ListedSummary, blockers: BlockerLinks): Pick<ListedIs
  * Reads pull requests and blockers side by side, within the list's time limit. A failure keeps the
  * links already read and leaves the rest null; reading links never fails the list.
  */
-async function readLinks(list: IssueList, deadline: Promise<never>, pullRequests: PullRequestLinks, blockers: BlockerLinks): Promise<void> {
-  const reads = [list.pullRequests?.(list.issues, pullRequests, blockers), list.blockers?.(list.issues, blockers)];
+async function readLinks(list: IssueList, deadline: Promise<never>, pullRequests: PullRequestLinks, blockers: BlockerLinks,
+  priorities: PriorityLinks): Promise<void> {
+  const reads = [list.pullRequests?.(list.issues, pullRequests, blockers, priorities), list.blockers?.(list.issues, blockers)];
   await Promise.all(reads.map(read => read && Promise.race([read, deadline]).catch(() => {})));
 }
 
@@ -369,6 +375,7 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
   let result: IssueList | null;
   const pullRequests: PullRequestLinks = new Map();
   const blockers: BlockerLinks = new Map();
+  const priorities: PriorityLinks = new Map();
   try {
     try {
       result = await Promise.race([list(input.query, context), deadline]);
@@ -378,7 +385,7 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
       if (controller.signal.aborted) return fail("offline", late(), "");
       return fail("failed", new Error("Issue list failed."), "");
     }
-    if (result !== null && result.issues.length > 0) await readLinks(result, deadline, pullRequests, blockers);
+    if (result !== null && result.issues.length > 0) await readLinks(result, deadline, pullRequests, blockers, priorities);
   } finally {
     clearTimeout(timer);
     controller.abort();
@@ -410,7 +417,7 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
     return { ...issue, worktree: identity === null ? null : linked.get(identity) ?? null,
       pullRequests: pullRequests.get(issue.url) ?? null, assignedToMe: result.assignedToMe?.(issue) ?? null,
       branch: branch(issue, identity), projectStatus: issue.projectStatus ?? null, personFields: issue.personFields ?? unknownFields(),
-      ...blockState(issue, blockers) };
+      priority: issue.priority !== undefined ? issue.priority : priorities.get(issue.url) ?? null, ...blockState(issue, blockers) };
   });
   return Object.assign(record, { outcome: "found", ...listFields(result), ...unblockedOnly(issues, input.unblocked) });
 }

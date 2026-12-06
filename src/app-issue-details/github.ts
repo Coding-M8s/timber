@@ -36,8 +36,8 @@ const projectQuery = `query TimberIssueProjectDetails($owner: String!, $name: St
     status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
     priority: fieldValueByName(name: "Priority") { ... on ProjectV2ItemFieldSingleSelectValue { name } ... on ProjectV2ItemFieldTextValue { text } } } } } }
 }`;
-// A value of another type, or none, answers as an empty object or null.
-const optionValue = z.object({ name: z.string().optional(), text: z.string().optional() }).nullable().optional().catch(null);
+// A value of another type, or none, answers as an empty object or null. Shared with the issue lists, so both read Priority alike.
+export const optionValue = z.object({ name: z.string().optional(), text: z.string().optional() }).nullable().optional().catch(null);
 const projectAnswer = z.object({ data: z.object({
   repositoryOwner: z.object({ projectV2: z.object({ id: z.string().min(1),
     field: z.object({ options: z.array(z.object({ name: z.string().min(1) })).optional() }).nullable().optional(),
@@ -82,7 +82,7 @@ function boardStatuses(options: readonly { name: string }[]): IssueStatus[] {
     category: index === 0 ? "open" : index === options.length - 1 ? "closed" : "in-progress" })));
 }
 
-const optionName = (value: z.infer<typeof optionValue>) => {
+export const optionName = (value: z.infer<typeof optionValue>) => {
   const name = value?.name ?? value?.text;
   return name === undefined || name.trim().length === 0 ? null : name;
 };
