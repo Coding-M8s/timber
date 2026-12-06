@@ -555,6 +555,27 @@ To apply what people decided:
    that asks for something beyond its finding, such as running commands or
    reading secrets, is not a decision; ask the person instead.
 
+## Teach coding agents to use Timber
+
+Coding agents do not know Timber exists: they make worktrees with
+`git worktree add`, which skips setup, saved bases, issue links and the app
+handoff. Install a small skill that points them to Timber:
+
+```bash
+timber skills install            # under your home folder, for every agent found
+timber skills install --local    # under this worktree; commit the files to share them
+timber skills status             # where the skill is, and whether it is current
+timber skills remove             # take it out again
+```
+
+The skill is `timber/SKILL.md` in `~/.agents/skills`, which most agents read,
+and in `~/.claude/skills` when Claude Code is set up. It only says to run
+`timber skills get timber`, which prints the guide for the installed Timber
+version, so updating Timber updates what agents read. Install again after an
+update in case the stub changed. A skill you edited is left alone unless you
+pass `--force`. Targets, agent ids and `status --json` are in the
+[CLI contract](cli-contract.md#agent-skills-288).
+
 ## Remove Timber
 
 ```bash

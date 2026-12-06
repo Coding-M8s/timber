@@ -6,7 +6,7 @@ import { completionCandidates } from "../src/completion/candidates";
 import { candidates } from "./helpers/completion";
 
 test("completion discovers commands and filters their prefix outside Git", async () => {
-  expect(await candidates("timber ")).toEqual(["arena", "backup", "base", "completion", "done", "help", "ls", "new", "open", "pr", "publish", "rebase", "review", "setup", "uninstall", "update"]);
+  expect(await candidates("timber ")).toEqual(["arena", "backup", "base", "completion", "done", "help", "ls", "new", "open", "pr", "publish", "rebase", "review", "setup", "skills", "uninstall", "update"]);
   expect(await candidates("timber o")).toEqual(["open"]);
   expect(await candidates("timber completion ")).toEqual(["bash", "fish", "zsh"]);
   expect(await candidates("timber help o")).toEqual(["open"]);
@@ -30,6 +30,17 @@ test("completion flags are specific to the actual command", async () => {
   expect(await candidates("timber backup list -")).toEqual(["--help", "--json", "-h"]);
   expect(await candidates("timber review ")).toEqual(["decide", "decisions", "help", "publish", "show", "sync"]);
   expect(await candidates("timber --")).toEqual(["--help", "--version"]);
+});
+
+test("skills completion offers subcommands, topics and agent ids", async () => {
+  expect(await candidates("timber skills ")).toEqual(["get", "help", "install", "list", "remove", "status"]);
+  expect(await candidates("timber skills get ")).toEqual(["timber"]);
+  expect(await candidates("timber skills get --json ")).toEqual(["timber"]);
+  expect(await candidates("timber skills get timber ")).toEqual([]);
+  expect(await candidates("timber skills install --agent c")).toEqual(["claude", "codex", "copilot"]);
+  expect(await candidates("timber skills install --agent=g")).toEqual(["--agent=gemini", "--agent=grok"]);
+  // --agent on new is a switch, not a value.
+  expect(await candidates("timber new --agent ")).toEqual([]);
 });
 
 test("unknown commands, extra operands and nonrepository target requests are quiet", async () => {

@@ -103,6 +103,8 @@ adapters. Generating a script never changes shell startup files or runs setup.
   `origin/feature`. Remote symbolic HEAD entries are omitted.
 - `timber new --base <Tab>` and `timber done --base <Tab>` suggest local and
   cached remote branches. Both commands also support the `--base=<Tab>` form.
+- `timber skills get <Tab>` suggests guide topics, and
+  `timber skills install --agent <Tab>` (or `--agent=<Tab>`) suggests agent ids.
 
 Each attempt reads fresh Git metadata, including worktrees created outside Timber.
 Completion works in the primary checkout, its nested directories, and linked

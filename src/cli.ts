@@ -17,6 +17,8 @@ function requireSuppressedLaunches(options: { editor?: boolean; agent?: boolean 
   }
 }
 
+const repeatedValue = (value: string, previous: string[] | undefined) => [...(previous ?? []), value];
+
 const placeholder = (name: string, ticket: string) => async (): Promise<void> => {
   throw new Error(`timber ${name} is not implemented yet (${ticket}). See timber ${name} --help.`);
 };
@@ -384,6 +386,48 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
       }
     });
 
+  const skills = program.command("skills")
+    .description("Print the guide for coding agents that matches this Timber, and install a stub skill that points agents to it")
+    .addHelpText("after", "\nThe stub is timber/SKILL.md in the shared .agents/skills folder, and in the skill folder of each agent\nthat does not read that one (Claude Code; Grok Build for --local). Only Timber's own timber/ folder is written.\nA stub someone edited is left alone unless --force is given.");
+  const skillsModule = () => import("./commands/skills");
+  skills.command("get <topic>")
+    .description("Print a guide as Markdown")
+    .option("--json", "Print one JSON object with the guide's Markdown")
+    .action(async (topic: string, options: { json?: boolean }) => {
+      onExitCode((await skillsModule()).runSkillsGet(topic, options, context));
+    });
+  skills.command("list")
+    .description("List the guide topics")
+    .option("--json", "Print one JSON object")
+    .action(async (options: { json?: boolean }) => {
+      onExitCode((await skillsModule()).runSkillsList(options, context));
+    });
+  skills.command("install")
+    .description("Write the stub skill for the shared folder and each agent found, or each --agent")
+    .option("--global", "Install under the home folder (the default)")
+    .option("--local", "Install under the current worktree; commit the files to share them")
+    .option("--agent <id>", "Install for this agent instead of every agent found; repeat for more", repeatedValue)
+    .option("--force", "Replace a stub that was edited or is not Timber's")
+    .action(async (options: { global?: boolean; local?: boolean; agent?: string[]; force?: boolean }) => {
+      onExitCode(await (await skillsModule()).runSkillsInstall(options, context));
+    });
+  skills.command("status")
+    .description("Show, for each skill folder, whether the stub is installed and current")
+    .option("--global", "Check under the home folder (the default)")
+    .option("--local", "Check under the current worktree")
+    .option("--json", "Print one JSON object")
+    .action(async (options: { global?: boolean; local?: boolean; json?: boolean }) => {
+      onExitCode(await (await skillsModule()).runSkillsStatus(options, context));
+    });
+  skills.command("remove")
+    .description("Delete Timber's stub skill; other skills and edited stubs are kept")
+    .option("--global", "Remove from under the home folder (the default)")
+    .option("--local", "Remove from under the current worktree")
+    .option("--force", "Also remove a stub that was edited")
+    .action(async (options: { global?: boolean; local?: boolean; force?: boolean }) => {
+      onExitCode(await (await skillsModule()).runSkillsRemove(options, context));
+    });
+
   program.command("__ide-done <action> <target>", { hidden: true })
     .option("--keep-branch")
     .option("--keep-ignored")
@@ -458,7 +502,6 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
       onExitCode(await (await import("./commands/app-issue-details")).runAppIssueDetails(target, options.tracker === undefined ? {} : { tracker: options.tracker }, context));
     });
 
-  const repeated = (value: string, previous: string[] | undefined) => [...(previous ?? []), value];
   program.command("__app-issues <query> [text]", { hidden: true })
     .option("--tracker <tracker>")
     .option("--limit <count>")
@@ -466,9 +509,9 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--label <name>")
     .option("--status <name>")
     .option("--unblocked")
-    .option("--person-field <name>", "", repeated)
-    .option("--board-filter <id>", "", repeated)
-    .option("--filter <id>", "", repeated)
+    .option("--person-field <name>", "", repeatedValue)
+    .option("--board-filter <id>", "", repeatedValue)
+    .option("--filter <id>", "", repeatedValue)
     .option("--milestone <id>")
     .action(async (query: string, text: string | undefined, options: AppIssuesOptions) => {
       onExitCode(await (await import("./commands/app-issues")).runAppIssues(query, text, options, context));
@@ -483,9 +526,9 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--priority <name>")
     .option("--sprint <current|none>")
     .option("--milestone <id|none>")
-    .option("--add-label <name>", "", repeated)
-    .option("--remove-label <name>", "", repeated)
-    .option("--field <name=value>", "", repeated)
+    .option("--add-label <name>", "", repeatedValue)
+    .option("--remove-label <name>", "", repeatedValue)
+    .option("--field <name=value>", "", repeatedValue)
     .option("--comment <text>")
     .action(async (key: string, options: IssueUpdateOptions) => {
       onExitCode(await (await import("./commands/app-issue-update")).runAppIssueUpdate(key, options, context));
@@ -498,11 +541,10 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     const module = await import("./commands/review");
     onExitCode(await run(module, await module.defaultReviewServices()));
   };
-  const collect = (value: string, previous: string[] | undefined) => [...(previous ?? []), value];
   review.command("publish")
     .description("Validate a review document and push it as a new round, or replace a round")
     .requiredOption("--file <review.json>", "Review document, version 1")
-    .option("--shot <image>", "Evidence image the document names; repeat for each", collect)
+    .option("--shot <image>", "Evidence image the document names; repeat for each", repeatedValue)
     .option("--round <new|n>", "Publish a new round (default), or replace round n")
     .option("--branch <branch>", "Branch the review is for, instead of the current one")
     .action(async options => reviewRun((module, services) => module.runReviewPublish(options, context, services)));
