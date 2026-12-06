@@ -26,6 +26,12 @@ export interface PullRequestSummary {
   /** False when some reviewers could not be read, such as teams the login cannot see. */
   reviewersComplete: boolean;
   description: string;
+  /** The GitHub login, or the Bitbucket account ID, that opened it; null when the account is gone or unreadable. */
+  author: string | null;
+  /** Whether the signed-in account opened it; null when the host does not say (Bitbucket). */
+  viewerIsAuthor: boolean | null;
+  /** The head commit GitHub holds for it; null when the host does not say. */
+  headCommit: string | null;
 }
 
 export type PullRequestFailureReason = "offline" | "sign-in-needed" | "not-github" | "failed";
@@ -58,6 +64,9 @@ const pullRequestSchema = z.object({
   body: z.string(),
   reviewDecision: z.enum(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]).nullable(),
   headRefName: z.string(),
+  headRefOid: z.string(),
+  author: z.object({ login: z.string() }).nullable(),
+  viewerDidAuthor: z.boolean(),
   headRepositoryOwner: z.object({ login: z.string() }).nullable(),
   commits: z.object({ nodes: z.array(z.object({ commit: z.object({
     statusCheckRollup: z.object({
@@ -74,7 +83,8 @@ const responseSchema = z.object({
 });
 
 const fragment = (teams: boolean) => `fragment pr on PullRequest {
-  number url title state isDraft baseRefName body reviewDecision headRefName
+  number url title state isDraft baseRefName body reviewDecision headRefName headRefOid viewerDidAuthor
+  author { login }
   headRepositoryOwner { login }
   commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: ${checksPerPullRequest}) { nodes {
     __typename
@@ -125,6 +135,9 @@ function summary(node: PullRequestNode): PullRequestSummary {
         : node.reviewDecision === "REVIEW_REQUIRED" ? "review-required" : "none",
     ...reviewers(node),
     description: node.body,
+    author: node.author?.login ?? null,
+    viewerIsAuthor: node.viewerDidAuthor,
+    headCommit: node.headRefOid,
   };
 }
 
@@ -133,6 +146,17 @@ function choose(nodes: readonly (PullRequestNode | null)[], head: PullRequestHea
   const matching = nodes.filter((node): node is PullRequestNode => node !== null && node.headRefName === head.branch
     && node.headRepositoryOwner?.login.toLowerCase() === head.owner.toLowerCase());
   return matching.find(node => node.state === "OPEN") ?? matching[0] ?? null;
+}
+
+/** The GitHub token, or the reason an app can act on when it cannot be read. */
+export async function readPullRequestToken(runtime: GithubRuntime, signal: AbortSignal): Promise<string> {
+  try { return await runtime.token(signal); }
+  catch {
+    throw signal.aborted
+      ? new PullRequestLookupFailure("offline", "Reading the GitHub login did not finish in time; try again.")
+      : new PullRequestLookupFailure("sign-in-needed",
+        "No usable GitHub login. Sign in with gh auth login, or set GH_TOKEN or GITHUB_TOKEN to a valid token.");
+  }
 }
 
 const timedOut = () => new PullRequestLookupFailure("offline", "GitHub did not answer in time; check connectivity and try again.");

@@ -267,9 +267,16 @@ type ReviewCleanupRecord = {
   remote: {
     name: string;             // the review remote; "" when none could be selected
     ref: string;              // refs/timber/reviews/<branch>
-    outcome: "kept" | "deleted" | "absent" | "failed";
-    diagnostic: string | null; // terminal-safe reason; non-null only when outcome is failed
-  } | null;                   // null without --delete-review when no local review ref existed
+    outcome: "deleted-merged-author" // deleted by default: your merged pull request
+      | "deleted-requested"   // deleted by --delete-review
+      | "kept" | "absent" | "failed";
+    reason: "not-author" | "not-merged" | "different-commit" | "no-pull-request"
+      | "offline" | "sign-in-needed" | "not-github" | "lookup-failed"
+      | "keep-review" | "setting" | null; // non-null only when kept
+    pullRequest: { number: number; url: string; state: "open" | "draft" | "merged" | "closed" } | null;
+                              // the pull request the decision was read from, when one was found
+    diagnostic: string | null; // terminal-safe text; set when failed, and when kept for a network or lookup reason
+  } | null;                   // null when no review is known to exist and --delete-review was not given
   failed: boolean;            // a review ref was left behind; the record outcome is then failed
 };
 
@@ -725,11 +732,11 @@ object:
 
 ## Native cleanup approval (experimental v1)
 
-`timber __ide-done preview [--keep-branch] [--keep-ignored] [--delete-review] [--base <ref>] -- <absolute-registered-path>` writes one JSON preview to stdout without hooks or deletion. It includes `schemaVersion: 1`, `repository`, `worktree`, normalized `options`, `snapshot` and `expiresAt` (Unix milliseconds, ten minutes). The consumer must show the exact target, loss of modified/untracked and ignored content, local branch effect, and unchanged remote refs before its single Remove confirmation. With `--delete-review` (refused with `--keep-branch`, on a detached worktree, or without a review remote) the options carry `deleteReview: true`, the preview's `review` names the `remote` and `ref` to delete (it is null otherwise), the snapshot binds both, and the consumer must instead show that the branch's review on the remote and every reviewer's decisions are deleted for everyone. Unsaved editors and live sessions require independent IDE handling. `--keep-ignored` refuses while ignored content exists; it does not copy files.
+`timber __ide-done preview [--keep-branch] [--keep-ignored] [--delete-review | --keep-review] [--base <ref>] -- <absolute-registered-path>` writes one JSON preview to stdout without hooks or deletion. It includes `schemaVersion: 1`, `repository`, `worktree`, normalized `options`, `review`, `snapshot` and `expiresAt` (Unix milliseconds, ten minutes). The consumer must show the exact target, loss of modified/untracked and ignored content, local branch effect, and remote refs before its single Remove confirmation. `review` is `{remote, ref, when}` for the branch's review on the review remote that apply may delete, or null when it is kept whatever happens (with `--keep-branch`, `--keep-review`, `delete_review_after_merge = false`, a detached worktree, or no review remote); the snapshot binds it and the options. With `when: "always"` (from `--delete-review`, refused with `--keep-branch`, `--keep-review`, on a detached worktree, or without a review remote) the consumer must show that the review and every reviewer's decisions are deleted for everyone. With `when: "merged-author"` (the default) apply deletes them for everyone only if the branch's GitHub pull request merged, was opened by the signed-in login, and merged the branch's last commit; the consumer must show that condition, and offer `--keep-review`. A consumer must never pass `--delete-review` for a user who is not the pull request's author; `viewerIsAuthor` from `__app-pr` tells it. All other remote refs are unchanged. Unsaved editors and live sessions require independent IDE handling. `--keep-ignored` refuses while ignored content exists; it does not copy files.
 
 After that confirmation, save the unchanged preview into a private temporary file and invoke `timber __ide-done apply --approval-file <path> --result-file <new-path> -- <same-absolute-path>`. Apply never asks a terminal question. It validates preview expiry, repository, reciprocal target identity, root inode, HEAD/branch, base, options, hooks and changed-file/index content before entering cleanup, and again at cleanup's ordinary discard decision. The native snapshot is checked unconditionally again immediately before Git removal, including after cleanup hooks. When discarding ignored files, approval covers all ignored paths and bytes, including ignored runtime files changed by cleanup hooks; those bytes are deliberately excluded from the changed-file fingerprint, matching ordinary Done semantics. The UI must explicitly describe this scope. Existing post-hook checks and primary, operation, ignored-file and ref protections remain. A changed snapshot is an error requiring an updated preview; it never silently broadens approval or retries. Approval is scoped to one target state, not a general noninteractive force flag.
 
-Result files use the existing v1 mutation envelope with `command: "done"`, the captured pre-deletion worktree, and `materialized: false`. Once the local branch is deleted, `reviewCleanup` reports the [review refs](cli-contract.md#review-refs-and-done-285) deleted and the remote outcome; a review ref left behind makes the outcome `failed` with exit 1 after the worktree and branch are already gone. Failures may occur after folder removal but before branch removal; consumers must reconcile `ls --json` after every outcome and must never infer current availability from the captured result. Hooks retain normal IO; no prompt parser or automatic terminal answer is involved. Existing interactive `done` behavior is unchanged.
+Result files use the existing v1 mutation envelope with `command: "done"`, the captured pre-deletion worktree, and `materialized: false`. Once the local branch is deleted, `reviewCleanup` reports the [review refs](cli-contract.md#review-refs-and-done-285) deleted and the remote outcome: `deleted-merged-author`, `deleted-requested`, `kept` with its `reason`, `absent`, or `failed`. A review ref left behind, or a remote that refuses the deletion, makes the outcome `failed` with exit 1 after the worktree and branch are already gone; an offline remote, a sign-in it needs, or a pull request that cannot be read keeps the review and succeeds. With `--keep-branch` there is no `reviewCleanup`. Failures may occur after folder removal but before branch removal; consumers must reconcile `ls --json` after every outcome and must never infer current availability from the captured result. Hooks retain normal IO; no prompt parser or automatic terminal answer is involved. Existing interactive `done` behavior is unchanged.
 
 ## Settings for app consumers (experimental v1)
 
@@ -990,6 +997,9 @@ type PullRequest = {
   reviewers: Reviewer[];      // requested reviewers first, then people who reviewed, in the host's order
   reviewersComplete: boolean; // false when some reviewers could not be read
   description: string;        // the pull request body as written; may be empty
+  author: string | null;      // GitHub login, or Bitbucket account ID, that opened it; null when the account is gone
+  viewerIsAuthor: boolean | null; // the signed-in GitHub login opened it; null on Bitbucket, where it is not read
+  headCommit: string | null;  // the head commit GitHub holds; null on Bitbucket
 };
 
 type Reviewer = {
@@ -1015,6 +1025,13 @@ type Reviewer = {
   request wins; otherwise the newest is reported. On GitHub this is among the
   ten most recently created pull requests for that branch name. A pull request
   from another owner's branch of the same name is not matched.
+- `author` is GitHub's `author.login`, or the Bitbucket author's account ID.
+  `viewerIsAuthor` is GitHub's `viewerDidAuthor` for the login Timber read;
+  Bitbucket does not report it, so it is null there. An app uses it to decide
+  whether to offer deleting the branch's review: `timber done` deletes the review
+  of a merged pull request only for its author, and `timber review delete`
+  ([CLI contract](cli-contract.md#delete-a-merged-authors-review-289)) refuses
+  anyone else.
 - `none` means no pull request was found, and is always the outcome for a
   detached worktree. It does not mean the branch was pushed.
 - On GitHub, `checks.summary` is GitHub's combined state for the head commit;

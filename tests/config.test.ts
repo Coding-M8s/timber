@@ -109,6 +109,25 @@ test("editor enabled is strict and preserves a configured command for explicit l
   }
 });
 
+test("delete_review_after_merge is a boolean that a repository sets and the global scope inherits", async () => {
+  const root = await mkdtemp(join(tmpdir(), "timber config "));
+  const home = await mkdtemp(join(tmpdir(), "timber config home "));
+  const env = { XDG_CONFIG_HOME: home };
+  try {
+    expect((await loadRepositoryConfig(repositoryFixture({ primaryWorktreeRoot: root }), env)).deleteReviewAfterMerge).toBeUndefined();
+    await mkdir(join(home, "timber"));
+    await writeFile(join(home, "timber", "config.toml"), "delete_review_after_merge = false\n");
+    expect((await loadRepositoryConfig(repositoryFixture({ primaryWorktreeRoot: root }), env)).deleteReviewAfterMerge).toBe(false);
+    await writeFile(join(root, ".timber.toml"), "delete_review_after_merge = true\n");
+    expect((await loadRepositoryConfig(repositoryFixture({ primaryWorktreeRoot: root }), env)).deleteReviewAfterMerge).toBe(true);
+    await writeFile(join(root, ".timber.toml"), 'delete_review_after_merge = "no"\n');
+    await expect(loadRepositoryConfig(repositoryFixture({ primaryWorktreeRoot: root }), env)).rejects.toThrow(/delete_review_after_merge is invalid/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("preserves an absolute worktree_dir", async () => {
   const root = await mkdtemp(join(tmpdir(), "timber config "));
   const absolute = join(root, "chosen worktrees");

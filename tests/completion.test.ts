@@ -13,7 +13,7 @@ test("completion discovers commands and filters their prefix outside Git", async
 });
 
 test("completion flags are specific to the actual command", async () => {
-  expect(await candidates("timber done --")).toEqual(["--base", "--delete-review", "--discard-ignored", "--help", "--keep-branch", "--keep-ignored"]);
+  expect(await candidates("timber done --")).toEqual(["--base", "--delete-review", "--discard-ignored", "--help", "--keep-branch", "--keep-ignored", "--keep-review"]);
   expect(await candidates("timber open --")).toEqual([
     "--agent", "--editor", "--help", "--issue", "--no-agent", "--no-editor", "--no-setup", "--replace-issue", "--result-file",
     "--setup", "--w", "--workflow",
@@ -28,7 +28,7 @@ test("completion flags are specific to the actual command", async () => {
   expect(await candidates("timber setup --")).toEqual(["--global", "--help"]);
   expect(await candidates("timber ls -")).toEqual(["--help", "--json", "-h"]);
   expect(await candidates("timber backup list -")).toEqual(["--help", "--json", "-h"]);
-  expect(await candidates("timber review ")).toEqual(["decide", "decisions", "help", "publish", "show", "sync"]);
+  expect(await candidates("timber review ")).toEqual(["decide", "decisions", "delete", "help", "list", "publish", "show", "sync"]);
   expect(await candidates("timber --")).toEqual(["--help", "--version"]);
 });
 

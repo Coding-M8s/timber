@@ -432,6 +432,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--keep-branch")
     .option("--keep-ignored")
     .option("--delete-review")
+    .option("--keep-review")
     .option("--base <ref>")
     .option("--approval-file <path>")
     .option("--result-file <path>")
@@ -536,7 +537,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
 
   const review = program.command("review")
     .description("Share review reports and each reviewer's decisions on a hidden ref")
-    .addHelpText("after", "\nA branch's review lives on refs/timber/reviews/<branch> of the configured remote, origin, or the only remote. It never appears on a branch, in a pull request, or in normal git fetch and git push. Every command works on the current worktree's branch unless --branch is given.\ntimber done deletes the branch's local review refs when it deletes the branch, and keeps them with --keep-branch. The review on the remote is kept unless timber done --delete-review deletes it, with every reviewer's decisions, for everyone.");
+    .addHelpText("after", "\nA branch's review lives on refs/timber/reviews/<branch> of the configured remote, origin, or the only remote. It never appears on a branch, in a pull request, or in normal git fetch and git push. Every command works on the current worktree's branch unless --branch is given.\ntimber done deletes the branch's local review refs when it deletes the branch, and keeps them with --keep-branch. It also deletes the review on the remote,\nwith every reviewer's decisions, for everyone, when your own GitHub pull request from the branch merged; see timber done --help.\ntimber review delete deletes one branch's review for everyone, only when you opened its pull request.");
   const reviewRun = async (run: (module: typeof import("./commands/review"), services: import("./commands/review").ReviewCommandServices) => Promise<number>) => {
     const module = await import("./commands/review");
     onExitCode(await run(module, await module.defaultReviewServices()));
@@ -572,6 +573,18 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .description("Fetch the review, merge decisions, and push")
     .option("--branch <branch>", "Branch the review is for, instead of the current one")
     .action(async options => reviewRun((module, services) => module.runReviewSync(options, context, services)));
+  review.command("list")
+    .description("List the reviews on the review remote, with each branch's pull request")
+    .option("--json", "Print one JSON object")
+    .addHelpText("after", "\nFetches every review, screenshots included, to count rounds, then deletes the fetched copies.\nPull requests are read from github.com with your GitHub CLI login or GH_TOKEN; when they cannot be read, the reviews are still listed.")
+    .action(async options => reviewRun((module, services) => module.runReviewList(options, context, services)));
+  review.command("delete")
+    .description("Delete one branch's review on the review remote, with every reviewer's decisions, for everyone")
+    .option("--branch <branch>", "Branch the review is for, instead of the current one; needs no worktree")
+    .option("--yes", "Skip the confirmation; the author check still applies")
+    .option("--json", "Print one JSON object")
+    .addHelpText("after", "\nDeletes only when the signed-in GitHub login opened the pull request from the branch. It refuses, touching nothing,\nwhen you are not the author, there is no pull request, or authorship cannot be read (offline, sign-in needed, not github.com).\nAsks to confirm; without a terminal it needs --yes. Then deletes the branch's local review refs, so a later sync cannot push it back.\nExits 1 when refused or when the remote deletion fails.")
+    .action(async options => reviewRun((module, services) => module.runReviewDelete(options, context, services)));
 
   program.command("done <branch-or-worktree>")
     .option("--base <ref>", "Verify integration against this base or full commit hash instead of the saved/configured/default branch")
@@ -584,19 +597,22 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--keep-ignored", "Refuse removal when ignored files exist; leave them in the worktree", false)
     .option("--discard-ignored", "Discard ignored files, including .env (the default)")
     .option("--delete-review", "Also delete the branch's review on the review remote, with every reviewer's decisions, for everyone")
-    .addHelpText("after", "\nPublished or integrated commits allow ordinary clean cleanup.\nA confirmed deleted upstream automatically discards local commits and modified/untracked files.\nOther file or commit refusals offer an interactive delete-anyway prompt (default No).\nNoninteractive runs refuse when confirmation is required. Remote branches are never deleted.\nDeleting the local branch also deletes its local review refs (refs/timber/reviews/<branch> and fetched copies);\n--keep-branch keeps them. The review on the remote is kept unless --delete-review is given, which deletes the remote review and every reviewer's decisions for everyone.\nIt runs only after the worktree and branch are gone, and a failed remote deletion exits non-zero naming the ref to delete by hand.\nConfigured pre_delete hooks run after initial safety checks and before removal, including with --keep-branch.\nHook failure retains the worktree and branch; hook side effects remain. Safety is rechecked after hooks.\n")
-    .action((input: string, options: { base?: string; keepBranch?: boolean; keepIgnored?: boolean; discardIgnored?: boolean; deleteReview?: boolean }) => {
+    .option("--keep-review", "Keep the branch's review on the review remote, even when your own pull request from it merged")
+    .addHelpText("after", "\nPublished or integrated commits allow ordinary clean cleanup.\nA confirmed deleted upstream automatically discards local commits and modified/untracked files.\nOther file or commit refusals offer an interactive delete-anyway prompt (default No).\nNoninteractive runs refuse when confirmation is required. Remote branches are never deleted.\nDeleting the local branch also deletes its local review refs (refs/timber/reviews/<branch> and fetched copies);\n--keep-branch keeps them. When the branch is deleted and the GitHub pull request from it merged, was opened by you,\nand merged the branch's last commit, the review on the remote is deleted too, with every reviewer's decisions, for everyone.\nIn every other case it is kept, with the reason printed. --keep-review or delete_review_after_merge = false keeps it;\n--delete-review deletes it with no author check. A remote deletion runs only after the worktree and branch are gone,\nand one the remote refuses exits non-zero naming the ref to delete by hand.\nConfigured pre_delete hooks run after initial safety checks and before removal, including with --keep-branch.\nHook failure retains the worktree and branch; hook side effects remain. Safety is rechecked after hooks.\n")
+    .action((input: string, options: { base?: string; keepBranch?: boolean; keepIgnored?: boolean; discardIgnored?: boolean; deleteReview?: boolean; keepReview?: boolean }) => {
       if (options.keepIgnored && options.discardIgnored) {
         throw new Error("Cannot combine --keep-ignored and --discard-ignored.");
       }
       if (options.keepBranch && options.deleteReview) {
         throw new Error("Cannot combine --keep-branch and --delete-review; the review is deleted only with its branch.");
       }
+      if (options.keepReview && options.deleteReview) throw new Error("Cannot combine --keep-review and --delete-review.");
       const normalized: CleanupOptions = {
         ...(options.base === undefined ? {} : { base: options.base }),
         keepBranch: options.keepBranch === true,
         discardIgnored: options.keepIgnored !== true,
         ...(options.deleteReview === true ? { deleteReview: true } : {}),
+        ...(options.keepReview === true ? { keepReview: true } : {}),
       };
       return handlers.done(input, normalized, context);
     });

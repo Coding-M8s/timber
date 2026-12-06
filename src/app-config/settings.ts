@@ -59,7 +59,8 @@ export function createAppConfigReport(scope: AppConfigScope): AppConfigReport {
 
 /** Settings this interface never edits: an apply carries them over from the saved file. */
 // Backup settings are edited only by setup; an app that does not know them must never drop them.
-const preserved = ["arena", "backup_retention_days", "backup_storage_warning"] as const;
+// delete_review_after_merge is set by hand in the file; the same rule keeps it.
+const preserved = ["arena", "backup_retention_days", "backup_storage_warning", "delete_review_after_merge"] as const;
 
 function revisionOf(source: string | null): string | null {
   return source === null ? null : createHash("sha256").update(source, "utf8").digest("hex");

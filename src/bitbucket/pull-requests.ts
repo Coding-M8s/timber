@@ -221,6 +221,9 @@ function summary(base: BitbucketRepository, node: PullRequestNode, read: PullReq
     baseBranch: node.destination.branch.name,
     checks: read, review, reviewers: listed, reviewersComplete,
     description: node.description ?? node.summary?.raw ?? "",
+    author: node.author?.account_id ?? null,
+    viewerIsAuthor: null,
+    headCommit: null,
   };
 }
 

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
+import { pr } from "./helpers/github-pr";
 import { snapshot } from "./helpers/snapshot";
 import { readAppPullRequests } from "../src/app-pr/read";
 import type { AppPullRequestServices } from "../src/app-pr/read";
@@ -16,15 +17,6 @@ const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const token = "ghp_SECRET_TOKEN_5d1e9a";
 
 interface Seen { requests: { query: string; variables: Record<string, string> }[]; tokenReads: number }
-
-function pr(number: number, branch: string, extra: Record<string, unknown> = {}, owner = "acme") {
-  return {
-    number, url: `https://github.com/acme/widgets/pull/${number}`, title: `Change ${number}`, state: "OPEN", isDraft: false,
-    baseRefName: "trunk", body: `Body ${number}`, reviewDecision: null, headRefName: branch,
-    headRepositoryOwner: { login: owner }, commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
-    reviewRequests: { pageInfo: { hasNextPage: false }, nodes: [] }, reviews: { pageInfo: { hasPreviousPage: false }, nodes: [] }, ...extra,
-  };
-}
 
 const rollup = (state: string, nodes: unknown[]) => ({ commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { nodes } } } }] } });
 
@@ -110,7 +102,8 @@ test("open, draft, merged and closed pull requests report state, checks and revi
     expect(record.worktrees[0]).toMatchObject({ path: primary, branch: "trunk", isPrimary: true, outcome: "none", pullRequest: null, reason: null });
     expect(byBranch["feature/open"]).toEqual({ path: paths[1]!, branch: "feature/open", isPrimary: false, outcome: "found",
       reason: null, diagnostic: null, pullRequest: { number: 1, url: "https://github.com/acme/widgets/pull/1", title: "Change 1",
-        state: "open", baseBranch: "trunk", review: "approved", reviewers: [], reviewersComplete: true, description: "Body 1", checks: { summary: "passing", runs: [
+        state: "open", baseBranch: "trunk", review: "approved", reviewers: [], reviewersComplete: true, description: "Body 1",
+        author: "alice", viewerIsAuthor: false, headCommit: "0".repeat(40), checks: { summary: "passing", runs: [
           { name: "test", status: "passing", url: "https://example.invalid/1" },
           { name: "lint", status: "skipped", url: null },
           { name: "ci/legacy", status: "passing", url: "https://example.invalid/2" },

@@ -123,9 +123,11 @@ The result file must not exist yet: use a new name for each run. Read
 - `timber publish <branch>`: push the branch and set its upstream. Never
   force-pushes.
 - `timber pr <branch> --title "<title>"`: publish and open a pull request.
-- `timber review publish|show|decide|decisions|sync`: shared review reports.
+- `timber review publish|show|decide|decisions|sync|list`: shared review reports.
+  `timber review delete` deletes a review for everyone; only when the person asks.
 - `timber done <branch>`: remove a worktree and its local branch. Only when the
-  person asks.
+  person asks. It also deletes the branch's shared review when the person's own
+  pull request merged; `--keep-review` keeps it.
 
 ## Errors
 
