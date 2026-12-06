@@ -1,6 +1,7 @@
 import { CleanupCancelled } from "../git/cleanup-discard";
 import { FormattedError, safeDiagnostic } from "../display";
-import { assertReviewDeletable, describeReviewCleanup } from "../review/cleanup";
+import type { Authorship, ReviewAuthorshipReader } from "../review/authorship";
+import { assertReviewDeletable, branchBeforeDeletion, remoteReviewPolicy, settleReview } from "../review/cleanup";
 import type { CommandHandlers, CommandIO, CommandServices } from "../services";
 import type { CleanupOptions, RepositoryConfig, RepositoryContext, Worktree } from "../types";
 
@@ -33,7 +34,8 @@ function ambiguousMessage(input: string, candidates: readonly Worktree[]): strin
 /** Resolve one existing worktree; fresh safety checks and all mutations belong to cleanup. */
 export function createDoneHandler(
   services: Pick<CommandServices,
-    "discoverRepository" | "loadConfig" | "resolveOpenTarget" | "cleanupWorktree" | "retainedBackups" | "cleanUpReview">,
+    "discoverRepository" | "loadConfig" | "resolveOpenTarget" | "cleanupWorktree" | "retainedBackups" | "cleanUpReview"
+    | "readReviewAuthorship"> & Partial<Pick<CommandServices, "listBranches">>,
 ): CommandHandlers["done"] {
   return async (input, options, context) => {
     if (!input.trim()) throw new Error("Provide an existing branch or absolute worktree path to clean up.");
@@ -81,6 +83,9 @@ export function createDoneHandler(
     const worktree = selected.worktree;
     if (worktree.isPrimary) throw new Error(`Cannot clean up the primary worktree at ${display(worktree.path)}.`);
     if (options.deleteReview) refuseReviewDeletion(repository, config, worktree, options);
+    // Read before removal: once the branch is gone, its upstream no longer names the pull request's head.
+    const local = options.deleteReview || options.keepReview || config.deleteReviewAfterMerge === false ? null
+      : await branchBeforeDeletion(services.listBranches, repository, worktree.branch);
 
     const choose = context.choose;
     const confirmDiscard = choose ? async (reason: string) => {
@@ -107,8 +112,9 @@ export function createDoneHandler(
     } else if (result.retainedLocalBranch !== null) {
       context.io.stdout(`Retained local branch ${display(result.retainedLocalBranch)}\n`);
     }
-    const reviewError = result.deletedLocalBranch === null ? null
-      : await reportReview(services, repository, config, result.deletedLocalBranch, options, context.io);
+    const reviewError = !services.cleanUpReview ? null : await settleReview(repository, config, result,
+      remoteReviewPolicy(options, config, services.readReviewAuthorship ?? noAuthorship, local, worktree.head),
+      context.io, undefined, services.cleanUpReview);
     // Report kept backups even when a review ref was left behind, then fail.
     await reportBackups(services, repository, result.removedWorktreePath, context.io);
     if (reviewError !== null) throw new FormattedError(reviewError);
@@ -117,20 +123,14 @@ export function createDoneHandler(
 
 /** Refuse what is knowable now, so a review deletion that cannot work never follows a removal. */
 function refuseReviewDeletion(repository: RepositoryContext, config: RepositoryConfig, worktree: Worktree, options: CleanupOptions): void {
+  if (options.keepReview) throw new Error("Cannot combine --keep-review and --delete-review.");
   if (options.keepBranch) throw new Error("Cannot combine --keep-branch and --delete-review; the review is deleted only with its branch.");
   assertReviewDeletable(repository, config, worktree.branch);
 }
 
-/** Clean up the deleted branch's review refs and print what happened; returns the error to fail with, if any. */
-async function reportReview(
-  services: Pick<CommandServices, "cleanUpReview">, repository: RepositoryContext, config: RepositoryConfig,
-  branch: string, options: CleanupOptions, io: CommandIO,
-): Promise<string | null> {
-  if (!services.cleanUpReview) return null;
-  const described = describeReviewCleanup(await services.cleanUpReview(repository, config, branch, options.deleteReview === true));
-  if (described.lines.length) io.stdout(described.lines.join("\n") + "\n");
-  return described.error;
-}
+/** Without a pull request reader, authorship is unknown, so the review is kept. */
+const noAuthorship: ReviewAuthorshipReader = async (): Promise<Authorship> =>
+  ({ outcome: "failed", reason: "failed", diagnostic: "Pull requests cannot be read here." });
 
 async function reportBackups(
   services: Pick<CommandServices, "retainedBackups">, repository: RepositoryContext, removedWorktreePath: string, io: CommandIO,

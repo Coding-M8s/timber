@@ -64,6 +64,13 @@ async function runHook(source: string, cwd: string, env: ReturnType<typeof taskE
   await child;
 }
 
+/** The done options a retry command repeats, as display text. */
+function retryFlags(options: CleanupOptions): string {
+  return [options.keepBranch ? "--keep-branch" : "", !options.discardIgnored ? "--keep-ignored" : "",
+    options.base === undefined ? "" : `--base ${shellQuoteForDisplay(options.base)}`, options.deleteReview ? "--delete-review" : "",
+    options.keepReview ? "--keep-review" : ""].filter(Boolean).join(" ");
+}
+
 /** Cleanup owns safety checks before and after these trusted steps. */
 export async function runPreDelete(
   repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig,
@@ -75,9 +82,7 @@ export async function runPreDelete(
     try {
       await runHook(source, worktree.path, env, io);
     } catch (error) {
-      const flags = [options.keepBranch ? "--keep-branch" : "", !options.discardIgnored ? "--keep-ignored" : "",
-        options.base === undefined ? "" : `--base ${shellQuoteForDisplay(options.base)}`, options.deleteReview ? "--delete-review" : ""]
-        .filter(Boolean).join(" ");
+      const flags = retryFlags(options);
       const ordinary = `timber done ${flags ? flags + " " : ""}-- '${worktree.path.replaceAll("'", "'\\''")}'`;
       const retry = retryForDisplay(worktree.path, ordinary, flags, "done");
       throw new Error(`Pre-deletion pre_delete step ${index + 1} failed (${failureReason(error)}). ` +

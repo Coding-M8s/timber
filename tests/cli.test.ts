@@ -57,13 +57,25 @@ test("done and review help say which review refs done keeps and deletes", async 
   const done = await cli("done", "--help");
   expect(done.exitCode).toBe(0);
   expect(done.stdout).toContain("--delete-review");
-  expect(done.stdout).toContain("deletes the remote review and every reviewer's decisions for everyone");
+  expect(done.stdout).toContain("--keep-review");
+  expect(done.stdout).toContain("was opened by you,");
+  expect(done.stdout).toContain("delete_review_after_merge = false keeps it");
   expect(done.stdout).toContain("also deletes its local review refs");
   expect(done.stdout).toContain("--keep-branch keeps them");
   const review = await cli("review", "--help");
   expect(review.exitCode).toBe(0);
   expect(review.stdout).toContain("timber done deletes the branch's local review refs");
-  expect(review.stdout).toContain("timber done --delete-review");
+  expect(review.stdout).toContain("timber review delete deletes one branch's review for everyone");
+  const remove = await cli("review", "delete", "--help");
+  expect(remove.stdout).toContain("--yes");
+  expect(remove.stdout).toContain("only when the signed-in GitHub login opened the pull request");
+  expect((await cli("review", "list", "--help")).stdout).toContain("--json");
+});
+
+test("done refuses --keep-review with --delete-review", async () => {
+  const result = await cli("done", "feature", "--keep-review", "--delete-review");
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr).toContain("Cannot combine --keep-review and --delete-review");
 });
 
 test("done refuses --keep-branch with --delete-review", async () => {

@@ -20,7 +20,8 @@ import type { GithubRepository } from "./github/repository";
 import type { LinearTicket } from "./linear/client";
 import type { GithubTicket } from "./github/client";
 import type { AssignTarget } from "./issue-assignment";
-import type { ReviewCleanupReport } from "./review/cleanup";
+import type { ReviewAuthorshipReader } from "./review/authorship";
+import type { RemoteReviewPolicy, ReviewCleanupReport } from "./review/cleanup";
 
 export interface CommandServices {
   /** The repository selects saved credentials when several exist. */
@@ -106,7 +107,10 @@ export interface CommandServices {
   /** Valid backups recorded from a worktree path, with size and retention; optional so embedders without backups keep `done` unchanged. */
   retainedBackups?(repository: RepositoryContext, worktreePath: string): Promise<readonly { id: string; detail: string }[]>;
   /** Delete a deleted branch's review refs; never throws. Optional so embedders without reviews keep `done` unchanged. */
-  cleanUpReview?(repository: RepositoryContext, config: RepositoryConfig, branch: string, deleteRemote: boolean): Promise<ReviewCleanupReport>;
+  cleanUpReview?(repository: RepositoryContext, config: RepositoryConfig, branch: string, policy: RemoteReviewPolicy,
+    announce?: (line: string) => void): Promise<ReviewCleanupReport>;
+  /** Who opened each branch's pull request, for deleting a merged author's review. Without it `done` keeps the review. */
+  readReviewAuthorship?: ReviewAuthorshipReader;
   /** Inspect all file classes and publication/validated-base integration. */
   inspectCleanup(repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig): Promise<CleanupInspection>;
   /** Recheck identity and safety at mutation time. Confirmed upstream absence or

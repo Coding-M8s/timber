@@ -153,6 +153,8 @@ export interface RepositoryConfig {
   jira?: JiraConfig;
   /** Where `__app-issues` finds a sprint and a project; absent before any setting is read. */
   issueLists?: IssueListSettings;
+  /** False keeps the review on the remote when `done` deletes a branch whose merged pull request is the user's own. Absent means true. */
+  deleteReviewAfterMerge?: boolean;
 }
 
 /** Optional sources for issue lists. A missing source makes that list not-configured. */
@@ -205,6 +207,8 @@ export interface CleanupOptions {
   discardIgnored: boolean;
   /** Also delete the branch's review on the review remote after the branch is deleted. Not with keepBranch. */
   deleteReview?: boolean;
+  /** Keep the branch's review on the review remote even when the merged pull request is the user's own. Not with deleteReview. */
+  keepReview?: boolean;
 }
 
 /** Internal caller policy, never a CLI discard bypass. */

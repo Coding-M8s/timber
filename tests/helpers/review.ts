@@ -2,6 +2,9 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { git } from "./git";
+import { fakeAuthorship } from "./github-pr";
+import { listBranches } from "../../src/git/branches";
+import type { ReviewAuthorshipReader } from "../../src/review/authorship";
 import type { ReviewCommandServices } from "../../src/commands/review";
 import { loadRepositoryConfig } from "../../src/config";
 import { discoverRepository } from "../../src/git/repository";
@@ -44,9 +47,9 @@ export function capture(cwd: string): Captured {
   return { stdout, stderr, context: { cwd, io: { stdout: text => { stdout.push(text); }, stderr: text => { stderr.push(text); } } } };
 }
 
-export function services(login: ReviewLogin = { login: "alice" }): ReviewCommandServices {
+export function services(login: ReviewLogin = { login: "alice" }, readAuthorship: ReviewAuthorshipReader = fakeAuthorship({})): ReviewCommandServices {
   return { discoverRepository: cwd => discoverRepository(cwd), loadConfig: repository => loadRepositoryConfig(repository, {}),
-    readLogin: async () => login };
+    readLogin: async () => login, readAuthorship, listBranches: repository => listBranches(repository) };
 }
 
 /** Make the remote unreachable from one clone while `run` runs. */

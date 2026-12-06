@@ -53,7 +53,7 @@ async function bashCandidates(cwd: string, script: string, line: string) {
 test("generated Bash script loads outside Git and completes commands and command flags", async () => {
   await withScript(tmpdir(), async script => {
     expect(await bashCandidates(tmpdir(), script, "timber o")).toEqual(["open"]);
-    expect(await bashCandidates(tmpdir(), script, "timber done --keep-")).toEqual(["--keep-branch", "--keep-ignored"]);
+    expect(await bashCandidates(tmpdir(), script, "timber done --keep-")).toEqual(["--keep-branch", "--keep-ignored", "--keep-review"]);
     expect(await bashCandidates(tmpdir(), script, "timber open ")).toEqual([]);
   });
 });

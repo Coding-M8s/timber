@@ -2,10 +2,10 @@ import { realpath } from "node:fs/promises";
 import { knownSecrets, safeAppDiagnostic } from "../app-config/input";
 import { readGithubToken } from "../github/auth";
 import type { GithubRuntime } from "../github/client";
-import { PullRequestLookupFailure, readPullRequests } from "../github/pull-requests";
+import { PullRequestLookupFailure, readPullRequests, readPullRequestToken } from "../github/pull-requests";
 import type { PullRequestFailureReason, PullRequestHead, PullRequestSummary } from "../github/pull-requests";
 import { pullRequestRepositoryOfRemote } from "../github/repository";
-import type { GithubRepository, PullRequestRepository } from "../github/repository";
+import type { GithubRepository, PullRequestRepository, RemoteReader } from "../github/repository";
 import { readBitbucketLogin } from "../bitbucket/auth";
 import type { BitbucketRuntime } from "../bitbucket/client";
 import type { BitbucketLogin } from "../bitbucket/credentials";
@@ -63,11 +63,11 @@ interface Head { owner: string; name: string; branch: string }
  * Where the host would hold each branch: its upstream when that remote is on the same
  * host, otherwise the same name in the base repository.
  */
-async function headsFor(repository: RepositoryContext, base: PullRequestRepository, branches: readonly Branch[],
-  names: readonly string[]): Promise<Map<string, Head>> {
+export async function headsFor(repository: RepositoryContext, base: PullRequestRepository, branches: readonly Branch[],
+  names: readonly string[], read?: RemoteReader): Promise<Map<string, Head>> {
   const remotes = new Map<string, Promise<PullRequestRepository | null>>();
   const remoteOf = (remote: string) => {
-    if (!remotes.has(remote)) remotes.set(remote, pullRequestRepositoryOfRemote(repository, remote, "upstream").then(value => value, () => null));
+    if (!remotes.has(remote)) remotes.set(remote, pullRequestRepositoryOfRemote(repository, remote, "upstream", false, read).then(value => value, () => null));
     return remotes.get(remote)!;
   };
   const heads = new Map<string, Head>();
@@ -147,15 +147,7 @@ export async function readAppPullRequests(cwd: string, services: AppPullRequestS
     const unique = [...new Map([...heads.values()].map(head => [key(head), head])).values()];
     let answers: (PullRequestSummary | null)[];
     if (base.host === "github") {
-      let token: string;
-      try {
-        token = await services.github.token(controller.signal);
-      } catch {
-        throw controller.signal.aborted
-          ? new PullRequestLookupFailure("offline", "Reading the GitHub login did not finish in time; try again.")
-          : new PullRequestLookupFailure("sign-in-needed",
-            "No usable GitHub login. Sign in with gh auth login, or set GH_TOKEN or GITHUB_TOKEN to a valid token.");
-      }
+      const token = await readPullRequestToken(services.github, controller.signal);
       read.push(token);
       const github: GithubRepository = { owner: base.owner, name: base.name };
       answers = await readPullRequests(github, unique.map((head): PullRequestHead => ({ owner: head.owner, branch: head.branch })),

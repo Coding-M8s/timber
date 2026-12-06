@@ -132,6 +132,7 @@ test("a bitbucket.org remote is read from Bitbucket with state, checks, review a
     expect(byBranch["feature/open"]).toEqual({ path: paths[1]!, branch: "feature/open", isPrimary: false, outcome: "found",
       reason: null, diagnostic: null, pullRequest: { number: 1, url: "https://bitbucket.org/acme/widgets/pull-requests/1",
         title: "Change 1", state: "open", baseBranch: "trunk", description: "Body 1", review: "approved", reviewersComplete: true,
+        author: null, viewerIsAuthor: null, headCommit: null,
         checks: { summary: "failing", runs: [
           { name: "test", status: "passing", url: "https://ci.example.invalid/1" },
           { name: "lint", status: "pending", url: null },

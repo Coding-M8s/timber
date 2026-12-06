@@ -267,11 +267,13 @@ const handlers: CommandHandlers = {
     return createPullRequestHandler({ ...shared, openPullRequest, resolveOpenTarget: resolveRebaseTarget });
   }),
   done: lazy(async () => {
-    const [{ createDoneHandler }, shared, { resolveOpenTarget }, { cleanupWorktree }, { retainedBackups }, { cleanUpReview }] = await Promise.all([
+    const [{ createDoneHandler }, shared, { resolveOpenTarget }, { cleanupWorktree }, { retainedBackups }, { cleanUpReview },
+      { githubAuthorship }, { defaultGithubRuntime }, { listBranches }] = await Promise.all([
       import("./commands/done"), common(), import("./git/open-target"), import("./git/cleanup"), import("./backup/lifecycle"),
-      import("./review/cleanup"),
+      import("./review/cleanup"), import("./review/authorship"), import("./app-pr/read"), import("./git/branches"),
     ]);
-    return createDoneHandler({ ...shared, resolveOpenTarget, cleanupWorktree, retainedBackups, cleanUpReview });
+    return createDoneHandler({ ...shared, resolveOpenTarget, cleanupWorktree, retainedBackups, cleanUpReview, listBranches,
+      readReviewAuthorship: githubAuthorship(defaultGithubRuntime(process.env)) });
   }),
 };
 

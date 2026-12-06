@@ -351,9 +351,11 @@ virtual merge or exact historical tree match. This supports cleaning up an
 unmerged review checkout; no separate review flag is required, and the remote
 branch and PR stay untouched.
 Deleting the local branch also deletes its local
-[review refs](cli-contract.md#review-refs-and-done-285); the review on the remote is
-kept unless you add `--delete-review`, which deletes it and every reviewer's
-decisions for everyone.
+[review refs](cli-contract.md#review-refs-and-done-285). When your own GitHub pull
+request from the branch merged, the review on the remote is deleted too, with every
+reviewer's decisions, for everyone; otherwise it is kept and `done` says why.
+`--keep-review` or `delete_review_after_merge = false` keeps it, and
+`--delete-review` deletes it with no author check.
 A successful live query confirming the configured upstream branch no longer exists
 allows automatic deletion even when local commits differ from the merged version
 or modified/untracked files exist. Timber reports this reason before removal.
@@ -513,6 +515,8 @@ timber review decide --finding push-moves-ref --pick fix   # your decision
 timber review decide --question offline-mode --answer "Keep it."
 timber review decisions                                    # everyone's decisions
 timber review sync                                         # fetch, merge and push
+timber review list                                         # every review, with its pull request
+timber review delete --branch feature/login                # delete your PR's review for everyone
 ```
 
 Each command works on the current worktree's branch, or on `--branch <branch>`.
@@ -524,7 +528,9 @@ When the Git remote cannot be reached, a decision is saved locally and
 `timber review sync` shares it later; reading your login still needs the GitHub
 or Bitbucket API.
 Publishing a round that drops a slug from the previous round prints a warning,
-because decisions on that finding no longer apply. Details are in the
+because decisions on that finding no longer apply. `review delete` works only for
+the author of the branch's GitHub pull request, and asks first (`--yes` skips the
+question). Details are in the
 [CLI contract](cli-contract.md#review-reports-on-a-hidden-ref-277).
 
 #### For agents

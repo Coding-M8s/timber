@@ -22,6 +22,9 @@ export class ReviewNetworkFailure extends Error {
   constructor(message: string, readonly signIn = false) { super(message); }
 }
 
+/** The remote answered and refused the change, such as a declining hook; trying again later will not help. */
+export class ReviewPushRefused extends ReviewNetworkFailure {}
+
 /** The ref a branch's review lives on, shared through the remote. */
 export function reviewRef(branch: string): string {
   const ref = `refs/timber/reviews/${branch}`;
@@ -134,9 +137,7 @@ export class ReviewGit {
 
   /** The remote's review commit, copied to `into`; null when the remote has no review for the branch. */
   async fetch(remote: string, ref: string, into: string): Promise<string | null> {
-    const listed = await this.run(["ls-remote", "--refs", "--", remote, ref], { network: networkTimeoutMs });
-    if (listed.exitCode !== 0) throw this.networkFailure(remote, listed.stderr, "read");
-    const id = listed.stdout.split("\n").map(line => line.split("\t")).find(([, name]) => name === ref)?.[0] ?? null;
+    const id = (await this.listRemote(remote, ref)).get(ref) ?? null;
     if (id === null) { await this.drop(into); return null; }
     const fetched = await this.run(["fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--quiet",
       "--", remote, `+${ref}:${into}`], { network: transferTimeoutMs });
@@ -154,7 +155,7 @@ export class ReviewGit {
     const line = pushed.stdout.split("\n").find(entry => entry.includes(`:${ref}\t`)) ?? "";
     if (line.startsWith("!") && moved.test(line)) return "moved";
     if (line.startsWith("!")) {
-      throw new ReviewNetworkFailure(`The remote ${JSON.stringify(remote)} refused the review push: ${safeDiagnostic(line.split("\t").at(-1) || "no detail")}`);
+      throw new ReviewPushRefused(`The remote ${JSON.stringify(remote)} refused the review push: ${safeDiagnostic(line.split("\t").at(-1) || "no detail")}`);
     }
     if (pushed.exitCode !== 0 || !accepted.test(line)) throw this.networkFailure(remote, pushed.stderr, "push to");
     return "pushed";
@@ -165,17 +166,35 @@ export class ReviewGit {
    * deleted missing ref as deleted, so the ref is listed first. Hooks do not run.
    */
   async deleteRemote(remote: string, ref: string): Promise<"deleted" | "absent"> {
-    const listed = await this.run(["ls-remote", "--refs", "--", remote, ref], { network: networkTimeoutMs });
-    if (listed.exitCode !== 0) throw this.networkFailure(remote, listed.stderr, "read");
-    if (!listed.stdout.split("\n").some(line => line.split("\t")[1] === ref)) return "absent";
+    if (!(await this.listRemote(remote, ref)).has(ref)) return "absent";
     const pushed = await this.run(["push", "--porcelain", "--no-verify", "--recurse-submodules=no", "--no-signed", "--", remote, `:${ref}`],
       { network: transferTimeoutMs });
     const line = pushed.stdout.split("\n").find(entry => entry.includes(`:${ref}\t`)) ?? "";
     if (line.startsWith("!")) {
-      throw new ReviewNetworkFailure(`The remote ${JSON.stringify(remote)} refused to delete the review: ${safeDiagnostic(line.split("\t").at(-1) || "no detail")}`);
+      throw new ReviewPushRefused(`The remote ${JSON.stringify(remote)} refused to delete the review: ${safeDiagnostic(line.split("\t").at(-1) || "no detail")}`);
     }
     if (pushed.exitCode !== 0 || !line.startsWith("-\t")) throw this.networkFailure(remote, pushed.stderr, "push to");
     return "deleted";
+  }
+
+  /**
+   * The remote's refs matching `pattern` (an exact ref, or a prefix ending in `/*`), by name.
+   * Git also lists refs below an exact pattern, so callers look a name up rather than take every entry.
+   */
+  async listRemote(remote: string, pattern: string): Promise<Map<string, string>> {
+    const listed = await this.run(["ls-remote", "--refs", "--", remote, pattern], { network: networkTimeoutMs });
+    if (listed.exitCode !== 0) throw this.networkFailure(remote, listed.stderr, "read");
+    return new Map(listed.stdout.split("\n").flatMap(line => {
+      const [id, name] = line.split("\t");
+      return id && name ? [[name, id] as const] : [];
+    }));
+  }
+
+  /** Copy every remote review ref into `namespace` (ending in `/`), replacing what is there. No tags, no FETCH_HEAD. */
+  async fetchAll(remote: string, namespace: string): Promise<void> {
+    const fetched = await this.run(["fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--quiet",
+      "--", remote, `+refs/timber/reviews/*:${namespace}*`], { network: transferTimeoutMs });
+    if (fetched.exitCode !== 0) throw this.networkFailure(remote, fetched.stderr, "fetch from");
   }
 
   private networkFailure(remote: string, stderr: string, verb: string): ReviewNetworkFailure {

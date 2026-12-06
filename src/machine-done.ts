@@ -9,9 +9,13 @@ import { readCleanupTarget } from "./git/cleanup-evidence";
 import { discoverRepository } from "./git/repository";
 import { listWorktreeInventory, uninspectedWorktree } from "./git/worktrees";
 import type { CommandContext, CommandIO } from "./services";
-import type { CleanupOptions } from "./types";
+import type { CleanupOptions, RepositoryConfig, RepositoryContext } from "./types";
 import { runMachineCommand } from "./machine";
-import { assertReviewDeletable, cleanUpReview, describeReviewCleanup } from "./review/cleanup";
+import { defaultGithubRuntime } from "./app-pr/read";
+import { listBranches } from "./git/branches";
+import { githubAuthorship } from "./review/authorship";
+import type { ReviewAuthorshipReader } from "./review/authorship";
+import { assertReviewDeletable, branchBeforeDeletion, remoteReviewPolicy, settleReview } from "./review/cleanup";
 
 const approvalSchema = z.object({
   schemaVersion: z.literal(1),
@@ -19,13 +23,30 @@ const approvalSchema = z.object({
   expiresAt: z.number().int().nonnegative(),
   repository: z.object({ commonGitDir: z.string(), primaryWorktreeRoot: z.string(), currentWorktreeRoot: z.string() }),
   worktree: z.object({ path: z.string(), canonicalPath: z.string() }).passthrough(),
-  options: z.object({ keepBranch: z.boolean(), discardIgnored: z.boolean(), base: z.string().optional(), deleteReview: z.boolean().optional() })
+  options: z.object({ keepBranch: z.boolean(), discardIgnored: z.boolean(), base: z.string().optional(), deleteReview: z.boolean().optional(),
+    keepReview: z.boolean().optional() })
     .strict().transform((value): CleanupOptions => ({
       keepBranch: value.keepBranch, discardIgnored: value.discardIgnored,
       ...(value.base === undefined ? {} : { base: value.base }),
       ...(value.deleteReview === true ? { deleteReview: true } : {}),
+      ...(value.keepReview === true ? { keepReview: true } : {}),
     })),
 }).passthrough();
+
+/**
+ * The review on the remote that apply may delete: always with --delete-review, or when
+ * the merged pull request is the user's own by default. Null when it is kept whatever happens.
+ */
+function previewReview(repository: RepositoryContext, config: RepositoryConfig, branch: string | null, options: CleanupOptions):
+  { remote: string; ref: string; when: "always" | "merged-author" } | null {
+  if (options.deleteReview) {
+    if (options.keepBranch) throw new Error("Cannot combine --keep-branch and --delete-review; the review is deleted only with its branch.");
+    if (options.keepReview) throw new Error("Cannot combine --keep-review and --delete-review.");
+    return { ...assertReviewDeletable(repository, config, branch), when: "always" };
+  }
+  if (options.keepBranch || options.keepReview || config.deleteReviewAfterMerge === false) return null;
+  try { return { ...assertReviewDeletable(repository, config, branch), when: "merged-author" }; } catch { return null; }
+}
 
 /** A read-only snapshot for a native confirmation, not an unbound force option. */
 export async function previewCleanup(cwd: string, target: string, options: CleanupOptions) {
@@ -43,11 +64,7 @@ export async function previewCleanup(cwd: string, target: string, options: Clean
   if (!options.keepBranch && evidence.branchRef === evidence.validatedBase?.ref) {
     throw new Error("The cleanup target is the base branch and cannot be deleted.");
   }
-  let review: { remote: string; ref: string } | null = null;
-  if (options.deleteReview) {
-    if (options.keepBranch) throw new Error("Cannot combine --keep-branch and --delete-review; the review is deleted only with its branch.");
-    review = assertReviewDeletable(repository, config, worktree.branch);
-  }
+  const review = previewReview(repository, config, worktree.branch, options);
   const identity = { commonGitDir: await realpath(repository.commonGitDir),
     primaryWorktreeRoot: repository.primaryWorktreeRoot, currentWorktreeRoot: repository.currentWorktreeRoot };
   const canonicalPath = await realpath(worktree.path);
@@ -56,7 +73,8 @@ export async function previewCleanup(cwd: string, target: string, options: Clean
   const snapshot = createHash("sha256").update(JSON.stringify({
     repository: identity.commonGitDir, primary: identity.primaryWorktreeRoot, target: canonicalPath,
     directory: [directory.dev, directory.ino], head: evidence.headCommit, branch: evidence.branchRef,
-    base: evidence.validatedBase, options: { keepBranch: options.keepBranch, discardIgnored: options.discardIgnored, base: options.base ?? null, deleteReview: options.deleteReview === true }, review, fingerprint, hooks: config.hooks?.preDelete ?? [],
+    base: evidence.validatedBase, options: { keepBranch: options.keepBranch, discardIgnored: options.discardIgnored, base: options.base ?? null,
+      deleteReview: options.deleteReview === true, keepReview: options.keepReview === true }, review, fingerprint, hooks: config.hooks?.preDelete ?? [],
   })).digest("hex");
   return { schemaVersion: 1 as const, snapshot, expiresAt: Date.now() + 10 * 60_000,
     repository: identity, worktree: { ...worktree, canonicalPath, detached: worktree.branch === null }, options, review };
@@ -87,8 +105,9 @@ export async function applyCleanup(cwd: string, target: string, input: unknown, 
 
 export async function runNativeCleanup(
   action: string, target: string,
-  options: { keepBranch?: boolean; keepIgnored?: boolean; deleteReview?: boolean; base?: string; approvalFile?: string; resultFile?: string },
+  options: { keepBranch?: boolean; keepIgnored?: boolean; deleteReview?: boolean; keepReview?: boolean; base?: string; approvalFile?: string; resultFile?: string },
   context: CommandContext,
+  readAuthorship: ReviewAuthorshipReader = githubAuthorship(defaultGithubRuntime(process.env)),
 ): Promise<number> {
   if (action === "preview") {
     if (options.approvalFile || options.resultFile) throw new Error("Preview does not accept approval or result files.");
@@ -96,12 +115,13 @@ export async function runNativeCleanup(
       keepBranch: options.keepBranch === true, discardIgnored: options.keepIgnored !== true,
       ...(options.base === undefined ? {} : { base: options.base }),
       ...(options.deleteReview === true ? { deleteReview: true } : {}),
+      ...(options.keepReview === true ? { keepReview: true } : {}),
     });
     context.io.stdout(JSON.stringify(preview) + "\n");
     return 0;
   }
   if (action !== "apply" || !options.approvalFile || !options.resultFile
-    || options.base !== undefined || options.keepBranch || options.keepIgnored || options.deleteReview) {
+    || options.base !== undefined || options.keepBranch || options.keepIgnored || options.deleteReview || options.keepReview) {
     throw new Error("Apply requires an approval file and result file; settings come from the approved preview.");
   }
   const approvalFile = options.approvalFile;
@@ -116,14 +136,13 @@ export async function runNativeCleanup(
     await machineContext.machine?.repository(repository);
     const current = await previewCleanup(context.cwd, target, parsed.options);
     await machineContext.machine?.worktree(current.worktree, false);
+    // Read before removal: once the branch is gone, its upstream no longer names the pull request's head.
+    const local = await branchBeforeDeletion(listBranches, repository, current.worktree.branch);
     const result = await applyCleanup(context.cwd, target, approval, context.io);
     context.io.stdout(`Removed worktree at ${result.removedWorktreePath}\n`);
-    if (result.deletedLocalBranch === null) return;
-    const report = await cleanUpReview(repository, config, result.deletedLocalBranch,
-      current.options.deleteReview === true);
-    machineContext.machine?.reviewCleanup(report);
-    const described = describeReviewCleanup(report);
-    if (described.lines.length) context.io.stdout(described.lines.join("\n") + "\n");
-    if (described.error !== null) throw new Error(described.error);
+    // The approved snapshot bound the setting, so the config read before removal is the approved one.
+    const policy = remoteReviewPolicy(current.options, config, readAuthorship, local, current.worktree.head);
+    const error = await settleReview(repository, config, result, policy, context.io, report => machineContext.machine?.reviewCleanup(report));
+    if (error !== null) throw new Error(error);
   }, options.resultFile);
 }
