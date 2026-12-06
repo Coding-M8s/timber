@@ -1,0 +1,311 @@
+import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runSkillsGet, runSkillsInstall, runSkillsList, runSkillsRemove, runSkillsStatus, type SkillsDependencies } from "../src/commands/skills";
+import type { CommandContext } from "../src/services";
+import { stubDigest, stubMarkdown, stubState } from "../src/skills/stub";
+import { skillTargets } from "../src/skills/targets";
+
+// Changing the stub? Add this digest to previousStubDigests in src/skills/stub.ts,
+// so unedited stubs from this release are upgraded rather than taken as edited.
+test("the stub's digest is pinned and its name matches its folder", () => {
+  expect(stubDigest(stubMarkdown)).toBe("7f69368551a579bb46e6b2a197c47e5d69592cfd7c6073a95e679ff719fa5b20");
+  expect(stubMarkdown).toStartWith("---\nname: timber\ndescription: ");
+  const description = /^description: (.*)$/mu.exec(stubMarkdown)![1]!;
+  expect(description.length).toBeLessThanOrEqual(1024);
+});
+
+interface Home { root: string; repo: string; env: NodeJS.ProcessEnv }
+
+async function withHome(run: (home: Home) => Promise<void>): Promise<void> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "timber skills ")));
+  try {
+    const repo = join(root, "repo");
+    await mkdir(repo);
+    await run({ root, repo, env: { HOME: root } });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+function harness(home: Home, overrides: Partial<SkillsDependencies> = {}) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const context: CommandContext = { cwd: home.repo, io: { stdout: text => { out.push(text); }, stderr: text => { err.push(text); } } };
+  const dependencies: SkillsDependencies = {
+    env: home.env, platform: process.platform, uid: process.getuid?.(),
+    worktreeRoot: async () => home.repo, ...overrides,
+  };
+  return {
+    out, err, context, dependencies,
+    reset: () => { out.length = 0; err.length = 0; },
+    status: async (options: { local?: boolean } = {}) => {
+      const lines: string[] = [];
+      await runSkillsStatus({ ...options, json: true }, { ...context, io: { stdout: text => { lines.push(text); }, stderr: () => {} } }, dependencies);
+      return JSON.parse(lines.join("")) as { scope: string; root: string; targets: { id: string; path: string; detected: boolean; state: string; installed: boolean; current: boolean }[] };
+    },
+  };
+}
+
+const sharedFile = (root: string) => join(root, ".agents", "skills", "timber", "SKILL.md");
+const claudeFile = (root: string) => join(root, ".claude", "skills", "timber", "SKILL.md");
+
+async function exists(path: string): Promise<boolean> {
+  try { await stat(path); return true; } catch { return false; }
+}
+
+test("get prints the shipped guide; an unknown topic exits non-zero and names the topics", () => {
+  const home = { root: "", repo: tmpdir(), env: {} };
+  const { out, err, context } = harness(home);
+  expect(runSkillsGet("timber", {}, context)).toBe(0);
+  expect(out.join("")).toStartWith("# Timber guide for coding agents");
+  out.length = 0;
+  expect(runSkillsGet("timber", { json: true }, context)).toBe(0);
+  const json = JSON.parse(out.join(""));
+  expect(json).toMatchObject({ schemaVersion: 1, topic: "timber" });
+  expect(json.markdown).toContain("TIMBER_APP_HANDOFF");
+  expect(runSkillsGet("nope", {}, context)).toBe(1);
+  expect(err.join("")).toContain("Unknown topic nope. Topics: timber.");
+  out.length = 0;
+  expect(runSkillsList({ json: true }, context)).toBe(0);
+  expect(JSON.parse(out.join("")).topics.map((topic: { name: string }) => topic.name)).toEqual(["timber"]);
+});
+
+test("the guide covers new and open, selectors, --no-setup, workflows, the app handoff and JSON output", () => {
+  const { out, context } = harness({ root: "", repo: tmpdir(), env: {} });
+  runSkillsGet("timber", {}, context);
+  const guide = out.join("");
+  for (const text of ["timber new", "timber open", "git worktree add", "github:<number>", "--no-setup", "--workflow",
+    "TIMBER_APP_HANDOFF", "timber ls --json", "--result-file", "timber <command> --help"]) {
+    expect(guide).toContain(text);
+  }
+});
+
+test("install writes the shared stub and each detected agent's, then a rerun changes nothing", async () => {
+  await withHome(async home => {
+    await mkdir(join(home.root, ".claude"));
+    const h = harness(home);
+    expect(await runSkillsInstall({}, h.context, h.dependencies)).toBe(0);
+    expect(h.out.join("")).toBe(`Wrote ${sharedFile(home.root)}\nWrote ${claudeFile(home.root)}\n`);
+    expect(await readFile(sharedFile(home.root), "utf8")).toBe(stubMarkdown);
+    expect(await readFile(claudeFile(home.root), "utf8")).toBe(stubMarkdown);
+    const before = (await stat(sharedFile(home.root))).mtimeMs;
+    h.reset();
+    expect(await runSkillsInstall({}, h.context, h.dependencies)).toBe(0);
+    expect(h.out.join("")).toBe(`Up to date: ${sharedFile(home.root)}\nUp to date: ${claudeFile(home.root)}\n`);
+    expect((await stat(sharedFile(home.root))).mtimeMs).toBe(before);
+    expect(await readdir(join(home.root, ".agents", "skills", "timber"))).toEqual(["SKILL.md"]);
+  });
+});
+
+test("install skips agents that are not set up, unless named with --agent", async () => {
+  await withHome(async home => {
+    const h = harness(home);
+    await runSkillsInstall({}, h.context, h.dependencies);
+    expect(h.out.join("")).toBe(`Wrote ${sharedFile(home.root)}\n`);
+    expect((await h.status()).targets.map(target => [target.id, target.detected, target.state]))
+      .toEqual([["shared", true, "current"], ["claude", false, "missing"]]);
+    h.reset();
+    await runSkillsInstall({ agent: ["claude"] }, h.context, h.dependencies);
+    expect(h.out.join("")).toContain(`Wrote ${claudeFile(home.root)}`);
+    await expect(runSkillsInstall({ agent: ["nobody"] }, h.context, h.dependencies)).rejects.toThrow("Unknown agent nobody. Agents: claude,");
+  });
+});
+
+test("CLAUDE_CONFIG_DIR moves Claude Code's folder and counts as detection", async () => {
+  await withHome(async home => {
+    const claudeHome = join(home.root, "elsewhere");
+    await mkdir(claudeHome);
+    const h = harness({ ...home, env: { ...home.env, CLAUDE_CONFIG_DIR: claudeHome } });
+    await runSkillsInstall({}, h.context, h.dependencies);
+    expect(await exists(join(claudeHome, "skills", "timber", "SKILL.md"))).toBe(true);
+    expect(await exists(claudeFile(home.root))).toBe(false);
+  });
+});
+
+test("an edited stub is left alone and reported, and replaced with --force", async () => {
+  await withHome(async home => {
+    const h = harness(home);
+    await runSkillsInstall({}, h.context, h.dependencies);
+    await writeFile(sharedFile(home.root), stubMarkdown + "My own note.\n");
+    h.reset();
+    expect(await runSkillsInstall({}, h.context, h.dependencies)).toBe(0);
+    expect(h.out.join("")).toBe("");
+    expect(h.err.join("")).toContain(`Left alone: ${sharedFile(home.root)} was edited or is not Timber's stub. Rerun with --force to replace it.`);
+    expect(await readFile(sharedFile(home.root), "utf8")).toContain("My own note.");
+    expect((await h.status()).targets[0]).toMatchObject({ state: "modified", installed: true, current: false });
+    h.reset();
+    expect(await runSkillsInstall({ force: true }, h.context, h.dependencies)).toBe(0);
+    expect(await readFile(sharedFile(home.root), "utf8")).toBe(stubMarkdown);
+  });
+});
+
+test("a stub checked out with CRLF line endings is still current", async () => {
+  await withHome(async home => {
+    await mkdir(join(home.root, ".agents", "skills", "timber"), { recursive: true });
+    await writeFile(sharedFile(home.root), stubMarkdown.replace(/\n/gu, "\r\n"));
+    expect((await harness(home).status()).targets[0]!.state).toBe("current");
+  });
+});
+
+test.skipIf(process.platform === "win32")("a symlinked stub is never written or removed, even with --force", async () => {
+  await withHome(async home => {
+    const elsewhere = join(home.root, "elsewhere.md");
+    await writeFile(elsewhere, "mine\n");
+    await mkdir(join(home.root, ".agents", "skills", "timber"), { recursive: true });
+    await symlink(elsewhere, sharedFile(home.root));
+    const h = harness(home);
+    expect((await h.status()).targets[0]!.state).toBe("modified");
+    expect(await runSkillsInstall({ force: true }, h.context, h.dependencies)).toBe(1);
+    expect(await runSkillsRemove({ force: true }, h.context, h.dependencies)).toBe(1);
+    expect(h.err.join("")).toContain("is not a plain file");
+    expect(await readFile(elsewhere, "utf8")).toBe("mine\n");
+  });
+});
+
+test.skipIf(process.platform === "win32")("a symlinked skills folder above timber/ is followed", async () => {
+  await withHome(async home => {
+    const dotfiles = join(home.root, "dotfiles-skills");
+    await mkdir(dotfiles);
+    await mkdir(join(home.root, ".agents"));
+    await symlink(dotfiles, join(home.root, ".agents", "skills"));
+    const h = harness(home);
+    await runSkillsInstall({}, h.context, h.dependencies);
+    expect(await readFile(join(dotfiles, "timber", "SKILL.md"), "utf8")).toBe(stubMarkdown);
+  });
+});
+
+test.skipIf(process.platform === "win32")("a symlinked timber folder is refused, and the other targets are still handled", async () => {
+  await withHome(async home => {
+    await mkdir(join(home.root, ".claude"));
+    const elsewhere = join(home.root, "elsewhere");
+    await mkdir(elsewhere);
+    await mkdir(join(home.root, ".agents", "skills"), { recursive: true });
+    await symlink(elsewhere, join(home.root, ".agents", "skills", "timber"));
+    const h = harness(home);
+    expect(await runSkillsInstall({ force: true }, h.context, h.dependencies)).toBe(1);
+    expect(h.err.join("")).toContain("Refusing to change the Timber skill: ");
+    expect(h.err.join("")).toContain("is not a plain folder");
+    expect(h.out.join("")).toBe(`Wrote ${claudeFile(home.root)}\n`);
+    expect(await readdir(elsewhere)).toEqual([]);
+    h.reset();
+    expect(await runSkillsRemove({ force: true }, h.context, h.dependencies)).toBe(1);
+    expect(h.out.join("")).toBe(`Removed ${claudeFile(home.root)}\n`);
+  });
+});
+
+test.skipIf(process.getuid === undefined)("a stub of another user is never replaced", async () => {
+  await withHome(async home => {
+    const h = harness(home);
+    await runSkillsInstall({}, h.context, h.dependencies);
+    const other = harness(home, { uid: process.getuid!() + 1 });
+    expect((await other.status()).targets[0]!.state).toBe("modified");
+    expect(await runSkillsInstall({ force: true }, other.context, other.dependencies)).toBe(1);
+    expect(other.err.join("")).toContain("belongs to another user");
+  });
+});
+
+test("an unedited stub from an earlier Timber is outdated, and install replaces it", async () => {
+  await withHome(async home => {
+    const old = "---\nname: timber\ndescription: old\n---\n";
+    await mkdir(join(home.root, ".agents", "skills", "timber"), { recursive: true });
+    await writeFile(sharedFile(home.root), old);
+    const [shared] = skillTargets("global", home.root, { platform: process.platform, env: home.env });
+    expect(await stubState(shared!, process.getuid?.(), [stubDigest(old)])).toBe("outdated");
+    expect(await stubState(shared!, process.getuid?.())).toBe("modified");
+  });
+});
+
+test("status and list print one line per entry", async () => {
+  await withHome(async home => {
+    const h = harness(home);
+    await runSkillsInstall({}, h.context, h.dependencies);
+    h.reset();
+    expect(await runSkillsStatus({}, h.context, h.dependencies)).toBe(0);
+    expect(h.out.join("")).toBe(`shared  current  ${sharedFile(home.root)}\nclaude  missing (agent not found)  ${claudeFile(home.root)}\n`);
+    h.reset();
+    runSkillsList({}, h.context);
+    expect(h.out.join("")).toBe("timber  When and how to use timber new, open and ls from a coding agent\n");
+  });
+});
+
+test("remove deletes only Timber's stub; other skills, other files and edited stubs stay", async () => {
+  await withHome(async home => {
+    await mkdir(join(home.root, ".claude"));
+    const other = join(home.root, ".agents", "skills", "other", "SKILL.md");
+    await mkdir(join(home.root, ".agents", "skills", "other"), { recursive: true });
+    await writeFile(other, "other\n");
+    const h = harness(home);
+    await runSkillsInstall({}, h.context, h.dependencies);
+    const note = join(home.root, ".claude", "skills", "timber", "notes.md");
+    await writeFile(note, "keep\n");
+    h.reset();
+    expect(await runSkillsRemove({}, h.context, h.dependencies)).toBe(0);
+    expect(h.out.join("")).toBe(`Removed ${sharedFile(home.root)}\nRemoved ${claudeFile(home.root)}\n`);
+    expect(await exists(join(home.root, ".agents", "skills", "timber"))).toBe(false);
+    expect(await readFile(other, "utf8")).toBe("other\n");
+    expect(await readFile(note, "utf8")).toBe("keep\n");
+    expect((await h.status()).targets.every(target => target.state === "missing")).toBe(true);
+
+    await runSkillsInstall({}, h.context, h.dependencies);
+    await writeFile(sharedFile(home.root), "edited\n");
+    h.reset();
+    expect(await runSkillsRemove({}, h.context, h.dependencies)).toBe(1);
+    expect(h.err.join("")).toContain("Rerun with --force to remove it.");
+    expect(await readFile(sharedFile(home.root), "utf8")).toBe("edited\n");
+    expect(await exists(claudeFile(home.root))).toBe(false);
+    expect(await runSkillsRemove({ force: true }, h.context, h.dependencies)).toBe(0);
+    expect(await exists(sharedFile(home.root))).toBe(false);
+    h.reset();
+    expect(await runSkillsRemove({}, h.context, h.dependencies)).toBe(0);
+    expect(h.out.join("")).toBe("No Timber skill is installed here.\n");
+  });
+});
+
+test("--local installs under the worktree, adds Grok Build's folder when named, and asks to commit", async () => {
+  await withHome(async home => {
+    const h = harness(home);
+    expect(await runSkillsInstall({ local: true, agent: ["grok", "claude"] }, h.context, h.dependencies)).toBe(0);
+    expect(h.out.join("")).toBe([
+      `Wrote ${sharedFile(home.repo)}`, `Wrote ${claudeFile(home.repo)}`,
+      `Wrote ${join(home.repo, ".grok", "skills", "timber", "SKILL.md")}`,
+      "Commit these files so every worktree and teammate gets the skill; until then they are untracked and timber done keeps the worktree.", "",
+    ].join("\n"));
+    expect(await exists(sharedFile(home.root))).toBe(false);
+    const status = await h.status({ local: true });
+    h.reset();
+    expect(await runSkillsRemove({ local: true }, h.context, h.dependencies)).toBe(0);
+    expect(h.out.join("").split("\n").filter(Boolean)).toHaveLength(3);
+    expect(await exists(join(home.repo, ".agents", "skills", "timber"))).toBe(false);
+    expect(status).toMatchObject({ scope: "local", root: home.repo });
+    expect(status.targets.map(target => target.id)).toEqual(["shared", "claude", "grok"]);
+    await expect(runSkillsInstall({ local: true, global: true }, h.context, h.dependencies)).rejects.toThrow("Use only one of --global or --local.");
+    const outside = harness(home, { worktreeRoot: async () => { throw new Error("not a repository"); } });
+    await expect(runSkillsStatus({ local: true }, outside.context, outside.dependencies)).rejects.toThrow("--local needs a Git repository");
+  });
+});
+
+test("targets resolve Linux, macOS and Windows paths", () => {
+  const files = (platform: NodeJS.Platform, env: NodeJS.ProcessEnv, scope: "global" | "local" = "global", root?: string) =>
+    skillTargets(scope, root ?? (platform === "win32" ? env.USERPROFILE! : env.HOME!), { platform, env }).map(target => [target.id, target.file, target.marker]);
+  expect(files("linux", { HOME: "/home/me" })).toEqual([
+    ["shared", "/home/me/.agents/skills/timber/SKILL.md", null],
+    ["claude", "/home/me/.claude/skills/timber/SKILL.md", "/home/me/.claude"],
+  ]);
+  expect(files("darwin", { HOME: "/Users/me", CLAUDE_CONFIG_DIR: "/Users/me/cfg" })).toEqual([
+    ["shared", "/Users/me/.agents/skills/timber/SKILL.md", null],
+    ["claude", "/Users/me/cfg/skills/timber/SKILL.md", "/Users/me/cfg"],
+  ]);
+  // A relative CLAUDE_CONFIG_DIR is ignored, as relative XDG paths are.
+  expect(files("darwin", { HOME: "/Users/me", CLAUDE_CONFIG_DIR: "cfg" })[1]![1]).toBe("/Users/me/.claude/skills/timber/SKILL.md");
+  // Agents on Windows find home through USERPROFILE, even when HOME is set.
+  expect(files("win32", { USERPROFILE: "C:\\Users\\me", HOME: "H:\\" })[0]![1]).toBe("C:\\Users\\me\\.agents\\skills\\timber\\SKILL.md");
+  expect(files("win32", { USERPROFILE: "C:\\Users\\me" })).toEqual([
+    ["shared", "C:\\Users\\me\\.agents\\skills\\timber\\SKILL.md", null],
+    ["claude", "C:\\Users\\me\\.claude\\skills\\timber\\SKILL.md", "C:\\Users\\me\\.claude"],
+  ]);
+  expect(files("win32", { USERPROFILE: "C:\\Users\\me" }, "local", "D:\\work\\repo")).toEqual([
+    ["shared", "D:\\work\\repo\\.agents\\skills\\timber\\SKILL.md", null],
+    ["claude", "D:\\work\\repo\\.claude\\skills\\timber\\SKILL.md", "C:\\Users\\me\\.claude"],
+    ["grok", "D:\\work\\repo\\.grok\\skills\\timber\\SKILL.md", "C:\\Users\\me\\.grok"],
+  ]);
+});

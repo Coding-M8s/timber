@@ -1,5 +1,7 @@
 import type { Command } from "commander";
 import { nativeArenaTools } from "../arena/tools";
+import { skillAgents } from "../skills/targets";
+import { skillTopics } from "../skills/topics";
 import { listBranches } from "../git/branches";
 import { discoverRepository } from "../git/repository";
 import { listWorktreeInventory } from "../git/worktrees";
@@ -53,6 +55,14 @@ async function repositoryCandidates(cwd: string, mode: "open" | "done" | "rebase
   }
 }
 
+/** Topics for `skills get`, agent ids for `skills install --agent`, then the subcommand's flags. */
+function skillsCandidates(name: string, words: readonly string[], prefix: string, flags: readonly string[]): string[] {
+  if (words.at(-1) === "--agent") return filtered(skillAgents, prefix);
+  if (prefix.startsWith("--agent=")) return filtered(skillAgents.map(value => "--agent=" + value), prefix);
+  if (prefix.startsWith("-")) return filtered(flags, prefix);
+  return name === "get" && !words.some(word => !word.startsWith("-")) ? filtered(skillTopics.map(topic => topic.name), prefix) : [];
+}
+
 export async function completionCandidates(program: Command, request: CompletionRequest): Promise<readonly string[]> {
   const { words, prefix, cwd } = request;
   const help = program.createHelp();
@@ -75,6 +85,10 @@ export async function completionCandidates(program: Command, request: Completion
   }
   if (command.commands.length && commandWords.length === 0 && !prefix.startsWith("-")) {
     return filtered(help.visibleCommands(command).flatMap(child => [child.name(), ...child.aliases()]), prefix);
+  }
+  if (command.parent?.name() === "skills") {
+    return skillsCandidates(command.name(), commandWords, prefix,
+      help.visibleOptions(command).flatMap(option => [option.short, option.long].filter((flag): flag is string => !!flag)));
   }
   const options = help.visibleOptions(command);
   let operands = 0;

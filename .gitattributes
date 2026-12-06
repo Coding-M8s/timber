@@ -2,3 +2,5 @@
 LICENSE text eol=lf
 THIRD_PARTY_NOTICES.txt text eol=lf
 install.sh text eol=lf
+# Shipped in the binary and hashed: the same bytes on every platform.
+src/skills/*.md text eol=lf

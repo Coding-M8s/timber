@@ -60,7 +60,9 @@ const machineListing = (process.argv[2] === "ls" && process.argv.slice(3).includ
   || process.argv[2] === "__app-arena"
   || process.argv[2] === "__app-bot"
   || (process.argv[2] === "arena" && process.argv[3] === "pick" && process.argv.slice(4).includes("--json"))
-  || process.argv[2] === "uninstall";
+  || process.argv[2] === "uninstall"
+  // Agents and the app run these; first-use setup advice is noise to them.
+  || process.argv[2] === "skills";
 if (!completing && !machineListing) {
   const { showInstallationHint } = await import("./guidance");
   await showInstallationHint(io);

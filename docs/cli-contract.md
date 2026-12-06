@@ -2220,6 +2220,101 @@ timber uninstall --yes              # confirm without a prompt
   startup files are never edited. Credential contents are never printed. No
   update notice or background update check runs after `uninstall`.
 
+## Agent skills (#288)
+
+```bash
+timber skills get timber [--json]     # the guide for coding agents, as Markdown
+timber skills list [--json]           # guide topics
+timber skills install [--global|--local] [--agent <id>...] [--force]
+timber skills status [--global|--local] [--json]
+timber skills remove [--global|--local] [--force]
+```
+
+The guide ships inside the executable, so `skills get` always describes the
+running version. An unknown topic exits 1 and names the valid topics on stderr.
+`get --json` prints `{"schemaVersion":1,"timberVersion","topic","description","markdown"}`;
+`list --json` prints `{"schemaVersion":1,"topics":[{"name","description"}]}`.
+
+`install` writes a short stub skill, `timber/SKILL.md`, that tells an agent to
+use Timber instead of `git worktree add`, to find the CLI in `TIMBER_CLI` or
+else as `timber`, and to run `timber skills get timber` before acting. Timber
+only names `TIMBER_CLI` in the stub; it never reads it.
+
+Targets, under the home folder with `--global` (the default) or under the
+current worktree's root with `--local`:
+
+| Target | Global | Local | Read by |
+| --- | --- | --- | --- |
+| `shared` | `~/.agents/skills` | `.agents/skills` | Codex, Gemini CLI, OpenCode, GitHub Copilot CLI, Amp, Qwen Code, Pi; Grok Build globally |
+| `claude` | `$CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills` | `.claude/skills` | Claude Code |
+| `grok` | none (reads the shared folder) | `.grok/skills` | Grok Build |
+
+The home folder is `HOME`, then the operating system's. On Windows it is
+`USERPROFILE`, then `HOME`, then the operating system's, because agents find
+their home through the operating system. A relative `CLAUDE_CONFIG_DIR` is ignored. These folders were checked
+against each agent's documentation in December 2026; no agent documents
+Windows paths, so Windows uses the same folders under the home folder.
+
+- `install` always writes the shared target, and an agent's own target when
+  that agent's home folder exists (`~/.claude` or `CLAUDE_CONFIG_DIR`,
+  `~/.grok`), or, with `--agent`, only for the named agents. Agent ids are
+  `claude`, `codex`, `copilot`, `gemini`, `grok`, `amp`, `opencode`, `qwen` and
+  `pi`; an id read from the shared folder adds nothing. An unknown id exits 1.
+- Each target prints one line: `Wrote <path>` or `Up to date: <path>`. A
+  current stub is not rewritten. A stub that differs from every stub Timber has
+  shipped is reported on stderr as `Left alone: <path> ...` and kept, unless
+  `--force` is given; an unedited stub from an earlier Timber is replaced. Line
+  endings are ignored when comparing.
+- Only `<skills folder>/timber/SKILL.md` is written, through a temporary file
+  in the same folder and a rename. The skills folders above `timber/` may be
+  symlinks and are followed. A `timber/` folder or `SKILL.md` that is a
+  symlink, is not a plain folder or file, or belongs to another user (checked
+  where the platform has user ids), is never written or removed, even with
+  `--force`. Its line on stderr starts `Refusing to change the Timber skill:`,
+  the other targets are still handled, and the command exits 1. `status`
+  reports it as `modified`.
+- A `--local` install that wrote files ends with a line asking to commit them:
+  until then they are untracked files, and `timber done` keeps the worktree.
+- `remove` checks every target of the scope, detected or not. It deletes
+  Timber's `SKILL.md`, then the `timber/` folder only when it is empty. Other
+  files in `timber/` and other skills are never deleted. An edited stub is left
+  alone and reported unless `--force` is given.
+- `--global` with `--local` exits 1. `--local` outside a Git repository exits 1.
+
+Exit codes:
+
+| Command | 0 | 1 |
+| --- | --- | --- |
+| `install` | Every chosen target is current, or was left alone because it was edited | Usage error, unknown agent, an unsafe target was refused, or a write failed |
+| `remove` | Every Timber stub of the scope is gone | An edited stub was left alone, usage error, unsafe target, or a removal failed |
+| `status` | Status printed | Usage error or `--local` outside a repository |
+
+`status --json` writes one JSON object and a newline to stdout. It changes
+nothing. The app reads it to tell whether to offer an install or an update.
+
+```ts
+type SkillsStatus = {
+  schemaVersion: 1;
+  timberVersion: string;        // the running Timber, such as "0.4.0"
+  scope: "global" | "local";
+  root: string;                 // home folder, or the current worktree's root
+  targets: {
+    id: "shared" | "claude" | "grok";
+    agents: string[];           // agent ids that read this folder
+    path: string;               // absolute path of the stub's SKILL.md
+    detected: boolean;          // always true for shared; else the agent's home folder exists
+    state: "missing" | "current" | "outdated" | "modified";
+    installed: boolean;         // state is not "missing"
+    current: boolean;           // state is "current"
+  }[];
+};
+```
+
+`outdated` is an unedited stub from an earlier Timber, which `install`
+replaces. `modified` is a stub someone edited, a file Timber did not write, or
+an unsafe `timber/` folder or `SKILL.md`; `install` leaves it alone without
+`--force`.
+
 ## Shell completion (TIM-23, #84, #85)
 
 `timber completion bash`, `timber completion zsh`, and `timber completion fish`
@@ -2237,6 +2332,7 @@ paths. `open` also offers primary paths, local branches, and explicit
 `remote/branch` cached selectors. A branch registered in several worktrees is
 offered only by path, since its name is ambiguous at execution. Symbolic remote HEAD entries are omitted.
 `new --base` and `done --base` can complete local/cached branch refs.
+`skills get` completes guide topics and `skills install --agent` agent ids.
 
 Prefix matching is literal and results are deduplicated and sorted. Missing Git,
 inaccessible metadata, and non-repositories quietly yield no target candidates;

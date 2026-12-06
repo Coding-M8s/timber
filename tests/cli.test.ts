@@ -140,3 +140,14 @@ test("new help documents explicit provider selectors and the common closed optio
   expect(result.stdout).toContain("linear:<KEY>");
   expect(result.stdout).toContain("closed or completed GitHub, Linear, or Jira");
 });
+
+test("skills get prints the shipped guide and refuses an unknown topic", async () => {
+  const guide = await cli("skills", "get", "timber");
+  expect(guide.exitCode).toBe(0);
+  expect(guide.stdout).toStartWith("# Timber guide for coding agents");
+  expect(guide.stderr).toBe("");
+  const unknown = await cli("skills", "get", "nope");
+  expect(unknown.exitCode).toBe(1);
+  expect(unknown.stdout).toBe("");
+  expect(unknown.stderr).toContain("Unknown topic nope. Topics: timber.");
+});
