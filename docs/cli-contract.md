@@ -1640,6 +1640,13 @@ first and writes nothing when the status cannot be reached or any other part
 cannot be written. See
 [issue updates](ide-contract.md#issue-updates-for-app-consumers-experimental-v1).
 
+`timber __app-issue-create --title <text>` makes one tracker issue for an
+issues board or a Slack bot, with a body from `--body` or `--body-file`, then
+sets its labels, assignee, priority, sprint and milestone through
+`__app-issue-update`'s writers. A part that fails after the issue exists is
+reported, and the issue is kept. See
+[issue creation](ide-contract.md#issue-creation-for-app-consumers-experimental-v1).
+
 `timber __app-issue <key> --details [--tracker <t>]` reads one issue for an
 app's details panel: its description and latest 50 comments as Markdown (Jira
 rich text converted from ADF), its priority, and the statuses it can move to,

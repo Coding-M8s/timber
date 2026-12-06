@@ -10,6 +10,7 @@ import type { CommandContext, CommandHandlers, NewOptions, OpenOptions } from ".
 import type { CleanupOptions } from "./types";
 import type { AppIssuesOptions } from "./app-issues/read";
 import type { IssueUpdateOptions } from "./app-issue-update/read";
+import type { IssueCreateOptions } from "./app-issue-create/read";
 
 function requireSuppressedLaunches(options: { editor?: boolean; agent?: boolean }): void {
   if (options.editor !== false || options.agent !== false) {
@@ -533,6 +534,21 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--comment <text>")
     .action(async (key: string, options: IssueUpdateOptions) => {
       onExitCode(await (await import("./commands/app-issue-update")).runAppIssueUpdate(key, options, context));
+    });
+
+  program.command("__app-issue-create", { hidden: true })
+    .option("--tracker <tracker>")
+    .requiredOption("--title <text>")
+    .option("--body <markdown>")
+    .option("--body-file <path>")
+    .option("--type <name>")
+    .option("--label <name>", "", repeatedValue)
+    .option("--assignee <person-id|me>")
+    .option("--priority <name>")
+    .option("--sprint <current>")
+    .option("--milestone <id|name>")
+    .action(async (options: IssueCreateOptions) => {
+      onExitCode(await (await import("./commands/app-issue-create")).runAppIssueCreate(options, context));
     });
 
   const review = program.command("review")

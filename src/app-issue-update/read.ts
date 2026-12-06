@@ -90,6 +90,16 @@ const unique = (values: readonly string[]) => [...new Set(values)];
 
 function parseInput(key: string, options: IssueUpdateOptions, tracker: LinkedTracker): UpdateInput {
   const checked = checkIssueKey(key, tracker);
+  const changes = checkChanges(options, tracker);
+  if (changes.status === null && changes.addLabels.length === 0 && changes.removeLabels.length === 0 && changes.comment === null
+    && changes.fields.length === 0 && changes.assignee === null && changes.priority === null && changes.sprint === null && changes.milestone === null) {
+    throw new InvalidIssueInput("Nothing to change. Pass --status, --add-label, --remove-label, --assignee, --priority, --sprint, --milestone, --field or --comment.");
+  }
+  return { key: checked, ...changes };
+}
+
+/** Checks every change option for `tracker`, before any login is read; the key is checked separately. */
+export function checkChanges(options: IssueUpdateOptions, tracker: LinkedTracker): Omit<UpdateInput, "key"> {
   const wrap = (check: () => void) => { try { check(); } catch (error) { throw new InvalidIssueInput((error as Error).message); } };
   if (options.status !== undefined) wrap(() => checkName("--status", options.status!, "a status name"));
   if (options.close === true && options.status === undefined) throw new InvalidIssueInput("--close needs --status.");
@@ -136,12 +146,8 @@ function parseInput(key: string, options: IssueUpdateOptions, tracker: LinkedTra
     return { name, value };
   });
   if (new Set(fields.map(field => field.name.toLowerCase())).size < fields.length) throw new InvalidIssueInput("A field can be named only once.");
-  if (options.status === undefined && addLabels.length === 0 && removeLabels.length === 0 && options.comment === undefined && fields.length === 0
-    && options.assignee === undefined && options.priority === undefined && options.sprint === undefined && options.milestone === undefined) {
-    throw new InvalidIssueInput("Nothing to change. Pass --status, --add-label, --remove-label, --assignee, --priority, --sprint, --milestone, --field or --comment.");
-  }
   // Only a GitHub status leaves an issue open; elsewhere a done status closes it, so --close changes nothing.
-  return { key: checked, status: options.status ?? null, close: options.close === true && tracker === "github", addLabels, removeLabels,
+  return { status: options.status ?? null, close: options.close === true && tracker === "github", addLabels, removeLabels,
     comment: options.comment ?? null, fields, anyDirection: options.anyDirection === true, assignee: options.assignee ?? null,
     priority: options.priority ?? null, sprint: (options.sprint as UpdateInput["sprint"]) ?? null, milestone: options.milestone ?? null };
 }

@@ -2535,6 +2535,106 @@ value appears in the record. Linear writes are implemented against Linear's
 published schema but have not yet been tested against a real workspace, and
 Jira and GitHub writes have not been tested against a real site.
 
+## Issue creation for app consumers (experimental v1)
+
+`timber __app-issue-create` makes one tracker issue for an issues board or a
+Slack bot, then sets its labels, assignee, priority, sprint and milestone with
+the writers of [`__app-issue-update`](#issue-updates-for-app-consumers-experimental-v1).
+It uses Timber's own tracker login, so the app never holds a token.
+
+```sh
+timber __app-issue-create --title <text> [--tracker github|jira|linear] [--body <markdown> | --body-file <path>]
+  [--type <name>] [--label <name>]... [--assignee <person-id>|me] [--priority <name>]
+  [--sprint current] [--milestone <id>|<name>]
+```
+
+Without `--tracker`, the repository's `default_tracker` is used. Timber prints
+one JSON object plus newline to stdout and exits 0 when the outcome is
+`created`, or 1 when it is `failed`; the record is printed in both cases. It
+never prompts (run it with stdin closed), never writes files, and never
+fetches or changes a ref. Commander usage errors, such as a missing `--title`
+or an unknown option, exit 1 with no record, so an app should treat a missing
+record from an older Timber as "not supported".
+
+```ts
+type IssueCreateRecord = {
+  schemaVersion: 1;
+  tracker: "github" | "jira" | "linear" | null; // null when none was named or configured, or the name is unknown
+  outcome: "created" | "failed"; // created whenever the issue exists, even when a later part was not set
+  key: string | null;          // as __app-issue-update takes it: a GitHub number, a Jira or Linear key; null unless created
+  url: string | null;          // the issue in a browser; null unless created
+  title: string | null;        // the title as sent, after the title rules; null when there was none
+  type: string | null;         // the Jira issue type used; null on GitHub and Linear, and before the create
+  bodyCut: boolean;            // whether the body was cut
+  labels: string[];            // labels the tracker accepted
+  assignee: IssueUpdateRecord["assignee"];
+  priority: IssueUpdateRecord["priority"];
+  sprint: IssueUpdateRecord["sprint"];
+  milestone: IssueUpdateRecord["milestone"]; // name also set when --milestone gave a name
+  reason: "offline" | "sign-in-needed" | "not-configured" | "not-found" | "forbidden" | "failed" | null;
+  diagnostic: string | null;   // terminal-safe text, not a stable code; non-null when failed or a part was not set
+};
+```
+
+**Title.** The first line of `--title` with visible text; tabs become spaces,
+other control characters, line and paragraph separators and invisible format
+characters (except the zero-width joiner emoji use) are removed, and the ends
+are trimmed. A title over 255 characters (code points) is cut to 254 and ends
+with "…". A title with nothing left fails ("The title is empty") before
+anything is sent.
+
+**Body.** `--body <markdown>` or `--body-file <path>`, not both; a file avoids
+the size limits of command-line arguments. Line endings become `\n`, and
+control and invisible format characters other than tabs, line breaks and the
+zero-width joiner are removed. A body over 30,000 characters (code points) is
+cut so that, with a blank line and the closing line
+`(cut: the message was longer)`, it is at most 30,000, and `bodyCut` is true. A blank
+body sends none. GitHub and Linear take the Markdown as given; Jira gets ADF
+from the [Markdown to ADF](#issue-updates-for-app-consumers-experimental-v1)
+rules. The body never appears in the record.
+
+**Order.** Timber first checks the input and settings, with no login read and
+nothing contacted: the title and body rules, a readable `--body-file`, the part
+options with `__app-issue-update`'s rules, and the settings below. A
+`--milestone` that is not an ID in the tracker's shape is a name, looked up
+(exact, then without case) among the open milestones
+[`__app-issues milestones`](#milestones) lists; no such milestone is
+`unknown-milestone` and nothing is created. Then Timber creates the issue with
+the title and body only. When any part is asked for, it then runs one
+`__app-issue-update` on the new issue with `--add-label` for each `--label`,
+and `--assignee`, `--priority`, `--sprint` and `--milestone` as given; its
+rules apply, so a part it finds it cannot set writes none of them. A part
+that is not set leaves the issue in place: the outcome stays `created`, each
+part says what happened, and `reason` and `diagnostic` say why. With no part
+asked, nothing is sent after the create. `none` is refused for
+`--assignee`, `--sprint` and `--milestone`, since a new issue has none.
+
+Each step (the milestone lookup, the create, the update) stops after 30
+seconds. When, after the create was sent, the time runs out, the connection
+drops, the tracker answers with a server error, or its answer cannot be read,
+the diagnostic says the issue may or may not have been
+created, and the app should check before trying again.
+
+- GitHub: `POST /repos/<owner>/<repo>/issues` in the selected remote's
+  repository. It needs write access; a repository with issues turned off is
+  `not-found`. `--priority` and `--sprint` need `[github].project`.
+- Jira: in the project `[jira].project` (`not-configured` without it). The
+  type is read from `GET /rest/api/3/project/<key>`: `--type` by name (exact,
+  then without case), else Task, else the first type that is not a subtask;
+  an unknown `--type` creates nothing. The create is `POST /rest/api/3/issue`
+  with the summary, type and description; a type whose create screen needs
+  another field is refused (`failed`). `--sprint` needs `[jira].board`.
+  `--type` is for Jira only.
+- Linear: in the team `[linear].team` (`not-configured` without it), found by
+  its key, with `issueCreate`.
+
+Invalid input is `failed`, refused before any login is read or tracker
+contacted: an unknown tracker, an empty title, both body options, an
+unreadable `--body-file`, `--type` off Jira or not a name, and any part option
+`__app-issue-update` refuses. Other reasons mean what they mean for
+`__app-issue-update`. The create has not yet been tested against a real
+GitHub repository, Jira site or Linear workspace.
+
 ## Backups for app consumers (experimental v1)
 
 An app can show a repository's recovery backups with one read-only command run
