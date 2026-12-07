@@ -105,7 +105,9 @@ test("open resumes an exact remote branch without Jira or a usable creation base
     const harness = jiraHarness(() => { throw new Error("Jira must not run"); }, false);
     const result = await command(primary, handlersFor(harness.runtime), "open", name, "--no-editor");
     expect(result.code).toBe(0);
-    expect(result.stderr).toBe("");
+    // The unusable default base leaves the created worktree without a base, with a warning.
+    expect(result.stderr).toContain("warning: No base was saved: Base branch missing is missing or ambiguous");
+    expect(result.stderr).toContain("timber base --set <ref> -- ");
     expect(await git(primary, "rev-parse", name)).toBe(await git(producer, "rev-parse", name));
     expect(harness.requests).toHaveLength(0);
   });
@@ -245,6 +247,7 @@ function handlersFor(
   const open = createOpenHandler({
     ...shared,
     resolveOpenTarget,
+    resolveBase, writeBaseAssociation,
     // Same issue-link wiring as production, so `new` can carry a ticket into `open`.
     readIssueLink, writeIssueLink,
     resolveJiraTicket: (config, key) => resolveJiraTicket(config, key, runtime),

@@ -6,12 +6,22 @@ import { execa } from "execa";
 import { createOpenHandler } from "../src/commands/open";
 import { loadRepositoryConfig } from "../src/config";
 import { launchEditor } from "../src/editor";
+import { writeBaseAssociation } from "../src/git/base-metadata";
+import { resolveBase } from "../src/git/branches";
 import { createWorktree } from "../src/git/create-worktree";
 import { resolveOpenTarget } from "../src/git/open-target";
 import { discoverRepository } from "../src/git/repository";
 import { runSetup } from "../src/hooks";
 import type { CommandContext } from "../src/services";
-import { git, withRepository } from "./helpers/git";
+import { git, withRepository as withGitRepository } from "./helpers/git";
+
+/** A local main gives open a default base to save, so creation reports no missing-base warning. */
+async function withRepository(run: (primary: string, directory: string) => Promise<void>): Promise<void> {
+  await withGitRepository(async (primary, directory) => {
+    await git(primary, "branch", "main");
+    await run(primary, directory);
+  });
+}
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const editorStub = fileURLToPath(new URL("./fixtures/editor-stub.ts", import.meta.url));
@@ -338,6 +348,8 @@ test("interactive ambiguity creates only the explicitly selected local branch wo
       loadConfig: loadRepositoryConfig,
       resolveOpenTarget,
       createWorktree,
+      resolveBase,
+      writeBaseAssociation,
       runSetup,
       launchEditor,
       launchAgent: async () => ({ kind: "skipped" }),

@@ -104,14 +104,15 @@ const prompt = async () => {
 };
 
 const openHandler = lazy(async () => {
-  const [{ createOpenHandler }, shared, launch, tracked, { resolveOpenTarget }, issueLink, { createWorktree }] = await Promise.all([
+  const [{ createOpenHandler }, shared, launch, tracked, { resolveOpenTarget }, issueLink, { createWorktree },
+    { resolveBase }, { writeBaseAssociation }] = await Promise.all([
     import("./commands/open"), common(), launchers(), trackers(), import("./git/open-target"),
-    import("./git/issue-link"), import("./git/create-worktree"),
+    import("./git/issue-link"), import("./git/create-worktree"), import("./git/branches"), import("./git/base-metadata"),
   ]);
   return createOpenHandler({
     ...shared, ...launch, ...tracked, resolveOpenTarget,
     readIssueLink: issueLink.readIssueLink, writeIssueLink: issueLink.writeIssueLink,
-    createWorktree, launchEditorTerminals,
+    createWorktree, resolveBase, writeBaseAssociation, launchEditorTerminals,
   });
 });
 

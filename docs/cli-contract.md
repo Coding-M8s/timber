@@ -21,7 +21,7 @@ to describe Linux, including Orca and POSIX process-group behavior.
 1. Discover repositories from nested directories and linked worktrees; distinguish the current worktree root from the common Git directory.
 2. Git operations use the detected repository, not a hardcoded current directory.
 3. `new <branch...>` creates a new branch from the configured or explicit base. The CLI joins its positional words with literal spaces; if the joined input contains U+0020, trim surrounding U+0020, lowercase, and replace each internal run of U+0020 with one hyphen. If the branch exists locally, report it and suggest `open`. After the final name is resolved (including normalization, ticket slugs and length shortening) and before any creation, `new` also guards against existing remote work; see [Existing branch guard](#existing-branch-guard). In a repository with no commits (unborn HEAD and no branches), `new` refuses with a diagnostic naming the missing initial commit, with or without `--base`, and creates nothing.
-4. `open <input>` resolves an existing worktree, exact local branch, then exact remote branch. An explicit remote such as `origin/feature/foo` selects that remote. When cached refs cannot identify one local target, `open` discovers live remote heads without changing refs, respecting the explicit/configured remote or checking all remotes. Discovery failure blocks materialization; existing local targets remain offline.
+4. `open <input>` resolves an existing worktree, exact local branch, then exact remote branch. An explicit remote such as `origin/feature/foo` selects that remote. When cached refs cannot identify one local target, `open` discovers live remote heads without changing refs, respecting the explicit/configured remote or checking all remotes. Discovery failure blocks materialization; existing local targets remain offline. A worktree `open` creates saves a base; see [Saved worktree bases](#saved-worktree-bases-79).
 5. A ticket prefix such as `ENG-834` may match branch names on a delimiter boundary. Multiple matches must include every distinct candidate in one chooser when interactive; mark candidates that require manual selection, and do not mutate if one is selected. Without a chooser, show at most five sorted candidates and the total, with exact manual-selection guidance. Do not use arbitrary substring matching. The shared `open`/`done` chooser is available only when stdin and stdout are TTYs and `CI` is unset or equals `false` case-insensitively. It starts with five options and shows all matches only after an explicit warning and confirmation. Cancelling prints `Cancelled.` to stdout, exits successfully, and makes no Git, hook, or editor changes.
 6. Refresh the selected remote before creating from a remote branch. An existing local worktree can open offline. A failed remote refresh must not be reported as success. `new` contacts the eligible remotes (the configured remote, else every remote) with a bounded, non-prompting `git ls-remote`, so in a repository with remotes it needs network access; repositories without remotes stay offline.
 7. Base selection: `--base`, repository/global config, configured remote's default branch, then an unambiguous existing `main` or `master`. Never guess if resolution is ambiguous. `done` selects its integration target from `--base`, then the worktree's saved base, then repository/global config and existing default discovery. `done --base <ref>` selects an invocation-local integration target using the existing branch/ref resolver; it never writes TOML or changes a local branch tip. An explicit missing, invalid, ambiguous, or target-local-branch base fails before hooks or removal, even with verified publication or `--keep-branch`. Revalidate the same selected ref/commit before removal and branch deletion. An absent saved association preserves configured/default-base and live-publication behavior. A missing saved ref fails without fallback, even with verified publication or `--keep-branch`. Malformed/unreadable metadata blocks cleanup; stale identity metadata requires an explicit replacement. Cleanup never rewrites the saved association. Re-read the association before removal and retain its selected input for base revalidation after Git removes the metadata. No automatic parent-branch inference. Before cleanup, automatically refresh a selected remote base (explicit, saved, configured or default); explicitly selected local bases remain local. Fetch only its exact remote branch without tags, pruning, submodule recursion or destination ref, verify FETCH_HEAD against its live advertisement, then conditionally update only the selected direct remote-tracking ref without following symbolic refs. Discovery/fetch failure, a moved advertised tip or concurrent cached-ref change stops before hooks/removal with no cached fallback. Re-read worktree identity, status and the selected base after refresh; changing base selection also stops. Fetch metadata and the selected remote-tracking ref may change even if subsequent safety checks refuse cleanup. Read-only inspection does not fetch.
@@ -650,11 +650,26 @@ Exit codes: 0 for `deleted`, `absent` and `cancelled`; 1 for `refused`, for
 before setup or launches. Store the moving branch identity, not its creation commit.
 Metadata is bound to the canonical repository/worktree paths, validated against Git's
 reciprocal worktree identity, and published atomically with private permissions. Save failure retains
-the created worktree and reports recovery guidance. `open` never prompts for,
-resolves, reads or writes a base association. Opening an unassigned branch leaves
-its base unset; existing saved or invalid associations
-remain unchanged. Use `base --set <ref>` to assign or correct a base later without
-rebasing, or `rebase --base <ref>` to assign one while rebasing.
+the created worktree and reports recovery guidance.
+
+When `open` creates a worktree for an existing local or remote branch (#299), it
+saves a base the same way, after creating the worktree and before the issue link,
+setup or launches. `open --base <ref>` takes the forms of `new --base` and is
+resolved offline by the same rules, so a remote base uses the local
+remote-tracking ref without fetching. Without `--base`, `open` saves the default
+`new` would use. The base is resolved after the target is selected and before the
+tracker lookup or creation: an explicit `--base` that is missing, ambiguous, or
+the opened branch itself refuses with nothing created. A default that cannot be
+resolved, or that is the opened branch itself, does not stop `open`: the worktree
+is created unassigned and a warning names `timber base --set <ref> -- <path>`.
+Save failure retains the created worktree, skips setup and launches, and prints a
+`timber base --set` retry command. The result file's `worktree.base` is the saved
+base. Opening an existing worktree never prompts for, resolves, reads or writes a
+base association: unassigned bases stay unset and saved or invalid associations
+remain unchanged. `--base` with an existing worktree is refused with nothing
+changed and guidance naming `timber base`. Use `base --set <ref>` to assign or
+correct a base later without rebasing, or `rebase --base <ref>` to assign one
+while rebasing.
 Arena creation is unchanged.
 
 `ls` shows a BASE column after BRANCH: remote bases display `remote/branch`, local
@@ -677,8 +692,8 @@ previous saved association. Cleanup uses the same saved-base precedence, with in
 
 ## Commit bases (#187)
 
-A saved base may be a commit instead of a branch. `new --base`, `rebase --base`,
-`base --set` and `done --base` accept a full commit hash (40 hex characters, or 64
+A saved base may be a commit instead of a branch. `new --base`, `open --base`,
+`rebase --base`, `base --set` and `done --base` accept a full commit hash (40 hex characters, or 64
 in a SHA-256 repository, in any case). Timber checks offline that it names an
 existing commit object in the repository, refusing tags and other objects rather
 than peeling them, and stores it in lowercase. A commit no branch contains is
@@ -745,7 +760,7 @@ literal branch saves no link. Save failure retains the created worktree, skips s
 and launches, and prints an `open --issue` retry command.
 
 `open --issue <selector>` attaches a link to an existing worktree or to the worktree
-it creates from an existing branch. The selector uses `new`'s issue forms, including
+it creates from an existing branch; a created worktree saves its base first. The selector uses `new`'s issue forms, including
 default-tracker keys and numbers; other input is a usage error. Before any lookup,
 Timber reads the existing link offline: the same tracker and key changes nothing and
 makes no lookup, a different link is refused without changes unless
@@ -1397,7 +1412,8 @@ absent and the chosen remote's live head to equal the commit shown. Otherwise it
 refuses with `<remote>/<name> changed or disappeared after selection` and never
 falls back to creation. It then delegates to the ordinary `open` handler with the
 exact `<remote>/<name>` selector (refresh, materialize history, configure the
-upstream; no rebase onto a newer base, no base association). `--workflow`,
+upstream; no rebase onto a newer base). The opened worktree saves the default base
+as any `open` creation does. `--workflow`,
 `--editor`, `--agent` and `--no-setup` carry over. A resolved ticket is passed on
 as `--issue`, so the opened worktree is linked to it; a GitHub ticket selected with
 `--remote` is not linked, because `open` resolves GitHub issues in the default
