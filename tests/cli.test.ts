@@ -161,5 +161,9 @@ test("skills get prints the shipped guide and refuses an unknown topic", async (
   const unknown = await cli("skills", "get", "nope");
   expect(unknown.exitCode).toBe(1);
   expect(unknown.stdout).toBe("");
-  expect(unknown.stderr).toContain("Unknown topic nope. Topics: timber.");
+  expect(unknown.stderr).toContain("Unknown topic nope. Topics: timber, review.");
+  const review = await cli("skills", "get", "review", "--json");
+  expect(review.exitCode).toBe(0);
+  expect(JSON.parse(review.stdout)).toMatchObject({ schemaVersion: 1, topic: "review" });
+  expect(JSON.parse(review.stdout).markdown).toStartWith("# Timber review guide for coding agents");
 });

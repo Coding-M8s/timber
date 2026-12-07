@@ -12,7 +12,9 @@ export const stubMarkdown: string = stubText;
  * is replaced on install instead of being taken for one the person edited.
  * When the stub changes, add the digest of the old text here.
  */
-const previousStubDigests: readonly string[] = [];
+const previousStubDigests: readonly string[] = [
+  "7f69368551a579bb46e6b2a197c47e5d69592cfd7c6073a95e679ff719fa5b20",
+];
 
 /**
  * missing: no SKILL.md. current: this version's stub. outdated: an earlier

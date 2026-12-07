@@ -34,8 +34,8 @@ test("completion flags are specific to the actual command", async () => {
 
 test("skills completion offers subcommands, topics and agent ids", async () => {
   expect(await candidates("timber skills ")).toEqual(["get", "help", "install", "list", "remove", "status"]);
-  expect(await candidates("timber skills get ")).toEqual(["timber"]);
-  expect(await candidates("timber skills get --json ")).toEqual(["timber"]);
+  expect(await candidates("timber skills get ")).toEqual(["review", "timber"]);
+  expect(await candidates("timber skills get --json ")).toEqual(["review", "timber"]);
   expect(await candidates("timber skills get timber ")).toEqual([]);
   expect(await candidates("timber skills install --agent c")).toEqual(["claude", "codex", "copilot"]);
   expect(await candidates("timber skills install --agent=g")).toEqual(["--agent=gemini", "--agent=grok"]);

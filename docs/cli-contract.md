@@ -2348,22 +2348,26 @@ timber uninstall --yes              # confirm without a prompt
 ## Agent skills (#288)
 
 ```bash
-timber skills get timber [--json]     # the guide for coding agents, as Markdown
+timber skills get <topic> [--json]    # a guide for coding agents, as Markdown
 timber skills list [--json]           # guide topics
 timber skills install [--global|--local] [--agent <id>...] [--force]
 timber skills status [--global|--local] [--json]
 timber skills remove [--global|--local] [--force]
 ```
 
-The guide ships inside the executable, so `skills get` always describes the
-running version. An unknown topic exits 1 and names the valid topics on stderr.
+Topics are `timber` (worktrees: new, open, ls and the rest) and `review` (#297:
+reviewing a branch, the version 1 review document with a complete example,
+publishing it with `timber review publish`, and applying decisions). The guides
+ship inside the executable, so `skills get` always describes the running
+version. An unknown topic exits 1 and names the valid topics on stderr.
 `get --json` prints `{"schemaVersion":1,"timberVersion","topic","description","markdown"}`;
 `list --json` prints `{"schemaVersion":1,"topics":[{"name","description"}]}`.
 
 `install` writes a short stub skill, `timber/SKILL.md`, that tells an agent to
 use Timber instead of `git worktree add`, to find the CLI in `TIMBER_CLI` or
-else as `timber`, and to run `timber skills get timber` before acting. Timber
-only names `TIMBER_CLI` in the stub; it never reads it.
+else as `timber`, and to run `timber skills get timber` before acting, or
+`timber skills get review` to review a branch, publish its report, or apply
+review decisions. Timber only names `TIMBER_CLI` in the stub; it never reads it.
 
 Targets, under the home folder with `--global` (the default) or under the
 current worktree's root with `--local`:
