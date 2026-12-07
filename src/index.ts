@@ -269,12 +269,12 @@ const handlers: CommandHandlers = {
   }),
   done: lazy(async () => {
     const [{ createDoneHandler }, shared, { resolveOpenTarget }, { cleanupWorktree }, { retainedBackups }, { cleanUpReview },
-      { githubAuthorship }, { defaultGithubRuntime }, { listBranches }] = await Promise.all([
+      { reviewAuthorship }, { defaultGithubRuntime, defaultAppBitbucketRuntime }, { listBranches }] = await Promise.all([
       import("./commands/done"), common(), import("./git/open-target"), import("./git/cleanup"), import("./backup/lifecycle"),
       import("./review/cleanup"), import("./review/authorship"), import("./app-pr/read"), import("./git/branches"),
     ]);
     return createDoneHandler({ ...shared, resolveOpenTarget, cleanupWorktree, retainedBackups, cleanUpReview, listBranches,
-      readReviewAuthorship: githubAuthorship(defaultGithubRuntime(process.env)) });
+      readReviewAuthorship: reviewAuthorship({ github: defaultGithubRuntime(process.env), bitbucket: defaultAppBitbucketRuntime(process.env) }) });
   }),
 };
 

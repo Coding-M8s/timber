@@ -11,9 +11,9 @@ import { listWorktreeInventory, uninspectedWorktree } from "./git/worktrees";
 import type { CommandContext, CommandIO } from "./services";
 import type { CleanupOptions, RepositoryConfig, RepositoryContext } from "./types";
 import { runMachineCommand } from "./machine";
-import { defaultGithubRuntime } from "./app-pr/read";
+import { defaultAppBitbucketRuntime, defaultGithubRuntime } from "./app-pr/read";
 import { listBranches } from "./git/branches";
-import { githubAuthorship } from "./review/authorship";
+import { reviewAuthorship } from "./review/authorship";
 import type { ReviewAuthorshipReader } from "./review/authorship";
 import { assertReviewDeletable, branchBeforeDeletion, remoteReviewPolicy, settleReview } from "./review/cleanup";
 
@@ -107,7 +107,7 @@ export async function runNativeCleanup(
   action: string, target: string,
   options: { keepBranch?: boolean; keepIgnored?: boolean; deleteReview?: boolean; keepReview?: boolean; base?: string; approvalFile?: string; resultFile?: string },
   context: CommandContext,
-  readAuthorship: ReviewAuthorshipReader = githubAuthorship(defaultGithubRuntime(process.env)),
+  readAuthorship: ReviewAuthorshipReader = reviewAuthorship({ github: defaultGithubRuntime(process.env), bitbucket: defaultAppBitbucketRuntime(process.env) }),
 ): Promise<number> {
   if (action === "preview") {
     if (options.approvalFile || options.resultFile) throw new Error("Preview does not accept approval or result files.");

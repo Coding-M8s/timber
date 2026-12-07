@@ -31,6 +31,8 @@ const pullRequestSchema = z.object({
     branch: z.object({ name: z.string() }),
     // Null when the source fork was deleted; that is never this branch.
     repository: z.object({ full_name: z.string() }).nullable().optional(),
+    // Kept loose and checked in summary(): one odd head commit must not fail the whole page.
+    commit: z.object({ hash: z.unknown() }).nullable().optional(),
   }),
   destination: z.object({ branch: z.object({ name: z.string().min(1) }) }),
   author: z.object({ uuid: z.string().nullable().optional(), account_id: z.string().nullable().optional() }).nullable().optional(),
@@ -62,6 +64,16 @@ const statusSchema = z.object({
   url: z.string().nullable().optional(),
 });
 const statusPageSchema = z.object({ values: z.array(z.unknown()) });
+
+/**
+ * The head commit as Bitbucket names it, often abbreviated to 12 characters; null unless
+ * it is plain lower-case hex of at least that length, so it can never be read as a ref
+ * name and a prefix match stays unlikely to hit another commit.
+ */
+const headCommit = (node: PullRequestNode): string | null => {
+  const hash = node.source.commit?.hash;
+  return typeof hash === "string" && /^[0-9a-f]{12,64}$/u.test(hash) ? hash : null;
+};
 
 const link = (url: string | null | undefined) => typeof url === "string" && url.startsWith("https://") ? url : null;
 
@@ -117,7 +129,7 @@ async function list(base: BitbucketRepository, heads: readonly BitbucketHead[], 
   const branches = heads.map(head => `(source.branch.name = ${quoted(head.branch)} AND source.repository.full_name = ${
     quoted(fullName(head.repository).toLowerCase())})`).join(" OR ");
   const query = new URLSearchParams({ q: `(${state}) AND (${branches})`, sort: "-created_on",
-    pagelen: String(pullRequestsPerPage), fields: "+values.participants" });
+    pagelen: String(pullRequestsPerPage), fields: "+values.participants,+values.source.commit.hash" });
   const page = await get(`${path(base)}/pullrequests?${query}`, runtime, signal, body => parsed(pageSchema, body));
   // The filter is checked here too, not trusted.
   return { nodes: page.values.filter(node => states.includes(node.state)), more: typeof page.next === "string" && page.next !== "" };
@@ -222,8 +234,9 @@ function summary(base: BitbucketRepository, node: PullRequestNode, read: PullReq
     checks: read, review, reviewers: listed, reviewersComplete,
     description: node.description ?? node.summary?.raw ?? "",
     author: node.author?.account_id ?? null,
+    // Reading the signed-in account needs a scope __app-pr does not ask for; review authorship compares author itself.
     viewerIsAuthor: null,
-    headCommit: null,
+    headCommit: headCommit(node),
   };
 }
 

@@ -2,9 +2,11 @@ import { expect, test } from "bun:test";
 import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { BitbucketAccountRefused, readBitbucketAccount } from "../src/bitbucket/account";
 import { readBitbucketLogin } from "../src/bitbucket/auth";
 import type { BitbucketRuntime } from "../src/bitbucket/client";
 import { loadSavedBitbucketLogin, readBitbucketCredentialStore, withBitbucketCredentialSave } from "../src/bitbucket/credentials";
+import { readBitbucketPullRequests } from "../src/bitbucket/pull-requests";
 import { findOpenBitbucketPullRequest } from "../src/bitbucket/pulls";
 import { parseBitbucketRemoteUrl } from "../src/bitbucket/repository";
 import { pullRequestRepositoryOfRemote } from "../src/github/repository";
@@ -113,4 +115,36 @@ test("the Bitbucket lookup quotes the branch, refuses redirects and times out wi
     .rejects.toThrow("Bitbucket network or redirect failure");
   await expect(findOpenBitbucketPullRequest(repo, repo, "b", "main", runtime(() => new Promise(() => {}), 20)))
     .rejects.toThrow("Bitbucket did not answer the pull request lookup in time; nothing was created.");
+});
+
+test("Bitbucket pull requests carry the head commit only as plain hex, and never read the signed-in account", async () => {
+  const paths: string[] = [];
+  const node = (id: number, branch: string, commit: unknown) => ({ id, title: `T${id}`, state: "MERGED", description: "",
+    source: { branch: { name: branch }, repository: { full_name: "acme/widgets" }, commit },
+    destination: { branch: { name: "trunk" } }, author: { account_id: "557058:author" } });
+  const runtime: BitbucketRuntime = { timeoutMs: 5_000, login: async () => ({ email: "dev@example.com", token: "T" }),
+    fetch: async url => {
+      paths.push(new URL(url).pathname);
+      return Response.json({ values: [node(1, "a", { hash: "0123456789ab" }), node(2, "b", { hash: "main" }), node(3, "c", null),
+        node(4, "d", { hash: 42 })] });
+    } };
+  const repo = { owner: "acme", name: "widgets" };
+  const found = await readBitbucketPullRequests(repo, ["a", "b", "c", "d"].map(branch => ({ repository: repo, branch })), runtime,
+    new AbortController().signal);
+  expect(found.map(summary => summary?.headCommit)).toEqual(["0123456789ab", null, null, null]);
+  expect(found.map(summary => summary?.viewerIsAuthor)).toEqual([null, null, null, null]);
+  expect(found[0]!.author).toBe("557058:author");
+  expect(paths).not.toContain("/2.0/user");
+});
+
+test("the signed-in Bitbucket account is read by account ID; a 403 names the read:user:bitbucket scope", async () => {
+  const runtime = (answer: () => Response): BitbucketRuntime => ({ timeoutMs: 5_000,
+    login: async () => ({ email: "dev@example.com", token: "T" }), fetch: async () => answer() });
+  expect(await readBitbucketAccount(runtime(() => Response.json({ account_id: "557058:0a1b2c3d", display_name: "Dev" }))))
+    .toEqual({ accountId: "557058:0a1b2c3d", name: "Dev" });
+  const refused = await readBitbucketAccount(runtime(() => Response.json({ type: "error" }, { status: 403 }))).catch((error: Error) => error);
+  expect(refused).toBeInstanceOf(BitbucketAccountRefused);
+  expect((refused as BitbucketAccountRefused).status).toBe(403);
+  expect((refused as Error).message).toBe("The Bitbucket API token cannot read your account; give it the read:user:bitbucket scope.");
+  await expect(readBitbucketAccount(runtime(() => Response.json({ account_id: "" })))).rejects.toThrow("Bitbucket returned an account Timber could not read.");
 });

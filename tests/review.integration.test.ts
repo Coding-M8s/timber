@@ -246,3 +246,92 @@ test("--branch names another branch; a detached HEAD needs it; --round shows one
     expect(other.stdout.join("")).toBe("No review has been published for main.\n");
   });
 });
+
+test("a review deleted on the remote stays deleted: sync, decide and show in a clone that fetched it drop its local refs", async () => {
+  await withReviewRepositories(async ({ directory, remote, a, b }) => {
+    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    expect((await decide(b, "bob", { finding: "push-moves-ref", pick: "retry" })).code).toBe(0);
+    // An unsynced decision in B: its local ref is ahead of the fetched copy.
+    await offline(b, () => decide(b, "bob", { question: "offline-mode", answer: "Keep it." }));
+    const local = await git(b, "rev-parse", ref);
+    const copy = await git(b, "rev-parse", `refs/timber/review-remotes/origin/${branch}`);
+    expect(local).not.toBe(copy);
+    await git(remote, "update-ref", "-d", ref);
+
+    const out = capture(b);
+    expect(await runReviewSync({}, out.context, services())).toBe(0);
+    expect(out.stderr.join("")).toContain(`The review of ${branch} was deleted on origin, so its local refs were deleted too: ${ref} (was ${local}), refs/timber/review-remotes/origin/${branch} (was ${copy}).`);
+    expect(out.stdout.join("")).toBe(`No review exists for ${branch} on origin.\n`);
+    expect(await git(remote, "for-each-ref", "refs/timber")).toBe("");
+    expect(await git(b, "for-each-ref", "refs/timber")).toBe("");
+
+    // A decision in a clone that still holds the deleted review is refused and does not bring it back.
+    const decided = decide(a, "alice", { finding: "push-moves-ref", pick: "fix" });
+    await expect(decided).rejects.toThrow(`The review of ${branch} was deleted on origin`);
+    await expect(decided).rejects.toThrow("No decision was recorded;");
+    expect(await git(remote, "for-each-ref", "refs/timber")).toBe("");
+    expect(await git(a, "for-each-ref", "refs/timber")).toBe("");
+
+    // A new publish starts a fresh review at round 1.
+    expect((await publish(b, examplePath.pathname, { shot: [await shot(directory)] })).code).toBe(0);
+    expect(await git(remote, "ls-tree", "-r", "--name-only", ref)).toBe("rounds/1/review.json\nrounds/1/shots/sync-output.png");
+  });
+});
+
+test("a review show in a clone that fetched a deleted review drops its local refs too", async () => {
+  await withReviewRepositories(async ({ directory, remote, a }) => {
+    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await git(remote, "update-ref", "-d", ref);
+    const state = await new ReviewSession(a, branch, "origin").read();
+    expect(state.rounds).toEqual([]);
+    expect(state.warnings[0]).toContain("was deleted on origin");
+    expect(await git(a, "for-each-ref", "refs/timber")).toBe("");
+  });
+});
+
+test("a local review that was never pushed, with no fetched copy, is still pushed by sync", async () => {
+  await withReviewRepositories(async ({ directory, remote, a }) => {
+    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    const commit = await git(a, "rev-parse", ref);
+    await git(remote, "update-ref", "-d", ref);
+    await git(a, "update-ref", "-d", `refs/timber/review-remotes/origin/${branch}`);
+    const out = capture(a);
+    expect(await runReviewSync({}, out.context, services())).toBe(0);
+    expect(await git(remote, "rev-parse", ref)).toBe(commit);
+    expect(await git(a, "rev-parse", `refs/timber/review-remotes/origin/${branch}`)).toBe(commit);
+  });
+});
+
+test("a review deleted and published again before a clone syncs drops that clone's old review instead of merging it in", async () => {
+  await withReviewRepositories(async ({ directory, remote, a, b }) => {
+    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    expect((await decide(b, "bob", { finding: "push-moves-ref", pick: "retry" })).code).toBe(0);
+    const old = await git(b, "rev-parse", ref);
+    await git(remote, "update-ref", "-d", ref);
+    expect((await publish(a, examplePath.pathname, { shot: [await shot(directory)] })).code).toBe(0);
+    const fresh = await git(remote, "rev-parse", ref);
+    const out = capture(b);
+    expect(await runReviewSync({}, out.context, services())).toBe(0);
+    expect(out.stderr.join("")).toContain(`The review of ${branch} was deleted on origin and published again, so its local ref was deleted too: ${ref} (was ${old}),`);
+    expect(await git(remote, "rev-parse", ref)).toBe(fresh);
+    expect(await git(remote, "ls-tree", "-r", "--name-only", ref)).not.toContain("decisions/");
+    expect(await git(b, "rev-parse", ref)).toBe(fresh);
+  });
+});
+
+test("show and decide in a clone that fetched a review deleted and published again drop the old review, then work on the new one", async () => {
+  await withReviewRepositories(async ({ directory, remote, a, b }) => {
+    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    expect((await decide(b, "bob", { finding: "push-moves-ref", pick: "retry" })).code).toBe(0);
+    await git(remote, "update-ref", "-d", ref);
+    expect((await publish(a, examplePath.pathname, { shot: [await shot(directory)] })).code).toBe(0);
+    const fresh = await git(remote, "rev-parse", ref);
+    const state = await new ReviewSession(b, branch, "origin").read();
+    expect(state.warnings.join(" ")).toContain("was deleted on origin and published again");
+    expect(state.decisions).toEqual([]);
+    expect(await git(b, "for-each-ref", "--format=%(refname)", "refs/timber/reviews")).toBe("");
+    expect((await decide(b, "bob", { finding: "push-moves-ref", pick: "fix" })).code).toBe(0);
+    expect(await git(remote, "ls-tree", "--name-only", `${ref}:decisions`)).toBe("bob.json");
+    expect(await git(remote, "rev-parse", `${ref}^`)).toBe(fresh);
+  });
+});

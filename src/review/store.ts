@@ -135,10 +135,19 @@ export class ReviewGit {
     await this.run(["update-ref", "-d", ref]);
   }
 
-  /** The remote's review commit, copied to `into`; null when the remote has no review for the branch. */
+  /** Delete a ref only if it still holds `expected`; false when Git refused. */
+  async dropIf(ref: string, expected: string): Promise<boolean> {
+    return (await this.run(["update-ref", "--no-deref", "-d", ref, expected])).exitCode === 0;
+  }
+
+  /**
+   * The remote's review commit, copied to `into`; null when the remote has no review for the
+   * branch. `into` is left as it was then: a fetched copy with no remote ref means the review
+   * was deleted on the remote, which only the caller can settle.
+   */
   async fetch(remote: string, ref: string, into: string): Promise<string | null> {
     const id = (await this.listRemote(remote, ref)).get(ref) ?? null;
-    if (id === null) { await this.drop(into); return null; }
+    if (id === null) return null;
     const fetched = await this.run(["fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--quiet",
       "--", remote, `+${ref}:${into}`], { network: transferTimeoutMs });
     if (fetched.exitCode !== 0) throw this.networkFailure(remote, fetched.stderr, "fetch from");

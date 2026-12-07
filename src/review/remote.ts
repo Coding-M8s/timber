@@ -111,11 +111,11 @@ function authorRefusal(authorship: Authorship, branch: string): { reason: Review
   if (authorship.outcome === "failed") return { reason: authorship.reason, diagnostic: safeDiagnostic(authorship.diagnostic) };
   const found = authorship.pullRequests[0] ?? null;
   if (found === null) {
-    return { reason: "no-pull-request", diagnostic: `No pull request from ${branch} was found on GitHub, so who may delete its review cannot be checked.` };
+    return { reason: "no-pull-request", diagnostic: `No pull request from ${branch} was found, so who may delete its review cannot be checked.` };
   }
   if (!found.viewerIsAuthor) {
     return { reason: "not-author",
-      diagnostic: `Pull request #${found.number} was opened by ${found.author ?? "another account"}, not the signed-in login; only its author can delete the review.` };
+      diagnostic: `Pull request #${found.number} was opened by ${authorship.host === "github" && found.author !== null ? found.author : "another account"}, not the signed-in login; only its author can delete the review.` };
   }
   return null;
 }
@@ -140,7 +140,7 @@ async function deleteRemoteReview(git: ReviewGit, remote: string, ref: string, c
 }
 
 /**
- * Delete one branch's review on `remote`, only when the signed-in GitHub login opened
+ * Delete one branch's review on `remote`, only when the signed-in GitHub login or Bitbucket account opened
  * the pull request from it. Nothing is touched when authorship cannot be read. After the
  * remote deletion, the local review refs go too, so a later sync cannot push it back.
  */

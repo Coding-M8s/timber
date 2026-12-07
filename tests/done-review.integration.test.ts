@@ -12,7 +12,7 @@ import type { CleanupOptions } from "../src/types";
 import { listBranches } from "../src/git/branches";
 import type { ReviewAuthorshipReader } from "../src/review/authorship";
 import { git, withRepository } from "./helpers/git";
-import { fakeAuthorship, pr } from "./helpers/github-pr";
+import { bitbucketPr, fakeAuthorship, fakeBitbucketAuthorship, pr } from "./helpers/github-pr";
 
 const branch = "feature/login";
 const review = `refs/timber/reviews/${branch}`;
@@ -75,7 +75,7 @@ test("done deletes the branch's local review refs, slashes included, and keeps t
     expect(await remoteRefs(remote)).toContain(review);
     expect(stdout).toContain(`Deleted local review ref ${review} (was ${commit})\n`);
     expect(stdout).toContain(`Deleted local review ref ${fetched} (was ${commit})\n`);
-    expect(stdout).toContain(`Kept the review ${review} on origin: no pull request from ${branch} was found on GitHub.`
+    expect(stdout).toContain(`Kept the review ${review} on origin: no pull request from ${branch} was found.`
       + ` To delete it and every reviewer's decisions for everyone, run git push origin :${review}\n`);
   });
 });
@@ -360,12 +360,12 @@ test.each([
   });
 });
 
-test("done succeeds and keeps the review when the review remote is not on GitHub", async () => {
+test("done succeeds and keeps the review when the review remote is on neither GitHub nor Bitbucket", async () => {
   await withReview(async ({ primary, remote }) => {
     const { stdout, error } = await done(primary, {}, branch, fakeAuthorship({}, {}, true));
     expect(error).toBeNull();
     expect(await remoteRefs(remote)).toContain(review);
-    expect(stdout).toContain(`Kept the review ${review} on origin: The review remote "origin" is not a github.com repository`);
+    expect(stdout).toContain(`Kept the review ${review} on origin: The review remote "origin" is on neither github.com nor bitbucket.org`);
   });
 });
 
@@ -451,5 +451,92 @@ test("a merged head that Git knows descends from the deleted tip still counts as
     expect(error).toBeNull();
     expect(stdout).toContain(deleting(7));
     expect(await remoteRefs(remote)).toBe(neighbours[0]!);
+  });
+});
+
+test("on Bitbucket, done deletes the remote review when the signed-in account opened the merged pull request of the last commit", async () => {
+  await withReview(async ({ primary, remote }) => {
+    const paths: string[] = [];
+    const read = fakeBitbucketAuthorship([bitbucketPr(7, branch, await tipOf(primary))], undefined, paths);
+    const { stdout, error } = await done(primary, {}, branch, read);
+    expect(error).toBeNull();
+    await branchGone(primary);
+    expect(await remoteRefs(remote)).toBe(neighbours[0]!);
+    expect(stdout).toContain(deleting(7));
+    expect(paths).toContain("/2.0/user");
+  });
+});
+
+test("on Bitbucket, an abbreviated head hash of the last commit counts, without the head being fetched", async () => {
+  await withReview(async ({ primary, remote }) => {
+    const tip = await tipOf(primary);
+    const { stdout, error } = await done(primary, {}, branch, fakeBitbucketAuthorship([bitbucketPr(7, branch, tip.slice(0, 12))]));
+    expect(error).toBeNull();
+    expect(stdout).toContain(deleting(7));
+    expect(await remoteRefs(remote)).toBe(neighbours[0]!);
+  });
+  await withReview(async ({ primary, remote }) => {
+    // A branch named like the abbreviated hash must not stand in for the commit.
+    const tip = await tipOf(primary);
+    const other = "abcdef012345";
+    await git(primary, "branch", other, "trunk");
+    const { stdout } = await done(primary, {}, branch, fakeBitbucketAuthorship([bitbucketPr(7, branch, other)]));
+    expect(stdout).toContain("pull request #7 merged a different commit than the deleted branch's last commit.");
+    expect(await remoteRefs(remote)).toContain(review);
+    expect(tip.startsWith(other)).toBe(false);
+  });
+});
+
+test("on Bitbucket, a teammate's merged pull request keeps the review with the reason GitHub gives", async () => {
+  await withReview(async ({ primary, remote }) => {
+    const read = fakeBitbucketAuthorship([bitbucketPr(7, branch, await tipOf(primary), { author: { account_id: "557058:teammate" } })]);
+    const { stdout, error } = await done(primary, {}, branch, read);
+    expect(error).toBeNull();
+    expect(await remoteRefs(remote)).toContain(review);
+    expect(stdout).toContain(`Kept the review ${review} on origin: pull request #7 was opened by someone else, so only its author can delete the review.`);
+  });
+});
+
+test("on Bitbucket, a token that cannot read the account keeps the review and names the missing scope", async () => {
+  await withReview(async ({ primary, remote }) => {
+    const { stdout, error } = await done(primary, {}, branch, fakeBitbucketAuthorship([bitbucketPr(7, branch, await tipOf(primary))], 403));
+    expect(error).toBeNull();
+    expect(await remoteRefs(remote)).toContain(review);
+    expect(stdout).toContain(`Kept the review ${review} on origin: Who opened the pull request cannot be checked: The Bitbucket API token cannot read your account; give it the read:user:bitbucket scope.`);
+  });
+});
+
+test("on Bitbucket, a branch without a pull request keeps the review without reading the account", async () => {
+  await withReview(async ({ primary, remote }) => {
+    const paths: string[] = [];
+    const { stdout } = await done(primary, {}, branch, fakeBitbucketAuthorship([], 403, paths));
+    expect(await remoteRefs(remote)).toContain(review);
+    expect(stdout).toContain(`Kept the review ${review} on origin: no pull request from ${branch} was found.`);
+    expect(paths).not.toContain("/2.0/user");
+  });
+});
+
+test("on Bitbucket, an abbreviated head that Git knows descends from the deleted tip counts", async () => {
+  await withReview(async ({ primary, remote }) => {
+    const tip = await tipOf(primary);
+    const tree = await git(primary, "rev-parse", `${tip}^{tree}`);
+    const head = await git(primary, "-c", "user.name=Timber", "-c", "user.email=t@example.invalid", "commit-tree", tree, "-p", tip, "-m", "suggestion");
+    const { stdout, error } = await done(primary, {}, branch, fakeBitbucketAuthorship([bitbucketPr(7, branch, head.slice(0, 12))]));
+    expect(error).toBeNull();
+    expect(stdout).toContain(deleting(7));
+    expect(await remoteRefs(remote)).toBe(neighbours[0]!);
+  });
+});
+
+test.each([
+  ["a rejected login", 401, undefined, "Bitbucket did not accept the login; check the Atlassian account email and the API token."],
+  ["no answer", "hang", 300, "Bitbucket did not answer in time; check connectivity and try again."],
+] as const)("on Bitbucket, %s when reading the account keeps the review", async (_name, user, timeoutMs, reason) => {
+  await withReview(async ({ primary, remote }) => {
+    const read = fakeBitbucketAuthorship([bitbucketPr(7, branch, await tipOf(primary))], user, [], timeoutMs);
+    const { stdout, error } = await done(primary, {}, branch, read);
+    expect(error).toBeNull();
+    expect(await remoteRefs(remote)).toContain(review);
+    expect(stdout).toContain(`Kept the review ${review} on origin: ${reason}`);
   });
 });

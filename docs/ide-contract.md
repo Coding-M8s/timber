@@ -734,7 +734,7 @@ object:
 
 ## Native cleanup approval (experimental v1)
 
-`timber __ide-done preview [--keep-branch] [--keep-ignored] [--delete-review | --keep-review] [--base <ref>] -- <absolute-registered-path>` writes one JSON preview to stdout without hooks or deletion. It includes `schemaVersion: 1`, `repository`, `worktree`, normalized `options`, `review`, `snapshot` and `expiresAt` (Unix milliseconds, ten minutes). The consumer must show the exact target, loss of modified/untracked and ignored content, local branch effect, and remote refs before its single Remove confirmation. `review` is `{remote, ref, when}` for the branch's review on the review remote that apply may delete, or null when it is kept whatever happens (with `--keep-branch`, `--keep-review`, `delete_review_after_merge = false`, a detached worktree, or no review remote); the snapshot binds it and the options. With `when: "always"` (from `--delete-review`, refused with `--keep-branch`, `--keep-review`, on a detached worktree, or without a review remote) the consumer must show that the review and every reviewer's decisions are deleted for everyone. With `when: "merged-author"` (the default) apply deletes them for everyone only if the branch's GitHub pull request merged, was opened by the signed-in login, and merged the branch's last commit; the consumer must show that condition, and offer `--keep-review`. A consumer must never pass `--delete-review` for a user who is not the pull request's author; `viewerIsAuthor` from `__app-pr` tells it. All other remote refs are unchanged. Unsaved editors and live sessions require independent IDE handling. `--keep-ignored` refuses while ignored content exists; it does not copy files.
+`timber __ide-done preview [--keep-branch] [--keep-ignored] [--delete-review | --keep-review] [--base <ref>] -- <absolute-registered-path>` writes one JSON preview to stdout without hooks or deletion. It includes `schemaVersion: 1`, `repository`, `worktree`, normalized `options`, `review`, `snapshot` and `expiresAt` (Unix milliseconds, ten minutes). The consumer must show the exact target, loss of modified/untracked and ignored content, local branch effect, and remote refs before its single Remove confirmation. `review` is `{remote, ref, when}` for the branch's review on the review remote that apply may delete, or null when it is kept whatever happens (with `--keep-branch`, `--keep-review`, `delete_review_after_merge = false`, a detached worktree, or no review remote); the snapshot binds it and the options. With `when: "always"` (from `--delete-review`, refused with `--keep-branch`, `--keep-review`, on a detached worktree, or without a review remote) the consumer must show that the review and every reviewer's decisions are deleted for everyone. With `when: "merged-author"` (the default) apply deletes them for everyone only if the branch's GitHub or Bitbucket pull request merged, was opened by the signed-in login or account, and merged the branch's last commit; the consumer must show that condition, and offer `--keep-review`. A consumer must never pass `--delete-review` for a user who is not the pull request's author; `viewerIsAuthor` from `timber review list --json` tells it on both hosts (`__app-pr` reports it on GitHub only). All other remote refs are unchanged. Unsaved editors and live sessions require independent IDE handling. `--keep-ignored` refuses while ignored content exists; it does not copy files.
 
 After that confirmation, save the unchanged preview into a private temporary file and invoke `timber __ide-done apply --approval-file <path> --result-file <new-path> -- <same-absolute-path>`. Apply never asks a terminal question. It validates preview expiry, repository, reciprocal target identity, root inode, HEAD/branch, base, options, hooks and changed-file/index content before entering cleanup, and again at cleanup's ordinary discard decision. The native snapshot is checked unconditionally again immediately before Git removal, including after cleanup hooks. When discarding ignored files, approval covers all ignored paths and bytes, including ignored runtime files changed by cleanup hooks; those bytes are deliberately excluded from the changed-file fingerprint, matching ordinary Done semantics. The UI must explicitly describe this scope. Existing post-hook checks and primary, operation, ignored-file and ref protections remain. A changed snapshot is an error requiring an updated preview; it never silently broadens approval or retries. Approval is scoped to one target state, not a general noninteractive force flag.
 
@@ -1001,7 +1001,7 @@ type PullRequest = {
   description: string;        // the pull request body as written; may be empty
   author: string | null;      // GitHub login, or Bitbucket account ID, that opened it; null when the account is gone
   viewerIsAuthor: boolean | null; // the signed-in GitHub login opened it; null on Bitbucket, where it is not read
-  headCommit: string | null;  // the head commit GitHub holds; null on Bitbucket
+  headCommit: string | null;  // the head commit the host holds; on Bitbucket often abbreviated to 12 hex characters, so compare by prefix
 };
 
 type Reviewer = {
@@ -1029,7 +1029,9 @@ type Reviewer = {
   from another owner's branch of the same name is not matched.
 - `author` is GitHub's `author.login`, or the Bitbucket author's account ID.
   `viewerIsAuthor` is GitHub's `viewerDidAuthor` for the login Timber read;
-  Bitbucket does not report it, so it is null there. An app uses it to decide
+  Bitbucket does not report it, and reading the signed-in account needs a scope
+  `__app-pr` does not ask for, so it is null there; `timber review list --json`
+  compares account IDs and reports it on Bitbucket too. An app uses it to decide
   whether to offer deleting the branch's review: `timber done` deletes the review
   of a merged pull request only for its author, and `timber review delete`
   ([CLI contract](cli-contract.md#delete-a-merged-authors-review-289)) refuses
@@ -1236,7 +1238,10 @@ stdin closed).
 - Read a shot's bytes with `git cat-file blob <commit>:rounds/<round>/shots/<name>`.
   `commit` may exist only as an object, not under any ref, when local and remote
   decisions differ.
-- `sync` fetches, merges and pushes.
+- `sync` fetches, merges and pushes. A review deleted on the remote that this
+  machine had fetched has its local refs deleted, with a warning, and nothing is
+  pushed ([CLI contract](cli-contract.md#deciding-and-syncing)); `read` shows the
+  last fetched copy until the next `sync`, and `decide` refuses.
 
 ```ts
 type ReviewRecord = {
