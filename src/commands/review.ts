@@ -203,11 +203,11 @@ function printDeletion(record: ReviewDeleteRecord, context: CommandContext): voi
   else context.io.stdout(record.outcome === "cancelled" ? "Cancelled. The review was kept.\n" : deleteMessage(record));
 }
 
-/** Real Git, Timber's own host login, and GitHub for pull request authors. */
+/** Real Git, Timber's own host login, and GitHub or Bitbucket for pull request authors. */
 export async function defaultReviewServices(env: NodeJS.ProcessEnv = process.env): Promise<ReviewCommandServices> {
-  const [{ discoverRepository }, { loadRepositoryConfig }, { defaultReviewLogin }, { githubAuthorship }, { defaultGithubRuntime }, { listBranches }] =
+  const [{ discoverRepository }, { loadRepositoryConfig }, { defaultReviewLogin }, { reviewAuthorship }, { defaultGithubRuntime, defaultAppBitbucketRuntime }, { listBranches }] =
     await Promise.all([import("../git/repository"), import("../config"), import("../review/login"), import("../review/authorship"),
       import("../app-pr/read"), import("../git/branches")]);
   return { discoverRepository: cwd => discoverRepository(cwd), loadConfig: repository => loadRepositoryConfig(repository, env),
-    readLogin: defaultReviewLogin(env), readAuthorship: githubAuthorship(defaultGithubRuntime(env)), listBranches: repository => listBranches(repository) };
+    readLogin: defaultReviewLogin(env), readAuthorship: reviewAuthorship({ github: defaultGithubRuntime(env), bitbucket: defaultAppBitbucketRuntime(env) }), listBranches: repository => listBranches(repository) };
 }

@@ -132,7 +132,7 @@ test("a bitbucket.org remote is read from Bitbucket with state, checks, review a
     expect(byBranch["feature/open"]).toEqual({ path: paths[1]!, branch: "feature/open", isPrimary: false, outcome: "found",
       reason: null, diagnostic: null, pullRequest: { number: 1, url: "https://bitbucket.org/acme/widgets/pull-requests/1",
         title: "Change 1", state: "open", baseBranch: "trunk", description: "Body 1", review: "approved", reviewersComplete: true,
-        author: null, viewerIsAuthor: null, headCommit: null,
+        author: null, viewerIsAuthor: null, headCommit: "f6ff5828963e",
         checks: { summary: "failing", runs: [
           { name: "test", status: "passing", url: "https://ci.example.invalid/1" },
           { name: "lint", status: "pending", url: null },
@@ -165,8 +165,8 @@ test("a bitbucket.org remote is read from Bitbucket with state, checks, review a
     for (const url of lists) {
       expect(url.searchParams.has("state")).toBe(false);
       expect(url.searchParams.get("sort")).toBe("-created_on");
-      expect(url.searchParams.get("fields")).toBe("+values.participants");
-      expect(url.search).toContain("fields=%2Bvalues.participants");
+      expect(url.searchParams.get("fields")).toBe("+values.participants,+values.source.commit.hash");
+      expect(url.search).toContain("fields=%2Bvalues.participants%2C%2Bvalues.source.commit.hash");
     }
     const [open, closed] = [lists.find(url => url.searchParams.get("q")!.startsWith('(state = "OPEN")'))!,
       lists.find(url => !url.searchParams.get("q")!.startsWith('(state = "OPEN")'))!].map(url => url.searchParams.get("q")!);

@@ -357,8 +357,8 @@ virtual merge or exact historical tree match. This supports cleaning up an
 unmerged review checkout; no separate review flag is required, and the remote
 branch and PR stay untouched.
 Deleting the local branch also deletes its local
-[review refs](cli-contract.md#review-refs-and-done-285). When your own GitHub pull
-request from the branch merged, the review on the remote is deleted too, with every
+[review refs](cli-contract.md#review-refs-and-done-285). When your own GitHub or
+Bitbucket pull request from the branch merged, the review on the remote is deleted too, with every
 reviewer's decisions, for everyone; otherwise it is kept and `done` says why.
 `--keep-review` or `delete_review_after_merge = false` keeps it, and
 `--delete-review` deletes it with no author check.
@@ -535,7 +535,8 @@ When the Git remote cannot be reached, a decision is saved locally and
 or Bitbucket API.
 Publishing a round that drops a slug from the previous round prints a warning,
 because decisions on that finding no longer apply. `review delete` works only for
-the author of the branch's GitHub pull request, and asks first (`--yes` skips the
+the author of the branch's GitHub or Bitbucket pull request (on Bitbucket the API
+token needs the `read:user:bitbucket` scope to check it), and asks first (`--yes` skips the
 question). Details are in the
 [CLI contract](cli-contract.md#review-reports-on-a-hidden-ref-277).
 

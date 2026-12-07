@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { execa } from "execa";
 import { runReviewDelete, runReviewList } from "../src/commands/review";
 import { git } from "./helpers/git";
-import { fakeAuthorship, pr } from "./helpers/github-pr";
+import { bitbucketPr, fakeAuthorship, fakeBitbucketAuthorship, pr } from "./helpers/github-pr";
 import { branch, capture, services, withReviewRepositories } from "./helpers/review";
 
 const review = `refs/timber/reviews/${branch}`;
@@ -143,5 +143,36 @@ test("review delete keeps local review refs when the remote has no review, and n
     expect(await localRefs(a)).toBe(review);
     await git(a, "checkout", "-q", "--detach");
     await expect(runReviewDelete({ yes: true }, capture(a).context, services(undefined, read))).rejects.toThrow("detached HEAD");
+  });
+});
+
+test("on Bitbucket, review delete deletes for the pull request's author and refuses anyone else, naming no account ID", async () => {
+  await withReviewRepositories(async ({ remote, a }) => {
+    const commit = await pushReview(a, branch, 1);
+    const teammate = fakeBitbucketAuthorship([bitbucketPr(7, branch, "0".repeat(12), { author: { account_id: "557058:teammate" } })]);
+    const refused = capture(a);
+    expect(await runReviewDelete({ yes: true, json: true }, refused.context, services(undefined, teammate))).toBe(1);
+    const record = JSON.parse(refused.stdout.join(""));
+    expect(record).toMatchObject({ outcome: "refused", reason: "not-author",
+      pullRequest: { number: 7, url: "https://bitbucket.org/acme/widgets/pull-requests/7", state: "merged", author: "557058:teammate" } });
+    expect(record.diagnostic).toBe("Pull request #7 was opened by another account, not the signed-in login; only its author can delete the review.");
+    expect(await git(remote, "rev-parse", review)).toBe(commit);
+    const scope = capture(a);
+    const noScope = fakeBitbucketAuthorship([bitbucketPr(7, branch, "0".repeat(12))], 403);
+    expect(await runReviewDelete({ yes: true }, scope.context, services(undefined, noScope))).toBe(1);
+    expect(scope.stderr.join("")).toContain("give it the read:user:bitbucket scope.");
+    const author = capture(a);
+    expect(await runReviewDelete({ yes: true }, author.context, services(undefined, fakeBitbucketAuthorship([bitbucketPr(7, branch, "0".repeat(12))])))).toBe(0);
+    expect(await remoteRefs(remote)).toBe("");
+    expect(await localRefs(a)).toBe("");
+  });
+});
+
+test("on Bitbucket, review list marks the signed-in account's pull request as yours", async () => {
+  await withReviewRepositories(async ({ a, b }) => {
+    await pushReview(a, branch, 1);
+    const run = capture(b);
+    expect(await runReviewList({}, run.context, services(undefined, fakeBitbucketAuthorship([bitbucketPr(7, branch, "0".repeat(12))])))).toBe(0);
+    expect(run.stdout.join("")).toBe(`${branch}  1 round  PR #7 merged (yours)\n`);
   });
 });

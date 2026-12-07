@@ -166,10 +166,48 @@ export class ReviewSession {
     return state;
   }
 
-  /** Fetch, unless offline; the network failure, if any. */
-  private async tryFetch(): Promise<ReviewNetworkFailure | null> {
+  /** How many times this session found its review deleted on the remote and dropped it locally. */
+  private deletions = 0;
+
+  /**
+   * Fetch the remote's review commit. Review pushes never rewrite history, so when this
+   * machine had fetched a copy and the remote now has none, or a commit that does not
+   * descend from it, the review was deleted there (and maybe published again); its local
+   * refs are then dropped. Remotes such as origin and origin/x can share a fetched copy's
+   * name; Git refs cannot tell them apart.
+   */
+  private async fetchRemote(warnings: string[]): Promise<string | null> {
+    const before = await this.git.resolve(this.fetched);
+    const remote = await this.git.fetch(this.remote, this.ref, this.fetched);
+    if (before !== null && remote !== before && (remote === null || !await this.git.isAncestor(before, remote))) {
+      await this.dropDeleted(before, remote, warnings);
+    }
+    return remote;
+  }
+
+  /**
+   * Drop a review deleted on the remote: the local review ref first, then the fetched copy
+   * when the review is gone, since that copy marks it as pushed. When the local ref cannot
+   * be dropped, the old fetched copy is put back, so the next run sees the deletion again
+   * and never merges the old review into a new one or pushes it back.
+   */
+  private async dropDeleted(before: string, remote: string | null, warnings: string[]): Promise<void> {
+    const local = await this.git.resolve(this.ref);
+    if (local !== null && !await this.git.dropIf(this.ref, local)) {
+      if (remote !== null) await this.git.swap(this.fetched, before, remote);
+      throw new Error(`The review was deleted on ${this.remote}, but the local review ref ${this.ref} could not be deleted; run timber review sync again.`);
+    }
+    if (remote === null && !await this.git.dropIf(this.fetched, before)) {
+      throw new Error(`The review was deleted on ${this.remote}, but its fetched copy ${this.fetched} could not be deleted; run timber review sync again.`);
+    }
+    this.deletions++;
+    warnings.push(deletedWarning(this, local, before, remote !== null));
+  }
+
+  /** Fetch, unless offline; the network failure, if any. A review deleted on the remote is dropped locally. */
+  private async tryFetch(warnings: string[]): Promise<ReviewNetworkFailure | null> {
     try {
-      await this.git.fetch(this.remote, this.ref, this.fetched);
+      await this.fetchRemote(warnings);
       return null;
     } catch (error) {
       if (error instanceof ReviewNetworkFailure) return error;
@@ -177,10 +215,15 @@ export class ReviewSession {
     }
   }
 
-  /** Fetch, then read without writing a ref. Offline, the last fetched copy is read, with a warning. */
+  /**
+   * Fetch, then read. Only a review deleted on the remote writes a ref: its local refs are
+   * dropped. Offline, the last fetched copy is read, with a warning.
+   */
   async read(): Promise<ReviewState> {
-    const offline = await this.tryFetch();
+    const dropped: string[] = [];
+    const offline = await this.tryFetch(dropped);
     const state = await this.readOffline();
+    state.warnings.unshift(...dropped);
     if (offline) state.warnings.unshift(`${offline.message} Showing the review as last fetched.`);
     return state;
   }
@@ -198,17 +241,21 @@ export class ReviewSession {
 
   /**
    * Fetch, merge and push until the remote holds everything local. `change` builds a
-   * new commit on the merged one. Nothing moves locally until the push lands.
+   * new commit on the merged one. Nothing moves locally until the push lands, except that a
+   * review deleted on the remote is dropped locally first, so it is never pushed back: sync
+   * then pushes nothing, and publish starts a fresh review.
    */
   private async pushed(change: (base: string | null, warnings: string[]) => Promise<string | null>): Promise<ReviewResult> {
+    // Kept across attempts: a dropped ref's commit is named only once.
+    const dropped: string[] = [];
     for (let attempt = 0; attempt < attempts; attempt++) {
       const warnings: string[] = [];
-      const remote = await this.git.fetch(this.remote, this.ref, this.fetched);
+      const remote = await this.fetchRemote(dropped);
       const next = await change(await this.merge(await this.git.resolve(this.ref), remote, warnings), warnings);
       const unchanged = next === null || next === remote;
       if (!unchanged && await this.git.push(this.remote, next, this.ref) === "moved") continue;
       const state = await this.load(next === null ? null : await this.adopt(next, warnings));
-      state.warnings.unshift(...warnings);
+      state.warnings.unshift(...dropped, ...warnings);
       return { state, pushed: !unchanged };
     }
     throw new ReviewNetworkFailure("The remote review kept changing while Timber pushed; try again.");
@@ -269,7 +316,9 @@ export class ReviewSession {
   async decide(login: ReviewLogin, decision: Decision): Promise<ReviewResult> {
     if (!validLogin(login.login)) throw new ReviewRefused("The signed-in account name cannot name a decisions file.");
     const warnings: string[] = [];
-    let offline = await this.tryFetch();
+    const dropped: string[] = [];
+    let offline = await this.tryFetch(dropped);
+    if (dropped.length > 0) throw new ReviewRefused(`${dropped.join(" ")} No decision was recorded; decide again on the review as it is now.`);
     for (let attempt = 0; ; attempt++) {
       warnings.length = 0;
       const local = await this.git.resolve(this.ref);
@@ -278,18 +327,30 @@ export class ReviewSession {
       if (attempt === localAttempts - 1) throw new Error(`The local review ref ${this.ref} kept changing; try again.`);
     }
     if (offline === null) {
-      try {
-        const synced = await this.sync();
-        synced.state.warnings.unshift(...warnings);
-        return synced;
-      } catch (error) {
-        if (!(error instanceof ReviewNetworkFailure)) throw error;
-        offline = error;
-      }
+      const shared = await this.share(warnings);
+      if (!(shared instanceof ReviewNetworkFailure)) return shared;
+      offline = shared;
     }
     const state = await this.load(await this.git.resolve(this.ref));
     state.warnings.unshift(...warnings, offlineNote(offline));
     return { state, pushed: false };
+  }
+
+  /** Push a decision just saved locally; the network failure when offline. */
+  private async share(warnings: readonly string[]): Promise<ReviewResult | ReviewNetworkFailure> {
+    const deletions = this.deletions;
+    let synced: ReviewResult;
+    try { synced = await this.sync(); }
+    catch (error) {
+      if (error instanceof ReviewNetworkFailure) return error;
+      throw error;
+    }
+    // Deleted on the remote between the fetch and the push: the local ref holding the decision went with it.
+    if (this.deletions !== deletions) {
+      throw new ReviewRefused(`${synced.state.warnings.join(" ")} The decision was not kept; decide again on the review as it is now.`);
+    }
+    synced.state.warnings.unshift(...warnings);
+    return synced;
   }
 
   /** Whether the remote, as last fetched, holds everything local. */
@@ -298,6 +359,16 @@ export class ReviewSession {
     const remote = await this.git.resolve(this.fetched);
     return local === null || (remote !== null && (local === remote || await this.git.isAncestor(local, remote)));
   }
+}
+
+/** The warning for a review deleted on the remote, naming each dropped ref with its commit so git update-ref restores it. */
+function deletedWarning(session: ReviewSession, local: string | null, before: string, republished: boolean): string {
+  const dropped = [...(local === null ? [] : [session.ref]), ...(republished ? [] : [session.fetched])];
+  const commits = [...(local === null ? [] : [`${session.ref} (was ${local})`]), `${session.fetched} (was ${before})`];
+  const what = dropped.length === 0 ? "nothing local was kept from it"
+    : `its local ${dropped.length === 1 ? "ref was" : "refs were"} deleted too`;
+  return `The review of ${session.branch} was deleted on ${session.remote}${republished ? " and published again" : ""}, so ${what}: ${
+    commits.join(", ")}. Restore one with git update-ref <ref> <commit>.`;
 }
 
 /** The latest round's review, which decisions are checked against. */

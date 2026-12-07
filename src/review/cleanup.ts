@@ -143,14 +143,22 @@ async function keepReason(git: ReviewGit, found: ReviewPullRequest | null, tip: 
   if (found.state !== "merged") return "not-merged";
   // A reused branch name can carry an old merged pull request of the same author; only work the merge
   // carried counts: the deleted tip is the merged head, or Git knows it to be one of its ancestors
-  // (the head gained a suggestion or update commit on GitHub that was fetched but never pulled).
+  // (the head gained a suggestion or update commit on the host that was fetched but never pulled).
   if (tip === null || found.headCommit === null) return "different-commit";
-  if (found.headCommit === tip) return null;
-  return await git.isAncestor(tip, found.headCommit).catch(() => false) ? null : "different-commit";
+  return await mergedTip(git, found.headCommit, tip) ? null : "different-commit";
+}
+
+/** Whether a pull request's head, which Bitbucket may abbreviate, is the tip or Git knows it to descend from the tip. */
+async function mergedTip(git: ReviewGit, head: string, tip: string): Promise<boolean> {
+  // A prefix of the tip matches without the head being fetched.
+  if (head === tip || (head.length < tip.length && tip.startsWith(head))) return true;
+  // Git prefers a ref named like an abbreviated hash, so the resolved commit must still start with it.
+  const full = await git.resolve(head).catch(() => null);
+  return full !== null && full.startsWith(head) && await git.isAncestor(tip, full).catch(() => false);
 }
 
 /**
- * The default: list the remote's review first, so a branch without one makes no GitHub
+ * The default: list the remote's review first, so a branch without one makes no pull request
  * request and prints nothing; then delete it only for the merged author. A network
  * failure keeps it; only a refusal by the remote fails.
  */
@@ -266,7 +274,7 @@ const keptWording: Partial<Record<ReviewKeepReason, (pull: string, remote: Remot
   "not-author": pull => `${pull} was opened by someone else, so only its author can delete the review.`,
   "not-merged": (pull, remote) => `${pull} is ${pullRequestState(remote.pullRequest?.state ?? "open")}.`,
   "different-commit": pull => `${pull} merged a different commit than the deleted branch's last commit.`,
-  "no-pull-request": (_pull, _remote, branch) => `no pull request from ${branch} was found on GitHub.`,
+  "no-pull-request": (_pull, _remote, branch) => `no pull request from ${branch} was found.`,
   "keep-review": () => "--keep-review was given.",
   "setting": () => "delete_review_after_merge is false.",
 };

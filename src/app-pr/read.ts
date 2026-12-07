@@ -81,6 +81,36 @@ export async function headsFor(repository: RepositoryContext, base: PullRequestR
   return heads;
 }
 
+/** The Bitbucket login for a pull request lookup; never prompts. A missing login needs a sign-in. */
+export async function lookupBitbucketLogin(runtime: BitbucketRuntime, signal: AbortSignal): Promise<BitbucketLogin> {
+  try { return await runtime.login(signal); }
+  catch {
+    throw signal.aborted
+      ? new PullRequestLookupFailure("offline", "Reading the Bitbucket login did not finish in time; try again.")
+      : new PullRequestLookupFailure("sign-in-needed",
+        "No usable Bitbucket login. Run timber setup to save an Atlassian email and Bitbucket API token, or set BITBUCKET_EMAIL and BITBUCKET_API_TOKEN.");
+  }
+}
+
+/**
+ * Run a host lookup within `timeoutMs`. The race keeps the time limit even if a request
+ * ignores its abort signal; the signal is aborted once the lookup settles either way.
+ * A failure is always a PullRequestLookupFailure, `offline` when the time ran out.
+ */
+export async function withLookupDeadline<T>(host: string, timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new PullRequestLookupFailure("offline", `${host} did not answer in time; check connectivity and try again.`));
+    }, timeoutMs);
+  });
+  try { return await Promise.race([run(controller.signal), deadline]); }
+  catch (error) { throw failure(error, controller.signal, host); }
+  finally { clearTimeout(timer); controller.abort(); }
+}
+
 function failure(error: unknown, signal: AbortSignal, host: string): PullRequestLookupFailure {
   if (error instanceof PullRequestLookupFailure) return error;
   if (signal.aborted) return new PullRequestLookupFailure("offline", `${host} did not answer in time; check connectivity and try again.`);
@@ -131,59 +161,40 @@ export async function readAppPullRequests(cwd: string, services: AppPullRequestS
   record.pullRequestRepository = base;
   if (base.host === "github") record.github = { owner: base.owner, name: base.name };
   const host = hostName[base.host];
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = () => new PullRequestLookupFailure("offline", `${host} did not answer in time; check connectivity and try again.`);
-  // The race keeps the time limit even if a request ignores its abort signal.
-  const deadline = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => { controller.abort(); reject(late()); },
-      base.host === "github" ? services.github.timeoutMs : services.bitbucket.timeoutMs);
-  });
   // Credentials read here are secrets too, even when they did not come from the environment.
   const read: string[] = [];
   const key = (head: Head) => `${head.owner.toLowerCase()}\0${head.name.toLowerCase()}\0${head.branch}`;
-  const lookup = async () => {
+  const lookup = async (signal: AbortSignal) => {
     const heads = await headsFor(repository, base, await services.listBranches(repository), named.map(entry => entry.branch!));
     const unique = [...new Map([...heads.values()].map(head => [key(head), head])).values()];
     let answers: (PullRequestSummary | null)[];
     if (base.host === "github") {
-      const token = await readPullRequestToken(services.github, controller.signal);
+      const token = await readPullRequestToken(services.github, signal);
       read.push(token);
       const github: GithubRepository = { owner: base.owner, name: base.name };
       answers = await readPullRequests(github, unique.map((head): PullRequestHead => ({ owner: head.owner, branch: head.branch })),
-        token, services.github, controller.signal);
+        token, services.github, signal);
     } else {
-      let login: BitbucketLogin;
-      try {
-        login = await services.bitbucket.login(controller.signal);
-      } catch {
-        throw controller.signal.aborted
-          ? new PullRequestLookupFailure("offline", "Reading the Bitbucket login did not finish in time; try again.")
-          : new PullRequestLookupFailure("sign-in-needed",
-            "No usable Bitbucket login. Run timber setup to save an Atlassian email and Bitbucket API token, or set BITBUCKET_EMAIL and BITBUCKET_API_TOKEN.");
-      }
+      const login = await lookupBitbucketLogin(services.bitbucket, signal);
       read.push(login.token, login.email);
       answers = await readBitbucketPullRequests({ owner: base.owner, name: base.name },
         unique.map(head => ({ repository: { owner: head.owner, name: head.name }, branch: head.branch })),
-        { ...services.bitbucket, login: async () => login }, controller.signal);
+        { ...services.bitbucket, login: async () => login }, signal);
     }
     const byHead = new Map(unique.map((head, index) => [key(head), answers[index] ?? null]));
     return named.map(entry => byHead.get(key(heads.get(entry.branch!)!)) ?? null);
   };
   try {
     // Entries change only here, so a lookup still settling after the deadline cannot alter the record.
-    const found = await Promise.race([lookup(), deadline]);
+    const found = await withLookupDeadline(host, base.host === "github" ? services.github.timeoutMs : services.bitbucket.timeoutMs, lookup);
     named.forEach((entry, index) => {
       if (found[index]) Object.assign(entry, { outcome: "found", pullRequest: found[index] });
     });
   } catch (error) {
-    const reason = failure(error, controller.signal, host);
+    const reason = error as PullRequestLookupFailure;
     for (const value of read) if (value) secrets.push(value);
     secrets.sort((left, right) => right.length - left.length);
     fail(reason.reason, reason.message);
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
   }
   return record;
 }

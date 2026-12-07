@@ -68,7 +68,7 @@ test("done and review help say which review refs done keeps and deletes", async 
   expect(review.stdout).toContain("timber review delete deletes one branch's review for everyone");
   const remove = await cli("review", "delete", "--help");
   expect(remove.stdout).toContain("--yes");
-  expect(remove.stdout).toContain("only when the signed-in GitHub login opened the pull request");
+  expect(remove.stdout).toContain("only when the signed-in GitHub login or Bitbucket account opened the pull request");
   expect((await cli("review", "list", "--help")).stdout).toContain("--json");
 });
 

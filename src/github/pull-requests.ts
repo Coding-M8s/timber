@@ -30,7 +30,7 @@ export interface PullRequestSummary {
   author: string | null;
   /** Whether the signed-in account opened it; null when the host does not say (Bitbucket). */
   viewerIsAuthor: boolean | null;
-  /** The head commit GitHub holds for it; null when the host does not say. */
+  /** The head commit the host holds for it, abbreviated on Bitbucket; null when the host does not say. */
   headCommit: string | null;
 }
 
