@@ -323,6 +323,12 @@ the configured `worktree_dir` or at the default sibling path
 `worktree_dir` values resolve from the primary repository root, even when
 `open` runs from a nested directory or linked worktree.
 
+A worktree `open` creates saves a base, so `rebase` and the Timber app's base
+views work on it: `--base <ref>` if given, otherwise the default `new` would use.
+`timber open my-feature --base origin/dev` chooses it. Opening an existing
+worktree never changes its base and refuses `--base`; use `timber base` for that.
+See [worktree bases](worktree-bases.md).
+
 Worktrees created from an issue remember it, and `timber ls --json` reports the
 link. To link a branch made before this or by hand, run
 `timber open my-feature --issue jira:ENG-12`. A worktree already linked to a different

@@ -1,9 +1,9 @@
 import { handOffToApp, leavesSetupToApp, withSetupNotRun } from "../app-handoff";
 import { reportAgentResult, resolveAgentCommand } from "../agent";
-import type { CommandHandlers, CommandServices } from "../services";
-import type { Branch, OpenTarget, RepositoryContext, Worktree } from "../types";
+import type { CommandContext, CommandHandlers, CommandServices } from "../services";
+import type { Branch, OpenTarget, RepositoryConfig, RepositoryContext, Worktree } from "../types";
 
-import { FormattedError, failureWithRetry, jsonDisplay, retryNamingWorkflow, safeDisplay, workflowRetryFlag } from "../display";
+import { FormattedError, failureWithRetry, jsonDisplay, retryNamingWorkflow, safeDiagnostic, safeDisplay, shellQuoteForDisplay, workflowRetryFlag } from "../display";
 import { editorOwnsTerminals, resolveWorkflowAgent, selectWorkflow, workflowEditor } from "../workflow";
 import { reportSkippedSetup } from "../hooks";
 import { issueSelector, type IssueLink } from "../git/issue-link";
@@ -108,11 +108,77 @@ function branchRequest(branch: Branch) {
     : { kind: "remote" as const, branch };
 }
 
+/** The base a created worktree saves, or why none is saved. */
+type OpenBase = { kind: "save"; ref: string } | { kind: "skip"; reason: string };
+
+/**
+ * Resolve the base before anything is created. An explicit --base must resolve and must not be the
+ * branch itself; without one, a default that cannot be resolved leaves the base unassigned.
+ */
+async function resolveOpenBase(
+  services: Pick<CommandServices, "resolveBase">, repository: RepositoryContext, config: RepositoryConfig,
+  branch: Branch, explicit: string | undefined,
+): Promise<OpenBase> {
+  // Local and remote targets both check out a local branch of this name.
+  const own = `refs/heads/${branch.name}`;
+  if (explicit !== undefined) {
+    const base = await services.resolveBase(repository, config, explicit);
+    if (base.ref === own) {
+      throw new Error(`Cannot use the branch ${safeDisplay(branch.name)} as its own base; nothing was changed. Choose another --base.`);
+    }
+    return { kind: "save", ref: base.ref };
+  }
+  try {
+    const base = await services.resolveBase(repository, config);
+    return base.ref === own
+      ? { kind: "skip", reason: `the default base is the branch ${safeDisplay(branch.name)} itself` }
+      : { kind: "save", ref: base.ref };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "the default base could not be resolved";
+    // The reason can carry repository config values; escape terminal controls before printing it.
+    return { kind: "skip", reason: safeDiagnostic(message.replace(/\.$/u, "")) };
+  }
+}
+
+function baseRetry(path: string, ref: string): string {
+  return `timber base --set ${ref} -- ${shellQuoteForDisplay(path)}`;
+}
+
+/** Refuse --base for a worktree that exists, or resolve the base a created one saves. */
+async function selectedBase(
+  services: Pick<CommandServices, "resolveBase">, repository: RepositoryContext, config: RepositoryConfig,
+  selected: OpenTarget, explicit: string | undefined,
+): Promise<OpenBase | null> {
+  if (selected.kind === "branch") return resolveOpenBase(services, repository, config, selected.branch, explicit);
+  if (explicit !== undefined) {
+    throw new Error(`--base applies only when timber open creates a worktree; ${safeDisplay(selected.worktree.path)} already exists and nothing was changed. Change its base with: ${baseRetry(selected.worktree.path, "<ref>")}`);
+  }
+  return null;
+}
+
+/** Save the created worktree's base before the issue link, setup and launches, or warn that none was saved. */
+async function saveCreatedBase(
+  services: Pick<CommandServices, "writeBaseAssociation">, repository: RepositoryContext, worktree: Worktree,
+  base: OpenBase, context: CommandContext,
+): Promise<void> {
+  if (base.kind === "skip") {
+    context.io.stderr(`warning: No base was saved: ${base.reason}. Save one with: ${baseRetry(worktree.path, "<ref>")}\n`);
+    return;
+  }
+  try {
+    await services.writeBaseAssociation(repository, worktree, base.ref);
+  } catch {
+    throw new FormattedError(`Could not save the base association; created worktree retained at ${safeDisplay(worktree.path)}. Setup and launch have not run. Inspect its private Git metadata and permissions, then retry with:\n${baseRetry(worktree.path, shellQuoteForDisplay(base.ref))}`);
+  } finally {
+    await context.machine?.refreshMetadata();
+  }
+}
+
 /** Resolve an existing target, create only a selected branch, then optionally start its editor. */
 export function createOpenHandler(
   services: Pick<CommandServices,
     "discoverRepository" | "loadConfig" | "resolveOpenTarget" | "createWorktree" |
-    "runSetup" | "launchEditor" | "launchAgent" | "launchEditorTerminals">
+    "resolveBase" | "writeBaseAssociation" | "runSetup" | "launchEditor" | "launchAgent" | "launchEditorTerminals">
     & Partial<IssueOptionServices & Pick<CommandServices, "writeIssueLink">>,
 ): CommandHandlers["open"] {
   const issueServices = (): IssueOptionServices & Pick<CommandServices, "writeIssueLink"> => {
@@ -183,6 +249,8 @@ export function createOpenHandler(
     }
     const created = selected.kind === "branch";
     if (selected.kind === "worktree") await context.machine?.worktree(selected.worktree, false);
+    // Refuse an invalid --base before the tracker lookup and before anything is created.
+    const base = await selectedBase(services, repository, config, selected, options.base);
     // A workflow applies only to the invocation that names it; nothing is remembered.
     const workflowName = options.workflow ?? null;
     const workflow = selectWorkflow(config, workflowName);
@@ -200,6 +268,8 @@ export function createOpenHandler(
     if (selected.kind === "branch") {
       worktree = await services.createWorktree(repository, branchRequest(selected.branch), config);
       await context.machine?.worktree(worktree, true);
+      // selectedBase returns a base for every branch target.
+      await saveCreatedBase(services, repository, worktree, base!, context);
     } else {
       worktree = selected.worktree;
     }

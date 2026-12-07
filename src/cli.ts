@@ -122,11 +122,13 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
 
   const setupChoices = new Set<string>();
   resultOptions(workflowOptions(agentOptions(editorOptions(program.command("open <input>")))))
-    .description("Open an existing branch or worktree; choose a missing base interactively")
+    .description("Open an existing branch or worktree; a worktree it creates saves a base")
+    .option("--base <ref>", "Base to save when this creates the worktree (same forms as timber new --base); refused for an existing worktree")
     .option("--setup", "Rerun ordinary and workflow post_create hooks in the selected worktree")
     .option("--no-setup", "Skip post_create hooks even when this creates the worktree")
     .option("--issue <selector>", "Link a tracker issue (github:<number>, jira:<KEY>, linear:<KEY>) to the worktree")
     .option("--replace-issue", "Replace a different existing issue link instead of refusing; requires --issue")
+    .addHelpText("after", "\nWhen open creates a worktree for an existing branch, it saves --base, or the base timber new would use by default.\nThe base is checked offline, like timber new --base. Without --base, a default that cannot be resolved,\nor that is the branch itself, saves no base and prints a warning. Opening an existing worktree never changes\nits base and refuses --base; change it with timber base --set <ref>.")
     .on("option:setup", () => { setupChoices.add("enable"); })
     .on("option:no-setup", () => { setupChoices.add("disable"); })
     .hook("preAction", command => {
@@ -134,8 +136,9 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
       const chosen = command.opts<{ issue?: string; replaceIssue?: boolean }>();
       if (chosen.replaceIssue === true && chosen.issue === undefined) command.error("--replace-issue requires --issue <selector>.");
     })
-    .action(async (input: string, options: { resultFile?: string; workflow?: string; w?: string; editor?: boolean; setup?: boolean; agent?: boolean; issue?: string; replaceIssue?: boolean }) => {
+    .action(async (input: string, options: { resultFile?: string; workflow?: string; w?: string; editor?: boolean; setup?: boolean; agent?: boolean; issue?: string; replaceIssue?: boolean; base?: string }) => {
       const normalized: OpenOptions = {
+        ...(options.base === undefined ? {} : { base: options.base }),
         ...(options.issue === undefined ? {} : { issue: options.issue }),
         ...(options.replaceIssue === true ? { replaceIssue: true } : {}),
         ...(options.workflow === undefined && options.w === undefined ? {} : { workflow: options.workflow ?? options.w }),

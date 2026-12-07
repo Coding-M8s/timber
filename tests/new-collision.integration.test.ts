@@ -7,12 +7,13 @@ import { placeholderHandlers, runCli } from "../src/cli";
 import { createNewHandler } from "../src/commands/new";
 import { createOpenHandler } from "../src/commands/open";
 import { loadRepositoryConfig } from "../src/config";
-import { writeBaseAssociation } from "../src/git/base-metadata";
+import { readBaseAssociation, writeBaseAssociation } from "../src/git/base-metadata";
 import { resolveBase } from "../src/git/branches";
 import { createWorktree } from "../src/git/create-worktree";
 import { inspectNewBranchCollision } from "../src/git/new-collision";
 import { resolveOpenTarget } from "../src/git/open-target";
 import { discoverRepository } from "../src/git/repository";
+import { listWorktrees } from "../src/git/worktrees";
 import { runSetup } from "../src/hooks";
 import type { CommandHandlers } from "../src/services";
 import { git, withRepository as withBareRepository } from "./helpers/git";
@@ -78,7 +79,7 @@ function realHandlers(): CommandHandlers {
     launchEditor: async () => ({ kind: "skipped" } as const),
     launchAgent: async () => ({ kind: "skipped" } as const),
   };
-  const open = createOpenHandler({ ...shared, resolveOpenTarget });
+  const open = createOpenHandler({ ...shared, resolveOpenTarget, resolveBase, writeBaseAssociation });
   return {
     ...placeholderHandlers,
     new: createNewHandler({
@@ -156,6 +157,10 @@ test("incident: accepted open restores the pushed history and upstream, not the 
     expect(await git(primary, "config", "branch.feature/incident.remote")).toBe("origin");
     expect(await git(primary, "config", "branch.feature/incident.merge")).toBe("refs/heads/feature/incident");
     expect(await git(bare, "show-ref")).toBe(remoteBefore);
+    // The opened worktree saves the default base that new resolved, not unassigned.
+    const repository = await discoverRepository(primary);
+    const opened = (await listWorktrees(repository)).find(tree => tree.branch === "feature/incident")!;
+    expect(await readBaseAssociation(repository, opened)).toEqual({ kind: "assigned", ref: "refs/heads/trunk" });
   });
 });
 

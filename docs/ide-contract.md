@@ -375,7 +375,9 @@ human table.
   kind was added within schema version 1; a reader that does not know it should
   show the base as unknown, not as unassigned.
 - `unassigned`: nothing is saved, as for the primary worktree, worktrees added
-  with plain Git, and worktrees opened without a base. Timber does not infer a
+  with plain Git, worktrees that existed before a Timber release that saved a
+  base on `open`, and worktrees `open` created when no default base could be
+  resolved (it prints a warning). Timber does not infer a
   parent, and the app should not guess one.
 - `invalid`: saved metadata exists but cannot be used. `malformed` means the
   record or its storage is not in the expected form, `stale` means it does not

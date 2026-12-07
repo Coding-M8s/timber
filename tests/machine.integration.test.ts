@@ -347,7 +347,7 @@ test("new, open and done records carry the saved base of their worktree", async 
     const opened = join(directory, "opened.json");
     expect((await cli(primary, "open", "local", ...flags(opened))).exitCode).toBe(0);
     expect(await record(opened)).toMatchObject({ materialized: true, worktree: { branch: "local" } });
-    expect((await record(opened)).worktree.base).toEqual({ kind: "unassigned" });
+    expect((await record(opened)).worktree.base).toEqual({ kind: "assigned", ref: "refs/heads/trunk" });
 
     const preview = await cli(primary, "__ide-done", "preview", "--", target);
     expect(preview.exitCode).toBe(0);

@@ -110,7 +110,10 @@ test("open help describes the implemented existing-target behavior", async () =>
   const result = await cli("open", "--help");
   expect(result.exitCode).toBe(0);
   expect(result.stderr).toBe("");
-  expect(result.stdout).toContain("Open an existing branch or worktree");
+  expect(result.stdout).toContain("Open an existing branch or worktree; a worktree it creates saves a base");
+  expect(result.stdout).toContain("--base <ref>");
+  expect(result.stdout).toContain("timber base --set <ref>");
+  expect(result.stdout).not.toContain("interactively");
   expect(result.stdout).toContain("--no-editor");
   expect(result.stdout).toContain("--editor");
   expect(result.stdout).not.toContain("placeholder");

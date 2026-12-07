@@ -69,7 +69,7 @@ for (const command of ["new", "open"] as const) {
     });
     expect(result.calls).toEqual(command === "new"
       ? ["discover", "config", "base", "create", "setup", "editor", "agent"]
-      : ["discover", "config", "resolve", "create", "setup", "editor", "agent"]);
+      : ["discover", "config", "resolve", "base", "create", "setup", "editor", "agent"]);
     expect(result.exitCode).toBe(0);
   });
   test(`${command} explicit enable overrides disabled config`, async () => {
@@ -153,7 +153,7 @@ for (const command of ["new", "open"] as const) {
 
 test("open materializes selected branch before editor and agent", async () => {
   const result = await invoke("open", { materialize: true });
-  expect(result.calls).toEqual(["discover", "config", "resolve", "create", "editor", "agent"]);
+  expect(result.calls).toEqual(["discover", "config", "resolve", "base", "create", "editor", "agent"]);
   expect(result.exitCode).toBe(0);
 });
 
@@ -167,5 +167,5 @@ test("open of an existing worktree with an enabled editor never implicitly launc
   const editorOff = await invoke("open", { loaded, flags: ["--no-editor"] });
   expect(editorOff.calls).toEqual(["discover", "config", "resolve", "editor", "agent"]);
   const materialized = await invoke("open", { loaded, materialize: true, editor: { kind: "launched" } });
-  expect(materialized.calls).toEqual(["discover", "config", "resolve", "create", "editor", "agent"]);
+  expect(materialized.calls).toEqual(["discover", "config", "resolve", "base", "create", "editor", "agent"]);
 });

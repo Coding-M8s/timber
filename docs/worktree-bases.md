@@ -73,8 +73,21 @@ saved commit no longer exists, `rebase` and `done` stop instead of falling back.
 
 ## Existing worktrees and recovery
 
-`open` proceeds directly without a base prompt or base metadata lookup. It leaves
-unassigned bases unset and preserves existing saved or invalid associations.
+When `open` creates a worktree for an existing branch, it saves a base: `--base`
+if given, otherwise the default `new` would use. `--base` takes the same forms as
+`new --base` and is checked offline before anything is created:
+
+```sh
+timber open my-feature --base origin/dev
+```
+
+If no default base can be found, or the default is the branch itself, `open`
+still creates the worktree, leaves its base unset and prints a warning with the
+`timber base --set` command to save one.
+
+Opening a worktree that already exists never prompts for or reads its base. It
+leaves unassigned bases unset and preserves existing saved or invalid
+associations, and it refuses `--base`: use `timber base` instead.
 
 To add, correct or remove a base without rebasing, use `timber base`. It accepts
 the same forms as `rebase --base` and changes only Timber's metadata, never the

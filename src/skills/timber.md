@@ -73,6 +73,10 @@ as `origin/some-feature`, or a unique ticket prefix such as `GH-123` or
 without a terminal print the candidates; pick one and run again with its exact
 name. `--issue <selector>` links an issue to the worktree. `--setup` reruns the
 setup hooks; `--no-setup` skips them when `open` creates the worktree.
+When `open` creates a worktree it saves a base: `--base <ref>` (same forms as
+`new --base`) or the default `new` would use. If no default is found it warns and
+saves none. `--base` is refused for a worktree that already exists; use
+`timber base --set <ref> -- <path>` there.
 
 ## Agents and editors
 

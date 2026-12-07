@@ -4,7 +4,13 @@ import { createOpenHandler } from "../src/commands/open";
 import type { CommandContext, CommandServices, OpenOptions } from "../src/services";
 import type { TerminalChooser } from "../src/selection";
 import type { CreateWorktreeRequest, EditorResult, OpenTarget, RepositoryConfig, RepositoryContext, Worktree } from "../src/types";
-import { createServiceDouble, repositoryFixture, worktreeFixture } from "./helpers/services";
+import { createServiceDouble as createBaseServiceDouble, repositoryFixture, worktreeFixture } from "./helpers/services";
+
+/** A resolvable default base, so creating a worktree here saves one without a warning. */
+const createServiceDouble = (overrides: Partial<CommandServices> = {}): CommandServices => createBaseServiceDouble({
+  resolveBase: async () => ({ ref: "refs/remotes/origin/main", commit: "a".repeat(40), source: "remote-default" }),
+  ...overrides,
+});
 
 const config = (overrides: Partial<RepositoryConfig> = {}): RepositoryConfig => ({
   baseBranch: null, remote: null, worktreeDir: null, editor: null,

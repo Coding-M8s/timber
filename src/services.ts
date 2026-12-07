@@ -195,6 +195,8 @@ export interface OpenOptions {
   issue?: string;
   /** Replace a different existing link instead of refusing. Requires `issue`. */
   replaceIssue?: boolean;
+  /** Base to save when open creates the worktree; refused for an existing worktree. */
+  base?: string;
   workflow?: string;
   editor?: boolean;
   /** True reruns all setup steps for an existing worktree; false skips them even on creation. */
