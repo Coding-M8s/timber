@@ -4,16 +4,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runSkillsGet, runSkillsInstall, runSkillsList, runSkillsRemove, runSkillsStatus, type SkillsDependencies } from "../src/commands/skills";
 import type { CommandContext } from "../src/services";
+import { parseReview } from "../src/review/schema";
 import { stubDigest, stubMarkdown, stubState } from "../src/skills/stub";
 import { skillTargets } from "../src/skills/targets";
 
 // Changing the stub? Add this digest to previousStubDigests in src/skills/stub.ts,
 // so unedited stubs from this release are upgraded rather than taken as edited.
 test("the stub's digest is pinned and its name matches its folder", () => {
-  expect(stubDigest(stubMarkdown)).toBe("7f69368551a579bb46e6b2a197c47e5d69592cfd7c6073a95e679ff719fa5b20");
+  expect(stubDigest(stubMarkdown)).toBe("82d465e90ed591aaa111f52278bdc6b2e63968fb96e74a63d5128645e983ab2e");
   expect(stubMarkdown).toStartWith("---\nname: timber\ndescription: ");
   const description = /^description: (.*)$/mu.exec(stubMarkdown)![1]!;
   expect(description.length).toBeLessThanOrEqual(1024);
+  expect(description).toContain("Timber review report");
+  expect(stubMarkdown).toContain("timber skills get review");
 });
 
 interface Home { root: string; repo: string; env: NodeJS.ProcessEnv }
@@ -64,10 +67,38 @@ test("get prints the shipped guide; an unknown topic exits non-zero and names th
   expect(json).toMatchObject({ schemaVersion: 1, topic: "timber" });
   expect(json.markdown).toContain("TIMBER_APP_HANDOFF");
   expect(runSkillsGet("nope", {}, context)).toBe(1);
-  expect(err.join("")).toContain("Unknown topic nope. Topics: timber.");
+  expect(err.join("")).toContain("Unknown topic nope. Topics: timber, review.");
   out.length = 0;
   expect(runSkillsList({ json: true }, context)).toBe(0);
-  expect(JSON.parse(out.join("")).topics.map((topic: { name: string }) => topic.name)).toEqual(["timber"]);
+  expect(JSON.parse(out.join("")).topics.map((topic: { name: string }) => topic.name)).toEqual(["timber", "review"]);
+});
+
+function guide(topic: string): string {
+  const { out, context } = harness({ root: "", repo: tmpdir(), env: {} });
+  expect(runSkillsGet(topic, {}, context)).toBe(0);
+  return out.join("");
+}
+
+test("the review guide covers writing, publishing and applying a review", () => {
+  const text = guide("review");
+  expect(text).toStartWith("# Timber review guide for coding agents");
+  for (const part of ["timber ls --json", "git merge-base", "timber review publish --file", "--shot", "--round <n>",
+    "timber review show", "timber review sync", "timber review decisions --json", "fix`, `leave` or `other`", "orphaned"]) {
+    expect(text).toContain(part);
+  }
+  expect(guide("timber")).toContain("timber skills get review");
+});
+
+test("the review guide's example is the documented example, and Timber accepts it", async () => {
+  const blocks = [...guide("review").matchAll(/^```json\n([\s\S]*?)^```$/gmu)].map(match => match[1]!);
+  expect(blocks).toHaveLength(1);
+  const documented = await readFile(new URL("../docs/review/example-review.json", import.meta.url), "utf8");
+  expect(JSON.parse(blocks[0]!)).toEqual(JSON.parse(documented));
+  expect(parseReview(blocks[0]!).version).toBe(1);
+});
+
+test("the shipped guides and stub have no em dashes", () => {
+  for (const text of [guide("timber"), guide("review"), stubMarkdown]) expect(text).not.toContain("\u2014");
 });
 
 test("the guide covers new and open, selectors, --no-setup, workflows, the app handoff and JSON output", () => {
@@ -215,6 +246,20 @@ test("an unedited stub from an earlier Timber is outdated, and install replaces 
   });
 });
 
+test("the stub Timber 0.5.0 installed is outdated, and install replaces it", async () => {
+  await withHome(async home => {
+    const old = await readFile(new URL("./fixtures/skills/stub-0.5.0.md", import.meta.url), "utf8");
+    await mkdir(join(home.root, ".agents", "skills", "timber"), { recursive: true });
+    await writeFile(sharedFile(home.root), old);
+    const [shared] = skillTargets("global", home.root, { platform: process.platform, env: home.env });
+    expect(await stubState(shared!, process.getuid?.())).toBe("outdated");
+    const h = harness(home);
+    expect(await runSkillsInstall({}, h.context, h.dependencies)).toBe(0);
+    expect(h.out.join("")).toContain(`Wrote ${sharedFile(home.root)}`);
+    expect(await readFile(sharedFile(home.root), "utf8")).toBe(stubMarkdown);
+  });
+});
+
 test("status and list print one line per entry", async () => {
   await withHome(async home => {
     const h = harness(home);
@@ -224,7 +269,8 @@ test("status and list print one line per entry", async () => {
     expect(h.out.join("")).toBe(`shared  current  ${sharedFile(home.root)}\nclaude  missing (agent not found)  ${claudeFile(home.root)}\n`);
     h.reset();
     runSkillsList({}, h.context);
-    expect(h.out.join("")).toBe("timber  When and how to use timber new, open and ls from a coding agent\n");
+    expect(h.out.join("")).toBe("timber  When and how to use timber new, open and ls from a coding agent\n"
+      + "review  How to review a branch, publish its report with timber review, and apply decisions\n");
   });
 });
 
