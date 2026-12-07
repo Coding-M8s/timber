@@ -569,6 +569,33 @@ test("an unknown Jira priority or fix version writes nothing, and an edit screen
   expect(writes(unreadable.sent)).toEqual([]);
 });
 
+test("a custom select field on the Jira edit screen does not stop the priority or fix version", async () => {
+  const editmeta = { fields: {
+    priority: { allowedValues: [{ id: "1", name: "Highest" }, { id: "3", name: "Medium" }] },
+    fixVersions: { allowedValues: [{ id: "10042", name: "1.0" }, { id: "10043", name: "1.1" }] },
+    customfield_10050: { allowedValues: [{ id: "10100", value: "Red" }, { id: "10101", value: "Blue" }] },
+    customfield_10051: { schema: { type: "string" } } } };
+  const { record, sent } = await jiraUpdate({ priority: "Medium", milestone: "10042" }, jiraBoard(undefined, [], { editmeta }));
+  expect(record).toMatchObject({ outcome: "updated", priority: { outcome: "set", name: "Medium" },
+    milestone: { outcome: "set", id: "10042", name: "1.0" } });
+  expect(writes(sent).map(request => [path(request), request.body])).toEqual([
+    ["PUT /rest/api/3/issue/ENG-7", { fields: { priority: { id: "3" } } }],
+    ["PUT /rest/api/3/issue/ENG-7", { fields: { fixVersions: [{ id: "10042" }] } }]]);
+});
+
+test("a malformed Jira priority or fix version on the edit screen still fails, and nothing is written", async () => {
+  const good = [{ id: "1", name: "Highest" }];
+  for (const fields of [{ priority: { allowedValues: [{ id: "1", value: "Highest" }] }, fixVersions: { allowedValues: good } },
+    { priority: { allowedValues: good }, fixVersions: { allowedValues: [{ id: "", name: "1.0" }] } },
+    { priority: { allowedValues: "nope" }, fixVersions: { allowedValues: good } },
+    { priority: "nope", fixVersions: { allowedValues: good } }]) {
+    const { record, sent } = await jiraUpdate({ priority: "Highest", milestone: "1" }, jiraBoard(undefined, [], { editmeta: { fields } }));
+    expect(record).toMatchObject({ outcome: "failed", reason: "failed" });
+    expect(record.diagnostic).toContain("could not read");
+    expect(writes(sent)).toEqual([]);
+  }
+});
+
 test("Jira --sprint moves the issue into the board's one active sprint, or to the backlog", async () => {
   const current = await jiraUpdate({ sprint: "current" }, jiraBoard());
   expect(current.record).toMatchObject({ outcome: "updated", sprint: { outcome: "set", name: "Sprint 7" } });
