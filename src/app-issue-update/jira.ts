@@ -70,8 +70,10 @@ const editWording: WriteWording = {
   forbidden: "The Jira login cannot edit this issue; it needs the Edit Issues permission and a write scope.",
   rejected: "Jira refused the change; the field may not be on the issue's edit screen.",
 };
-const editMeta = z.object({ fields: z.record(z.string(), z.object({
-  allowedValues: z.array(z.object({ id: z.string().min(1), name: z.string() })).optional() })) });
+// Only the fields Timber edits are checked: other fields, such as a custom select list
+// whose options are `{ id, value }`, may have any shape.
+const namedValues = z.object({ allowedValues: z.array(z.object({ id: z.string().min(1), name: z.string() })).optional() });
+const editMeta = z.object({ fields: z.object({ priority: namedValues.optional(), fixVersions: namedValues.optional() }) });
 
 /**
  * The assignee, priority, sprint and milestone (fix version) parts. Priorities and
@@ -105,7 +107,7 @@ async function boardParts(ctx: UpdateContext, login: Login, key: string, myself:
   if (input.priority !== null || input.milestone !== null) {
     const meta = editMeta.safeParse(await get(ctx, login, `/rest/api/3/issue/${key}/editmeta`));
     if (!meta.success) throw unusable("jira");
-    const allowed = (field: string) => meta.data.fields[field]?.allowedValues;
+    const allowed = (field: "priority" | "fixVersions") => meta.data.fields[field]?.allowedValues;
     const edit = (fields: Record<string, unknown>) => () => write(ctx, login, "PUT", `/rest/api/3/issue/${key}`, { fields }, editWording);
     if (input.priority !== null) {
       const values = allowed("priority");
