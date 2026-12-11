@@ -169,4 +169,10 @@ test("skills get prints the shipped guide and refuses an unknown topic", async (
   expect(review.exitCode).toBe(0);
   expect(JSON.parse(review.stdout)).toMatchObject({ schemaVersion: 1, topic: "review" });
   expect(JSON.parse(review.stdout).markdown).toStartWith("# Timber review guide for coding agents");
+  const moded = await execa(process.execPath, [entry, "skills", "get", "review"], {
+    reject: false, timeout: 30_000, env: { CI: "true", TIMBER_AGENT_REVIEWS: "on", TIMBER_REVIEW_PUBLISH: "auto" },
+  });
+  expect(moded.exitCode).toBe(0);
+  expect(moded.stdout).toContain("- Write every review of a branch or pull request as a Timber review");
+  expect(moded.stdout).toContain("- When you write a Timber review, publish it without asking");
 });

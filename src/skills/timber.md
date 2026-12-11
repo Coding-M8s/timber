@@ -128,7 +128,8 @@ The result file must not exist yet: use a new name for each run. Read
   force-pushes.
 - `timber pr <branch> --title "<title>"`: publish and open a pull request.
 - `timber review publish|show|decide|decisions|sync|list`: shared review reports.
-  Run `timber skills get review` before writing, publishing or applying one.
+  Run `timber skills get review` before any review of a branch, pull request or
+  diff, and before writing, publishing or applying a Timber review.
   `timber review delete` deletes a review for everyone; only when the person asks.
 - `timber done <branch>`: remove a worktree and its local branch. Only when the
   person asks. It also deletes the branch's shared review when the person's own

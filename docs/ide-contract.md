@@ -358,6 +358,16 @@ the user passed `--no-setup`, or setup already ran in the terminal.
 opening an existing worktree, and runs without an interactive terminal are
 unaffected.
 
+## Review mode for agent sessions
+
+The app may set `TIMBER_AGENT_REVIEWS` (`on` or `off`) and
+`TIMBER_REVIEW_PUBLISH` (`auto` or `ask`) in the agent sessions it starts, from
+its own settings. `timber skills get review` reads them and tells the agent
+whether to write every review as a Timber review and whether to publish without
+asking. Only those exact values count; anything else counts as unset, which
+keeps the guide's default of asking. No other command reads them. Values and
+wording are in the [CLI contract](cli-contract.md#review-mode-311).
+
 ## Saved base
 
 An app can show which base each worktree rebases onto and is cleaned up against

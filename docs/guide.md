@@ -542,9 +542,12 @@ question). Details are in the
 
 #### For agents
 
-`timber skills get review` prints the guide agents follow to review a branch,
-write the document, publish it, and apply what people decided. It matches the
-installed Timber version. The document format is also in
+`timber skills get review` prints the guide agents follow for any review of a
+branch, pull request or diff: how to write the document, publish it, and apply
+what people decided. It matches the installed Timber version. Sessions the
+Timber app starts can set `TIMBER_AGENT_REVIEWS` and `TIMBER_REVIEW_PUBLISH` to
+make every review a Timber review, or to publish without asking; see
+[review mode](cli-contract.md#review-mode-311). The document format is also in
 [example-review.json](review/example-review.json) and
 [review-v1.schema.json](review/review-v1.schema.json).
 
@@ -563,9 +566,9 @@ timber skills remove             # take it out again
 
 The skill is `timber/SKILL.md` in `~/.agents/skills`, which most agents read,
 and in `~/.claude/skills` when Claude Code is set up. It only says to run
-`timber skills get timber`, or `timber skills get review` to review a branch,
-which print the guides for the installed Timber version, so updating Timber
-updates what agents read. Install again after an update in case the stub
+`timber skills get timber`, or `timber skills get review` for any review of a
+branch, pull request or diff, which print the guides for the installed Timber
+version, so updating Timber updates what agents read. Install again after an update in case the stub
 changed. A skill you edited is left alone unless you pass `--force`. Targets, agent ids and `status --json` are in the
 [CLI contract](cli-contract.md#agent-skills-288).
 

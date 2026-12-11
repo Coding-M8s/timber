@@ -14,6 +14,7 @@ export const stubMarkdown: string = stubText;
  */
 const previousStubDigests: readonly string[] = [
   "7f69368551a579bb46e6b2a197c47e5d69592cfd7c6073a95e679ff719fa5b20",
+  "82d465e90ed591aaa111f52278bdc6b2e63968fb96e74a63d5128645e983ab2e",
 ];
 
 /**

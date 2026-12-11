@@ -2396,8 +2396,9 @@ timber skills remove [--global|--local] [--force]
 ```
 
 Topics are `timber` (worktrees: new, open, ls and the rest) and `review` (#297:
-reviewing a branch, the version 1 review document with a complete example,
-publishing it with `timber review publish`, and applying decisions). The guides
+reviewing a branch, pull request or diff, the version 1 review document with a
+complete example, publishing it with `timber review publish`, and applying
+decisions). The guides
 ship inside the executable, so `skills get` always describes the running
 version. An unknown topic exits 1 and names the valid topics on stderr.
 `get --json` prints `{"schemaVersion":1,"timberVersion","topic","description","markdown"}`;
@@ -2406,8 +2407,31 @@ version. An unknown topic exits 1 and names the valid topics on stderr.
 `install` writes a short stub skill, `timber/SKILL.md`, that tells an agent to
 use Timber instead of `git worktree add`, to find the CLI in `TIMBER_CLI` or
 else as `timber`, and to run `timber skills get timber` before acting, or
-`timber skills get review` to review a branch, publish its report, or apply
-review decisions. Timber only names `TIMBER_CLI` in the stub; it never reads it.
+`timber skills get review` for any review of a branch, pull request or diff,
+and to publish or apply a Timber review. Timber only names `TIMBER_CLI` in the
+stub; it never reads it. `install` replaces an unedited stub of an earlier
+release (#311 reworded it); `status` reports such a stub as `outdated`.
+
+### Review mode (#311)
+
+`skills get review` prints a `## Mode` section right after the guide's title,
+in plain and `--json` output alike. It names its source and has one line from
+each of two environment variables, which the Timber app sets in the sessions it
+starts:
+
+| Variable | Value | The guide tells the agent |
+| --- | --- | --- |
+| `TIMBER_AGENT_REVIEWS` | `on` | Write every branch or pull request review as a Timber review (`review.json`), unless the person says otherwise. A diff not committed on a branch is reviewed the usual way. |
+| `TIMBER_AGENT_REVIEWS` | `off` | Review the usual way and ignore the rest of the guide, unless the person asks for a Timber review, or to publish or apply one. |
+| `TIMBER_AGENT_REVIEWS` | unset | Follow the guide when asked for a Timber review; after any other review, offer to turn it into one, and follow the guide if the person agrees. |
+| `TIMBER_REVIEW_PUBLISH` | `auto` | When writing a Timber review, show the verdict and findings, then publish without asking, unless the person says otherwise. |
+| `TIMBER_REVIEW_PUBLISH` | `ask` or unset | When writing a Timber review, show the verdict and findings, and publish only when the person agrees. |
+
+Only those exact values count; anything else, including an empty value or
+another case, counts as unset. The section is always printed, so with both
+unset the guide is the earlier guide plus the offer. Only `skills get review`
+reads these variables; no other command does, and the `timber` topic ignores
+them.
 
 Targets, under the home folder with `--global` (the default) or under the
 current worktree's root with `--local`:

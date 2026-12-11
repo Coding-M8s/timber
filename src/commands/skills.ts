@@ -2,7 +2,7 @@ import { version } from "../../package.json";
 import { safeDisplay } from "../display";
 import type { CommandContext } from "../services";
 import { folderExists, removeStub, stubState, unsafeReason, writeStub, type StubState } from "../skills/stub";
-import { findTopic, skillTopics } from "../skills/topics";
+import { findTopic, skillTopics, topicMarkdown } from "../skills/topics";
 import { homeDirectory, isSkillAgent, skillAgents, skillTargets, type SkillAgent, type SkillScope, type SkillTarget } from "../skills/targets";
 
 export interface SkillsDependencies {
@@ -29,15 +29,17 @@ function topicNames(): string {
   return skillTopics.map(topic => topic.name).join(", ");
 }
 
-export function runSkillsGet(name: string, options: { json?: boolean }, context: CommandContext): number {
+export function runSkillsGet(name: string, options: { json?: boolean }, context: CommandContext,
+  env: NodeJS.ProcessEnv = process.env): number {
   const topic = findTopic(name);
   if (topic === undefined) {
     context.io.stderr(`error: Unknown topic ${safeDisplay(name)}. Topics: ${topicNames()}. Run timber skills list.\n`);
     return 1;
   }
+  const markdown = topicMarkdown(topic, env);
   context.io.stdout(options.json === true
-    ? JSON.stringify({ schemaVersion: 1, timberVersion: version, topic: topic.name, description: topic.description, markdown: topic.markdown }) + "\n"
-    : topic.markdown.endsWith("\n") ? topic.markdown : topic.markdown + "\n");
+    ? JSON.stringify({ schemaVersion: 1, timberVersion: version, topic: topic.name, description: topic.description, markdown }) + "\n"
+    : markdown.endsWith("\n") ? markdown : markdown + "\n");
   return 0;
 }
 
