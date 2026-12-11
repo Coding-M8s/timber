@@ -42,8 +42,9 @@ unsure, run `timber review <command> --help`.
    the format below. Each finding names a real `path`, a `line` in the branch's
    version of the file, the `problem`, and a concrete `fix`.
 6. Show the person the verdict and one line per finding, and publish only when
-   they agree. Publishing pushes to the shared remote: everyone with access to
-   the repository can read it.
+   they agree, unless the Mode section says to publish without asking.
+   Publishing pushes to the shared remote: everyone with access to the
+   repository can read it.
 7. Publish:
 
    ```bash

@@ -7,16 +7,19 @@ import type { CommandContext } from "../src/services";
 import { parseReview } from "../src/review/schema";
 import { stubDigest, stubMarkdown, stubState } from "../src/skills/stub";
 import { skillTargets } from "../src/skills/targets";
+import { skillTopics } from "../src/skills/topics";
 
 // Changing the stub? Add this digest to previousStubDigests in src/skills/stub.ts,
 // so unedited stubs from this release are upgraded rather than taken as edited.
 test("the stub's digest is pinned and its name matches its folder", () => {
-  expect(stubDigest(stubMarkdown)).toBe("82d465e90ed591aaa111f52278bdc6b2e63968fb96e74a63d5128645e983ab2e");
+  expect(stubDigest(stubMarkdown)).toBe("4c4b425daeb4e765ef1e5ca2405b9f256367ace56da0864496e14582da569104");
   expect(stubMarkdown).toStartWith("---\nname: timber\ndescription: ");
   const description = /^description: (.*)$/mu.exec(stubMarkdown)![1]!;
   expect(description.length).toBeLessThanOrEqual(1024);
-  expect(description).toContain("Timber review report");
-  expect(stubMarkdown).toContain("timber skills get review");
+  for (const part of ["reviewing any branch, pull request or diff", "Timber review report"]) expect(description).toContain(part);
+  const body = stubMarkdown.slice(stubMarkdown.indexOf("\n---\n") + 5);
+  expect(body.replace(/\s+/gu, " ")).toContain("To review a branch, pull request or diff, for any reason");
+  expect(body).toContain("timber skills get review");
 });
 
 interface Home { root: string; repo: string; env: NodeJS.ProcessEnv }
@@ -73,11 +76,56 @@ test("get prints the shipped guide; an unknown topic exits non-zero and names th
   expect(JSON.parse(out.join("")).topics.map((topic: { name: string }) => topic.name)).toEqual(["timber", "review"]);
 });
 
-function guide(topic: string): string {
+function guide(topic: string, env: NodeJS.ProcessEnv = {}, options: { json?: boolean } = {}): string {
   const { out, context } = harness({ root: "", repo: tmpdir(), env: {} });
-  expect(runSkillsGet(topic, {}, context)).toBe(0);
+  expect(runSkillsGet(topic, options, context, env)).toBe(0);
   return out.join("");
 }
+
+const reviewsModes = {
+  on: "- Write every review of a branch or pull request as a Timber review: follow this guide and write `review.json`, even when the person did not ask for one, unless they say otherwise. A diff that is not committed on a branch cannot be a Timber review: review it the usual way.\n",
+  off: "- Review the usual way. Follow this guide only when the person asks for a Timber review, or to publish or apply one; otherwise ignore the rest of this guide.\n",
+  unset: "- Follow this guide when the person asks for a Timber review, or to publish or apply one. For any other review, review the usual way and ignore the rest of this guide; when done, offer to turn the review into a Timber review that teammates can read in the Timber app, and follow this guide if they agree.\n",
+};
+const publishModes = {
+  auto: "- When you write a Timber review, publish it without asking, unless the person says otherwise: in step 6, show the person the verdict and one line per finding, then publish. The Secrets section still applies.\n",
+  ask: "- When you write a Timber review, show the person the verdict and one line per finding, and publish only when they agree.\n",
+};
+const lead = "Set for this session by the Timber app or the environment, through `TIMBER_AGENT_REVIEWS` and `TIMBER_REVIEW_PUBLISH`:\n\n";
+const title = "# Timber review guide for coding agents\n";
+const reviewsValues: [string | undefined, keyof typeof reviewsModes][] = [
+  ["on", "on"], ["off", "off"], [undefined, "unset"],
+  ["", "unset"], ["ON", "unset"], ["On", "unset"], [" on", "unset"], ["on ", "unset"], ["1", "unset"], ["true", "unset"], ["auto", "unset"],
+];
+const publishValues: [string | undefined, keyof typeof publishModes][] = [
+  ["auto", "auto"], ["ask", "ask"], [undefined, "ask"],
+  ["", "ask"], ["AUTO", "ask"], [" auto", "ask"], ["1", "ask"], ["true", "ask"], ["on", "ask"],
+];
+
+function modeEnv(reviews: string | undefined, publish: string | undefined): NodeJS.ProcessEnv {
+  return { ...(reviews === undefined ? {} : { TIMBER_AGENT_REVIEWS: reviews }), ...(publish === undefined ? {} : { TIMBER_REVIEW_PUBLISH: publish }) };
+}
+
+test("the review guide's Mode section follows TIMBER_AGENT_REVIEWS and TIMBER_REVIEW_PUBLISH; other values count as unset", () => {
+  const unmoded = skillTopics.find(topic => topic.name === "review")!.markdown;
+  for (const [reviews, reviewsMode] of reviewsValues) {
+    for (const [publish, publishMode] of publishValues) {
+      const mode = `## Mode\n\n${lead}${reviewsModes[reviewsMode]}${publishModes[publishMode]}`;
+      const text = guide("review", modeEnv(reviews, publish));
+      expect(text).toBe(`${title}\n${mode}${unmoded.slice(title.length)}`);
+      expect(JSON.parse(guide("review", modeEnv(reviews, publish), { json: true })).markdown).toBe(text);
+      expect(text).not.toContain("\u2014");
+    }
+  }
+});
+
+test("with both variables unset, the review guide is the shipped guide plus the Mode section with the offer", () => {
+  const text = guide("review");
+  expect(text).toStartWith(`${title}\n## Mode\n\n${lead}${reviewsModes.unset}${publishModes.ask}\nA Timber review is`);
+  expect(text.replace(`\n## Mode\n\n${lead}${reviewsModes.unset}${publishModes.ask}`, "")).toBe(skillTopics.find(topic => topic.name === "review")!.markdown);
+  expect(text).toContain("offer to turn the review into a Timber review");
+  expect(guide("timber", modeEnv("on", "auto"))).toBe(guide("timber"));
+});
 
 test("the review guide covers writing, publishing and applying a review", () => {
   const text = guide("review");
@@ -246,9 +294,9 @@ test("an unedited stub from an earlier Timber is outdated, and install replaces 
   });
 });
 
-test("the stub Timber 0.5.0 installed is outdated, and install replaces it", async () => {
+test.each(["stub-0.5.0.md", "stub-0.5.1.md"])("the stub an earlier Timber installed (%s) is outdated, and install replaces it", async fixture => {
   await withHome(async home => {
-    const old = await readFile(new URL("./fixtures/skills/stub-0.5.0.md", import.meta.url), "utf8");
+    const old = await readFile(new URL(`./fixtures/skills/${fixture}`, import.meta.url), "utf8");
     await mkdir(join(home.root, ".agents", "skills", "timber"), { recursive: true });
     await writeFile(sharedFile(home.root), old);
     const [shared] = skillTargets("global", home.root, { platform: process.platform, env: home.env });
@@ -270,7 +318,7 @@ test("status and list print one line per entry", async () => {
     h.reset();
     runSkillsList({}, h.context);
     expect(h.out.join("")).toBe("timber  When and how to use timber new, open and ls from a coding agent\n"
-      + "review  How to review a branch, publish its report with timber review, and apply decisions\n");
+      + "review  How to review a branch, pull request or diff, publish a report with timber review, and apply decisions\n");
   });
 });
 
