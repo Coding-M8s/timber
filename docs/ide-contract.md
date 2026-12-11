@@ -3164,8 +3164,9 @@ versions and ignore unknown fields. Run each command in any worktree of the
 repository with stdin closed. Bot files are always those in the primary
 checkout's working tree, `<primaryWorktreeRoot>/.timber/bots/<name>.md`, since
 that is the text a person approves. No command prompts or shows the first-use
-hint. `list` and `new` contact no tracker; `verify` reads GitHub and fetches
-from the base remote; `check` reads the tracker; and `take` is the only command
+hint. `list` and `new` contact no tracker; `verify` reads GitHub or Bitbucket
+and fetches from the base remote (on Bitbucket, also from the remote that holds
+the pull request's source branch); `check` reads the tracker; and `take` is the only command
 that writes the tracker or creates a branch and worktree.
 
 ### Listing bots
@@ -3300,13 +3301,15 @@ A bot's work is done only after its pull request merged and every file it
 changed landed as expected. `timber __app-bot verify <name> <worktree>` checks
 that for the pull request of one worktree, named by absolute path or exact
 branch. `<name>` must be a valid bot in `.timber/bots`; a missing or invalid
-bot fails before GitHub is contacted. It prints one `BotVerifyRecord` plus
+bot fails before GitHub or Bitbucket is contacted. It prints one `BotVerifyRecord` plus
 newline to stdout and exits 1 only when the outcome is `failed`.
 
 ```ts
 type BotVerifyRecord = {
   schemaVersion: 1;
   outcome: "verified" | "mismatch" | "not-merged" | "failed";
+  // url is the github.com or bitbucket.org link. mergeCommit is the full object ID, except that
+  // a Bitbucket run that fails before finding the commit locally gives Bitbucket's 12 characters.
   pullRequest: { number: number; url: string; mergeCommit: string | null } | null;
   mismatched: { path: string; expected: "content" | "deleted" }[]; // sorted by path; empty unless mismatch
   diagnostic: string | null;  // terminal-safe text, not a stable code; non-null only when failed
@@ -3315,39 +3318,65 @@ type BotVerifyRecord = {
 
 - The pull request is looked up in the repository of the worktree's saved
   base remote (the selected remote otherwise), as `__app-reviewers` picks it,
-  from the worktree's branch on its upstream's github.com repository (the
-  base repository otherwise). An open one wins; otherwise the newest, as on
-  the `__app-pr` card. Only github.com is supported; a Bitbucket remote fails.
+  from the worktree's branch on its upstream's repository on the same host
+  (the base repository otherwise). An open one wins; otherwise the newest, as
+  on the `__app-pr` card. github.com and bitbucket.org are supported; any
+  other remote fails. On Bitbucket a pull request whose source fork was
+  deleted is not found, so it reads as `not-merged` with `pullRequest: null`.
 - `not-merged`: there is no pull request (`pullRequest` is `null`), or it is
-  open or closed without merging (`mergeCommit` is `null`). Poll again later.
-- For a merged pull request Timber fetches `mergeCommit` by its object ID,
+  open or closed without merging (`mergeCommit` is `null`). On Bitbucket,
+  `DECLINED` and `SUPERSEDED` count as closed without merging. Poll again later.
+- On GitHub, for a merged pull request Timber fetches `mergeCommit` by its object ID,
   with the base history behind it, and `refs/pull/<number>/head` from the base
   remote into the object store only: no ref, tracking ref, or `FETCH_HEAD`
   changes, and no automatic maintenance starts. A base branch deleted since
   the merge does not matter. When both commits are already present it does
-  not fetch. It then compares, for every
-  path GitHub lists as changed (and the old path of a rename), the tree entry
-  (mode and object) at the pull request's head with the one at `mergeCommit`.
-  Merge commits, squash merges, and rebase merges all verify this way.
+  not fetch.
+- On Bitbucket, which names commits by 12 characters and keeps no
+  `refs/pull/<number>/head`, Timber looks for each commit among the objects
+  already present (the worktree's own branch usually holds the head), then
+  fetches the pull request's destination branch from the base remote, then,
+  if the head is still missing, its source branch from the remote that holds
+  it. Branches are fetched by name, into the object store only, as on GitHub;
+  an abbreviated hash is never fetched, and a hash that names more than one
+  commit fails. A merge commit strategy or fast-forward brings the head with
+  the destination branch, so a deleted source branch does not matter. After a
+  squash merge whose source branch was deleted, the head must still be on the
+  worktree's branch. Changed files come from the pull request's diffstat,
+  every page; Timber follows its redirect to the repository's diffstat only
+  within the Bitbucket API.
+- Timber then compares, for every path the host lists as changed (and the old
+  path of a rename), the tree entry (mode and object) at the pull request's
+  head with the one at `mergeCommit`. Merge commits, squash merges, rebase
+  merges, and Bitbucket's fast-forward merges all verify this way.
 - A path that differs is `mismatched`: `expected: "deleted"` when the head has
   no such path but the merge commit does, `"content"` otherwise. When a branch
   was behind its base and the base also changed a changed file, the merged file
   differs from the head even though nothing was lost. Timber then rebuilds the
   merge it expected with `git merge-tree` from the base just before the merge
   (the merge commit's first parent, or as many commits back as the pull
-  request had, for a rebase merge) and the head; when that merges cleanly and
+  request had, for a rebase merge; on Bitbucket, as many as the head has that
+  the merge commit does not) and the head; when that merges cleanly and
   its whole tree equals the tree of `mergeCommit`, the outcome is `verified`.
   It never guesses: a conflicted merge, or a configured custom merge driver,
   leaves `mismatch`, and the paths reported are those that differ from the
   head.
 - `failed` covers a missing or invalid bot, an unknown worktree, a remote
-  that is not on github.com, no usable GitHub login, a GitHub error, a fetch
-  failure (such as a remote that no longer holds the merge commit), and a file
-  list GitHub cannot give whole (more than 3,000 files, or fewer listed than
-  the pull request changed). `pullRequest` is filled when it was read before
-  the failure.
-- Time limits: the GitHub reads share 30 seconds and the fetch has its own 120
-  seconds, so one run may take about two and a half minutes.
+  that is not on github.com or bitbucket.org, no usable GitHub or Bitbucket
+  login (the diagnostic names the sign-in to fix, never a token), a GitHub or
+  Bitbucket error, a fetch failure (such as a remote that no longer holds the
+  merge commit, or on Bitbucket a destination branch deleted since the merge), a
+  head commit Timber cannot find, an abbreviated Bitbucket hash that names more
+  than one commit here, a merged Bitbucket pull
+  request with no recorded merge commit, a branch name from Bitbucket that is
+  not a valid Git branch name, and a file list the host cannot give whole (on
+  GitHub more than 3,000 files, or fewer listed than the pull request changed;
+  on Bitbucket more than 100 diffstat pages). `pullRequest` is filled when it
+  was read before the failure.
+- Time limits: the GitHub or Bitbucket reads share 30 seconds and each fetch
+  has its own 120 seconds. GitHub needs at most one fetch, so a run may take
+  about two and a half minutes; Bitbucket may need two (the destination branch,
+  then the source branch), so about four and a half minutes.
 
 ### Checking a bot
 

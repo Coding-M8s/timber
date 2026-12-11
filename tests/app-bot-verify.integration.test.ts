@@ -1,63 +1,16 @@
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
+import { change, commit, fixture, identity, LINES, publish, refs, type File } from "./helpers/bot-verify";
 import { defaultBotVerifyServices, runAppBot, type BotVerifyServices } from "../src/commands/app-bot";
 import { discoverRepository } from "../src/git/repository";
 import type { CommandContext } from "../src/services";
 
 const github = "https://github.com/acme/widgets.git";
-const VALID = "---\nlevel: pr\ntrigger:\n  label: bot:bug\n---\nFix it.\n";
-const LINES = "one\ntwo\nthree\nfour\nfive\n";
-const identity = ["-c", "user.name=Timber Test", "-c", "user.email=test@example.invalid"];
-const commit = (cwd: string, message: string) => git(cwd, ...identity, "commit", "-q", "-m", message);
-
-type File = { filename: string; status: string; previous_filename?: string };
 interface Pull { state?: "open" | "closed"; merged?: boolean; files?: File[]; changedFiles?: number; base?: string; commits?: number }
-
-/**
- * A primary checkout whose origin is a local bare repository that reads as
- * github.com, a bot file, and a linked worktree on `feature` from `trunk`.
- */
-async function fixture(primary: string, directory: string) {
-  const bare = join(directory, "remote.git");
-  const tree = join(directory, "feature tree");
-  await git(primary, "config", "user.name", "Timber Test");
-  await git(primary, "config", "user.email", "test@example.invalid");
-  await writeFile(join(primary, "lines.txt"), LINES);
-  await git(primary, "add", "lines.txt");
-  await commit(primary, "lines");
-  await git(directory, "clone", "-q", "--bare", primary, bare);
-  await git(primary, "remote", "add", "origin", bare);
-  await git(primary, "fetch", "-q", "origin");
-  await mkdir(join(primary, ".timber", "bots"), { recursive: true });
-  await writeFile(join(primary, ".timber", "bots", "fixer.md"), VALID);
-  await git(primary, "worktree", "add", "-q", "-b", "feature", tree, "trunk");
-  const fork = (await git(primary, "rev-parse", "trunk")).trim();
-  return { bare, tree, fork };
-}
-
-/**
- * Push the feature branch and the merged trunk, and the pull request's head ref as
- * GitHub keeps it. Then the primary forgets the merge, so verify must fetch it.
- */
-async function publish(primary: string, bare: string, fork: string) {
-  await git(primary, "push", "-q", bare, "trunk", "feature");
-  await git(bare, "update-ref", "refs/pull/1/head", (await git(primary, "rev-parse", "feature")).trim());
-  await git(primary, "reset", "-q", "--hard", fork);
-  // Newer Git updates origin's tracking refs on a push to its URL, so trunk's goes back.
-  await git(primary, "update-ref", "refs/remotes/origin/trunk", fork);
-  for (const pseudo of ["ORIG_HEAD", "AUTO_MERGE"]) {
-    await execa("git", ["update-ref", "-d", pseudo], { cwd: primary, reject: false });
-  }
-  await git(primary, "reflog", "expire", "--expire=now", "--all");
-  await git(primary, "gc", "-q", "--prune=now");
-  // Git versions differ in the exit code for a missing object; any failure will do.
-  expect((await execa("git", ["cat-file", "-e", `${(await git(bare, "rev-parse", "trunk")).trim()}^{commit}`], { cwd: primary, reject: false })).exitCode)
-    .not.toBe(0);
-}
+const changed: File[] = [{ filename: "tracked.txt", status: "modified" }, { filename: "new.txt", status: "added" }];
 
 /** A GitHub double for pull request 1 of acme/widgets, recording every URL asked for. */
 function githubDouble(primary: string, bare: string, pull: Pull | null) {
@@ -106,18 +59,6 @@ function verify(primary: string, bare: string, pull: Pull | null, stands = githu
       { discoverRepository }, () => services);
     return { code, record: JSON.parse(stdout), stderr, asked: double.asked };
   };
-}
-
-const refs = async (primary: string) => ({ refs: await git(primary, "for-each-ref", "--format=%(refname) %(objectname)"),
-  fetchHead: existsSync(join(primary, ".git", "FETCH_HEAD")) ? await Bun.file(join(primary, ".git", "FETCH_HEAD")).text() : null });
-
-const changed: File[] = [{ filename: "tracked.txt", status: "modified" }, { filename: "new.txt", status: "added" }];
-
-async function change(tree: string) {
-  await writeFile(join(tree, "tracked.txt"), "changed\n");
-  await writeFile(join(tree, "new.txt"), "new\n");
-  await git(tree, "add", ".");
-  await commit(tree, "change");
 }
 
 test("a merge commit verifies, and verify changes no ref or FETCH_HEAD", async () => {
@@ -335,13 +276,14 @@ test("a missing or invalid bot fails before any GitHub request", async () => {
   });
 });
 
-test("an unknown worktree or a remote off github.com fails", async () => {
+test("an unknown worktree or a remote off github.com and bitbucket.org fails", async () => {
   await withRepository(async (primary, directory) => {
     const { bare } = await fixture(primary, directory);
     expect((await verify(primary, bare, null)("fixer", join(directory, "nowhere"))).record)
       .toMatchObject({ outcome: "failed", diagnostic: expect.stringContaining("No registered worktree") });
-    const bitbucket = await verify(primary, bare, null, "https://bitbucket.org/acme/widgets.git")();
-    expect(bitbucket).toMatchObject({ code: 1, asked: [], record: { outcome: "failed", diagnostic: expect.stringContaining("github.com only") } });
+    const elsewhere = await verify(primary, bare, null, "https://gitlab.com/acme/widgets.git")();
+    expect(elsewhere).toMatchObject({ code: 1, asked: [],
+      record: { outcome: "failed", diagnostic: expect.stringContaining("not a github.com or bitbucket.org repository") } });
   });
 });
 

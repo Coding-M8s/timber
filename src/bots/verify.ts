@@ -1,16 +1,17 @@
-import { execa } from "execa";
 import { knownSecrets, safeAppDiagnostic } from "../app-config/input";
 import { selectWorktree } from "../app-issue/read";
 import { baseRemote, NoRemote } from "../app-reviewers/read";
 import type { BaseAssociationRead } from "../git/base-metadata";
+import type { BitbucketRuntime } from "../bitbucket/client";
 import type { GithubRuntime } from "../github/client";
 import { listPullRequestFiles, listPullRequestsForHead, readPullRequestDetail } from "../github/pulls";
 import type { PullRequestDetail, PullRequestFile } from "../github/pulls";
-import { pullRequestRepositoryOfRemote, type GithubRepository, type RemoteReader } from "../github/repository";
-import { gitCommand } from "../platform/git-command";
+import { pullRequestRepositoryOfRemote, type GithubRepository, type PullRequestRepository, type RemoteReader } from "../github/repository";
 import type { Branch, RepositoryConfig, RepositoryContext, Worktree, WorktreeInventory } from "../types";
 import { botNameError } from "./file";
 import { loadBots } from "./load";
+import { lookupBitbucket } from "./verify-bitbucket";
+import { fetchObjects, git, VerifyFailure, type MergedCommits, type PullRequestLookup, type PullRequestNamed } from "./verify-git";
 
 export interface BotVerifyRecord {
   schemaVersion: 1;
@@ -21,8 +22,8 @@ export interface BotVerifyRecord {
 }
 
 /**
- * Local reads and the fetch are real Git; GitHub and the remote URL read are the seams.
- * `timeoutMs` bounds the sign-in and every GitHub request together.
+ * Local reads and the fetch are real Git; GitHub, Bitbucket and the remote URL read are the seams.
+ * `timeoutMs` bounds the sign-in and every request to the host together.
  */
 export interface BotVerifyServices {
   discoverRepository(cwd: string): Promise<RepositoryContext>;
@@ -33,22 +34,13 @@ export interface BotVerifyServices {
   readRemote?: RemoteReader;
   env: NodeJS.ProcessEnv;
   github: Omit<GithubRuntime, "timeoutMs">;
+  bitbucket: Omit<BitbucketRuntime, "timeoutMs">;
   timeoutMs: number;
 }
 
 export const defaultBotVerifyTimeoutMs = 30_000;
 
-class VerifyFailure extends Error {}
-
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
-
-/** Git with no prompts, no optional locks, and its own time limit. */
-function git(cwd: string, args: readonly string[], timeout = 30_000) {
-  return execa(gitCommand(), [...args], {
-    cwd, reject: false, stdin: "ignore", timeout, maxBuffer: 64 * 1024 * 1024, stripFinalNewline: true,
-    env: { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "false", SSH_ASKPASS: "false", GCM_INTERACTIVE: "Never" },
-  });
-}
 
 /** Where GitHub holds the worktree's branch: its upstream on github.com, otherwise the same name in the base repository. */
 async function headOf(repository: RepositoryContext, base: GithubRepository, branches: readonly Branch[], branch: string,
@@ -68,7 +60,8 @@ async function headOf(repository: RepositoryContext, base: GithubRepository, bra
  * so a concurrent `timber rebase` in any worktree reads what it fetched itself. The
  * merge commit is fetched by its object ID, so a base branch deleted since still works.
  */
-async function fetchCommits(cwd: string, remote: string, detail: PullRequestDetail): Promise<void> {
+async function fetchCommits(cwd: string, remote: string, detail: PullRequestDetail): Promise<MergedCommits> {
+  const commits = { merge: detail.mergeCommit!, head: detail.headSha, commits: detail.commits };
   const present = async () => {
     for (const commit of [detail.mergeCommit!, detail.headSha]) {
       if ((await git(cwd, ["cat-file", "-e", `${commit}^{commit}`])).exitCode !== 0) return false;
@@ -76,16 +69,15 @@ async function fetchCommits(cwd: string, remote: string, detail: PullRequestDeta
     return true;
   };
   // Objects never change, so commits already here need no network.
-  if (await present()) return;
-  const fetched = await git(cwd, ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "--no-tags", "--no-prune",
-    "--no-prune-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "--", remote,
-    detail.mergeCommit!, `refs/pull/${detail.number}/head`], 120_000);
+  if (await present()) return commits;
+  const fetched = await fetchObjects(cwd, remote, [detail.mergeCommit!, `refs/pull/${detail.number}/head`]);
   if (fetched.exitCode !== 0) {
     throw new VerifyFailure("Fetching the pull request's merge commit and head failed; the remote may no longer hold the merge commit, or check the remote, authentication and network access, then retry.");
   }
   if (!await present()) {
     throw new VerifyFailure("The fetched history does not hold the pull request's merge commit or head.");
   }
+  return commits;
 }
 
 /** Paths whose tree entry (mode and object) differs between two trees, with the Git status letter. */
@@ -115,24 +107,96 @@ function mismatches(files: readonly PullRequestFile[], found: Map<string, string
  * the merge commit's tree. The base before is the merge commit's first parent, or, for
  * a rebase merge of several commits, the commit that many steps back. The whole tree
  * must match, not only the changed paths: a rename on the base moves the pull
- * request's edit to a path GitHub never lists.
+ * request's edit to a path the host never lists.
  */
-async function provenByMerge(cwd: string, detail: PullRequestDetail): Promise<boolean> {
+async function provenByMerge(cwd: string, pulled: MergedCommits): Promise<boolean> {
   // A custom merge driver could return any content; an unreadable config is not absence of drivers.
   const drivers = await git(cwd, ["config", "--get-regexp", "^merge\\.(.*\\.driver|default)$"]);
   if (drivers.exitCode !== 1) return false;
-  const merge = detail.mergeCommit!;
+  const { merge } = pulled;
   const tree = await git(cwd, ["rev-parse", "--verify", "--quiet", `${merge}^{tree}`]);
   if (tree.exitCode !== 0 || !objectId.test(tree.stdout)) return false;
-  const candidates = [...new Set([`${merge}^1`, ...(detail.commits > 1 ? [`${merge}~${detail.commits}`] : [])])];
+  const candidates = [...new Set([`${merge}^1`, ...(pulled.commits > 1 ? [`${merge}~${pulled.commits}`] : [])])];
   for (const candidate of candidates) {
     const parent = await git(cwd, ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`]);
     if (parent.exitCode !== 0 || !objectId.test(parent.stdout)) continue;
     const merged = await git(cwd, ["-c", "merge.renormalize=false", "-c", "merge.renames=true", "-c", "merge.renameLimit=0",
-      "merge-tree", "--write-tree", "--no-messages", parent.stdout, detail.headSha]);
+      "merge-tree", "--write-tree", "--no-messages", parent.stdout, pulled.head]);
     if (merged.exitCode === 0 && merged.stdout === tree.stdout) return true;
   }
   return false;
+}
+
+interface GithubVerifyInput {
+  repository: RepositoryContext;
+  base: GithubRepository;
+  remote: string;
+  branch: string;
+  services: BotVerifyServices;
+  secrets: string[];
+  note(pullRequest: PullRequestNamed): void;
+}
+
+/** The worktree's pull request on GitHub, read within one deadline. */
+async function lookupGithub(input: GithubVerifyInput): Promise<PullRequestLookup> {
+  const { repository, base, services } = input;
+  // The login is read once, for every request, and hidden in every diagnostic.
+  let token: Promise<string> | undefined;
+  const controller = new AbortController();
+  const runtime: GithubRuntime = {
+    token: () => token ??= services.github.token(controller.signal).then(value => { if (value) input.secrets.push(value); return value; }, () => {
+      throw new VerifyFailure("No usable GitHub login. Sign in with gh auth login, or set GH_TOKEN or GITHUB_TOKEN to a valid token.");
+    }),
+    fetch: (url, init) => services.github.fetch(url, init),
+    timeoutMs: services.timeoutMs,
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // The race keeps the time limit even if a request ignores its abort signal.
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => { controller.abort(); reject(new VerifyFailure("GitHub did not answer in time; check connectivity and try again.")); },
+      services.timeoutMs);
+  });
+  deadline.catch(() => {});
+  const lookup = async (): Promise<PullRequestLookup> => {
+    const head = await headOf(repository, base, await services.listBranches(repository), input.branch, services.readRemote);
+    const listed = await listPullRequestsForHead(base, head.repository, head.branch, runtime);
+    // As the app's pull request card: an open one, otherwise the newest.
+    const chosen = listed.find(value => value.open) ?? listed[0];
+    if (chosen === undefined) return { kind: "none" };
+    const url = `https://github.com/${base.owner}/${base.name}/pull/${chosen.number}`;
+    if (chosen.open) return { kind: "open", number: chosen.number, url };
+    const read = await readPullRequestDetail(base, chosen.number, runtime);
+    const pullRequest = { number: read.number, url: read.url, mergeCommit: read.mergeCommit };
+    input.note(pullRequest);
+    if (!read.merged) return { kind: "open", number: read.number, url: read.url };
+    const files = await listPullRequestFiles(base, read.number, read.changedFiles, runtime);
+    return { kind: "merged", pullRequest, files, bring: cwd => fetchCommits(cwd, input.remote, read) };
+  };
+  try {
+    return await Promise.race([lookup(), deadline]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}
+
+/** The worktree's pull request, from the base repository's host. */
+async function lookupOn(base: PullRequestRepository, input: GithubVerifyInput): Promise<PullRequestLookup> {
+  if (base.host === "github") return lookupGithub(input);
+  const { services } = input;
+  return lookupBitbucket({ ...input, branches: await services.listBranches(input.repository), readRemote: services.readRemote,
+    bitbucket: services.bitbucket, timeoutMs: services.timeoutMs });
+}
+
+/** The pull request's host and repository, from the worktree's saved base remote. */
+async function baseOf(repository: RepositoryContext, config: RepositoryConfig, saved: BaseAssociationRead,
+  read: RemoteReader | undefined): Promise<{ remote: string; base: PullRequestRepository }> {
+  const remote = baseRemote(repository, config, saved);
+  try {
+    return { remote, base: await pullRequestRepositoryOfRemote(repository, remote, "base", false, read) };
+  } catch {
+    throw new VerifyFailure("The worktree's remote is not a github.com or bitbucket.org repository. Check its saved base, the remote setting or the origin fetch URL.");
+  }
 }
 
 /**
@@ -167,79 +231,46 @@ export async function verifyBotPullRequest(cwd: string, name: string, input: str
   const branch = tree.branch;
   const saved = await services.readBase(repository, { ...tree, pathExists: true, status: { kind: "unknown", reason: "not inspected" } });
   let remote: string;
-  let base: GithubRepository;
+  let base: PullRequestRepository;
   try {
-    remote = baseRemote(repository, config, saved);
-    const found = await pullRequestRepositoryOfRemote(repository, remote, "base", false, services.readRemote);
-    if (found.host !== "github") throw new VerifyFailure("The worktree's remote is on Bitbucket; Timber verifies merged pull requests on github.com only.");
-    base = { owner: found.owner, name: found.name };
+    ({ remote, base } = await baseOf(repository, config, saved, services.readRemote));
   } catch (error) {
-    return failed(error instanceof NoRemote || error instanceof VerifyFailure ? error
-      : new Error("The worktree's remote is not a github.com repository. Check its saved base, the remote setting or the origin fetch URL."), "");
+    return failed(error instanceof NoRemote || error instanceof VerifyFailure ? error : new Error("Cannot read the worktree's base remote."), "");
   }
 
-  // The login is read once, for every request, and hidden in every diagnostic.
-  let token: Promise<string> | undefined;
-  const controller = new AbortController();
-  const runtime: GithubRuntime = {
-    token: () => token ??= services.github.token(controller.signal).then(value => { if (value) secrets.push(value); return value; }, () => {
-      throw new VerifyFailure("No usable GitHub login. Sign in with gh auth login, or set GH_TOKEN or GITHUB_TOKEN to a valid token.");
-    }),
-    fetch: (url, init) => services.github.fetch(url, init),
-    timeoutMs: services.timeoutMs,
-  };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  // The race keeps the time limit even if a request ignores its abort signal.
-  const deadline = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => { controller.abort(); reject(new VerifyFailure("GitHub did not answer in time; check connectivity and try again.")); },
-      services.timeoutMs);
-  });
-  deadline.catch(() => {});
-  let detail: PullRequestDetail;
-  let files: PullRequestFile[] = [];
+  let answer: PullRequestLookup;
   // The pull request once read, so a later failure still names it.
-  let known: BotVerifyRecord["pullRequest"] = null;
+  let known: PullRequestNamed | null = null;
+  const note = (pullRequest: PullRequestNamed) => { known = pullRequest; };
   try {
-    const lookup = async () => {
-      const head = await headOf(repository, base, await services.listBranches(repository), branch, services.readRemote);
-      const listed = await listPullRequestsForHead(base, head.repository, head.branch, runtime);
-      // As the app's pull request card: an open one, otherwise the newest.
-      const chosen = listed.find(value => value.open) ?? listed[0];
-      if (chosen === undefined) return { kind: "none" } as const;
-      const url = `https://github.com/${base.owner}/${base.name}/pull/${chosen.number}`;
-      if (chosen.open) return { kind: "open", number: chosen.number, url } as const;
-      const read = await readPullRequestDetail(base, chosen.number, runtime);
-      known = { number: read.number, url: read.url, mergeCommit: read.mergeCommit };
-      if (!read.merged) return { kind: "open", number: read.number, url: read.url } as const;
-      return { kind: "merged", detail: read, files: await listPullRequestFiles(base, read.number, read.changedFiles, runtime) } as const;
-    };
     // Entries change only here, so a request still settling after the deadline cannot alter the record.
-    const answer = await Promise.race([lookup(), deadline]);
-    if (answer.kind === "none") return { ...record, outcome: "not-merged" };
-    if (answer.kind === "open") {
-      return { ...record, outcome: "not-merged", pullRequest: { number: answer.number, url: answer.url, mergeCommit: null } };
-    }
-    detail = answer.detail;
-    files = answer.files;
-    record.pullRequest = { number: detail.number, url: detail.url, mergeCommit: detail.mergeCommit };
+    answer = await lookupOn(base, { repository, base: { owner: base.owner, name: base.name }, remote, branch, services, secrets, note });
   } catch (error) {
     record.pullRequest = known;
-    return failed(error, "The pull request could not be read from GitHub; try again later.");
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
+    return failed(error, `The pull request could not be read from ${base.host === "github" ? "GitHub" : "Bitbucket"}; try again later.`);
   }
-
-  const at = repository.currentWorktreeRoot;
+  if (answer.kind === "none") return { ...record, outcome: "not-merged" };
+  if (answer.kind === "open") {
+    return { ...record, outcome: "not-merged", pullRequest: { number: answer.number, url: answer.url, mergeCommit: null } };
+  }
+  record.pullRequest = answer.pullRequest;
   try {
-    await fetchCommits(at, remote, detail);
-    const literal = mismatches(files, await differences(at, detail.headSha, detail.mergeCommit!));
-    if (literal.length === 0) return { ...record, outcome: "verified" };
-    // The head alone misses base changes merged in beside the pull request's, such as
-    // other lines of the same file. Only a clean merge whose whole tree the merge commit matches proves those.
-    if (await provenByMerge(at, detail)) return { ...record, outcome: "verified" };
-    return { ...record, outcome: "mismatch", mismatched: literal };
+    return await checkMerged(repository.currentWorktreeRoot, answer, record);
   } catch (error) {
     return failed(error instanceof VerifyFailure ? error : new Error("Git could not check the merged pull request."), "");
   }
+}
+
+/** Bring both commits in and compare them; `record` names the pull request. */
+async function checkMerged(at: string, answer: Extract<PullRequestLookup, { kind: "merged" }>,
+  record: BotVerifyRecord): Promise<BotVerifyRecord> {
+  const pulled = await answer.bring(at);
+  // Bitbucket names the merge commit by 12 characters; the record gives it in full once found.
+  record.pullRequest = { ...answer.pullRequest, mergeCommit: pulled.merge };
+  const literal = mismatches(answer.files, await differences(at, pulled.head, pulled.merge));
+  if (literal.length === 0) return { ...record, outcome: "verified" };
+  // The head alone misses base changes merged in beside the pull request's, such as
+  // other lines of the same file. Only a clean merge whose whole tree the merge commit matches proves those.
+  if (await provenByMerge(at, pulled)) return { ...record, outcome: "verified" };
+  return { ...record, outcome: "mismatch", mismatched: literal };
 }

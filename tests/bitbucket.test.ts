@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BitbucketAccountRefused, readBitbucketAccount } from "../src/bitbucket/account";
 import { readBitbucketLogin } from "../src/bitbucket/auth";
-import type { BitbucketRuntime } from "../src/bitbucket/client";
+import { apiRoute, bitbucketRequest, type BitbucketRuntime } from "../src/bitbucket/client";
 import { loadSavedBitbucketLogin, readBitbucketCredentialStore, withBitbucketCredentialSave } from "../src/bitbucket/credentials";
 import { readBitbucketPullRequests } from "../src/bitbucket/pull-requests";
 import { findOpenBitbucketPullRequest } from "../src/bitbucket/pulls";
@@ -147,4 +147,32 @@ test("the signed-in Bitbucket account is read by account ID; a 403 names the rea
   expect((refused as BitbucketAccountRefused).status).toBe(403);
   expect((refused as Error).message).toBe("The Bitbucket API token cannot read your account; give it the read:user:bitbucket scope.");
   await expect(readBitbucketAccount(runtime(() => Response.json({ account_id: "" })))).rejects.toThrow("Bitbucket returned an account Timber could not read.");
+});
+
+test("apiRoute takes only repository paths on the fixed Bitbucket API", () => {
+  expect(apiRoute("https://api.bitbucket.org/2.0/repositories/acme/widgets/diffstat/x?page=2"))
+    .toBe("/repositories/acme/widgets/diffstat/x?page=2");
+  for (const url of ["http://api.bitbucket.org/2.0/repositories/a/b", "https://api.bitbucket.org.example.invalid/2.0/repositories/a/b",
+    "https://user:pass@api.bitbucket.org/2.0/repositories/a/b", "https://api.bitbucket.org/2.0/user",
+    "https://api.bitbucket.org/2.0/repositories/../user", "https://api.bitbucket.org/2.0/repositories/%2e%2e/user",
+    "https://example.invalid/2.0/repositories/a/b", "not a url"]) {
+    expect(apiRoute(url)).toBeNull();
+  }
+});
+
+test("a followed redirect is taken once, and only for a GET", async () => {
+  const asked: { url: string; redirect: RequestRedirect | undefined }[] = [];
+  const runtime: BitbucketRuntime = {
+    login: async () => ({ email: "dev@example.invalid", token: "token" }), timeoutMs: 5_000,
+    fetch: async (url, init) => {
+      asked.push({ url, redirect: init.redirect });
+      return new Response(null, { status: 302, headers: { location: `${url}x` } });
+    },
+  };
+  const options = { timeout: "late", malformed: () => new Error("bad"), rejected: (code: number) => new Error(`rejected ${code}`), follow: apiRoute };
+  await expect(bitbucketRequest("/repositories/a/b", runtime, body => body, options)).rejects.toThrow("rejected 0");
+  expect(asked.map(value => value.url)).toEqual(["https://api.bitbucket.org/2.0/repositories/a/b", "https://api.bitbucket.org/2.0/repositories/a/bx"]);
+  asked.length = 0;
+  await expect(bitbucketRequest("/repositories/a/b", runtime, body => body, { ...options, method: "POST", body: {} })).rejects.toThrow();
+  expect(asked).toEqual([{ url: "https://api.bitbucket.org/2.0/repositories/a/b", redirect: "error" }]);
 });

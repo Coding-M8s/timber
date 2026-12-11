@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { bitbucketRequest, type BitbucketRuntime } from "./client";
+import { apiRoute, bitbucketRequest, type BitbucketRuntime } from "./client";
 import { fullName, path, quoted, sameName } from "./pulls";
 import type { BitbucketRepository } from "./repository";
 import { PullRequestLookupFailure } from "../github/pull-requests";
@@ -34,6 +34,8 @@ const pullRequestSchema = z.object({
     // Kept loose and checked in summary(): one odd head commit must not fail the whole page.
     commit: z.object({ hash: z.unknown() }).nullable().optional(),
   }),
+  // Kept loose like the head commit: only a merged pull request's is read.
+  merge_commit: z.object({ hash: z.unknown() }).nullable().optional(),
   destination: z.object({ branch: z.object({ name: z.string().min(1) }) }),
   author: z.object({ uuid: z.string().nullable().optional(), account_id: z.string().nullable().optional() }).nullable().optional(),
   // Kept loose: each participant is checked on its own, so one unreadable entry leaves the rest listed.
@@ -70,10 +72,8 @@ const statusPageSchema = z.object({ values: z.array(z.unknown()) });
  * it is plain lower-case hex of at least that length, so it can never be read as a ref
  * name and a prefix match stays unlikely to hit another commit.
  */
-const headCommit = (node: PullRequestNode): string | null => {
-  const hash = node.source.commit?.hash;
-  return typeof hash === "string" && /^[0-9a-f]{12,64}$/u.test(hash) ? hash : null;
-};
+const commitHash = (hash: unknown): string | null => typeof hash === "string" && /^[0-9a-f]{12,64}$/u.test(hash) ? hash : null;
+const headCommit = (node: PullRequestNode): string | null => commitHash(node.source.commit?.hash);
 
 const link = (url: string | null | undefined) => typeof url === "string" && url.startsWith("https://") ? url : null;
 
@@ -91,16 +91,20 @@ function rejected(code: number): Error {
     return new PullRequestLookupFailure("failed", "Bitbucket repository is missing or inaccessible to the signed-in account.");
   }
   return new PullRequestLookupFailure("failed", code === 0
-    ? "Bitbucket redirected the request; Timber does not follow redirects."
+    ? "Bitbucket redirected the request somewhere Timber does not follow."
     : `Bitbucket request failed with status ${code}; try again later.`);
 }
 
-/** One GET; a failure that is not Bitbucket's answer means Bitbucket was not reached in time. */
-export async function get<T>(route: string, runtime: BitbucketRuntime, signal: AbortSignal, validate: (body: unknown) => T): Promise<T> {
+/**
+ * One GET; a failure that is not Bitbucket's answer means Bitbucket was not reached in time.
+ * With `follow`, one redirect to another repository API path is followed.
+ */
+export async function get<T>(route: string, runtime: BitbucketRuntime, signal: AbortSignal, validate: (body: unknown) => T,
+  follow = false): Promise<T> {
   try {
     return await bitbucketRequest(route, runtime, validate, {
       timeout: "Bitbucket did not answer in time; check connectivity and try again.",
-      malformed: invalid, rejected, signal,
+      malformed: invalid, rejected, signal, ...(follow ? { follow: apiRoute } : {}),
     });
   } catch (error) {
     if (error instanceof PullRequestLookupFailure) throw error;
@@ -129,7 +133,7 @@ async function list(base: BitbucketRepository, heads: readonly BitbucketHead[], 
   const branches = heads.map(head => `(source.branch.name = ${quoted(head.branch)} AND source.repository.full_name = ${
     quoted(fullName(head.repository).toLowerCase())})`).join(" OR ");
   const query = new URLSearchParams({ q: `(${state}) AND (${branches})`, sort: "-created_on",
-    pagelen: String(pullRequestsPerPage), fields: "+values.participants,+values.source.commit.hash" });
+    pagelen: String(pullRequestsPerPage), fields: "+values.participants,+values.source.commit.hash,+values.merge_commit.hash" });
   const page = await get(`${path(base)}/pullrequests?${query}`, runtime, signal, body => parsed(pageSchema, body));
   // The filter is checked here too, not trusted.
   return { nodes: page.values.filter(node => states.includes(node.state)), more: typeof page.next === "string" && page.next !== "" };
@@ -227,7 +231,7 @@ function summary(base: BitbucketRepository, node: PullRequestNode, read: PullReq
   const { reviewers: listed, reviewersComplete, review } = reviewers(node);
   return {
     number: node.id,
-    url: `https://bitbucket.org/${encodeURIComponent(base.owner)}/${encodeURIComponent(base.name)}/pull-requests/${node.id}`,
+    url: browseUrl(base, node.id),
     title: node.title,
     state: node.state === "OPEN" ? (node.draft === true ? "draft" : "open") : node.state === "MERGED" ? "merged" : "closed",
     baseBranch: node.destination.branch.name,
@@ -238,6 +242,43 @@ function summary(base: BitbucketRepository, node: PullRequestNode, read: PullReq
     viewerIsAuthor: null,
     headCommit: headCommit(node),
   };
+}
+
+/** Per head, its open pull request, otherwise its newest merged, declined or superseded one. */
+async function choose(base: BitbucketRepository, heads: readonly BitbucketHead[], runtime: BitbucketRuntime,
+  signal: AbortSignal): Promise<(PullRequestNode | null)[]> {
+  const open = await newestPerHead(base, heads, ["OPEN"], runtime, signal);
+  // Only branches without an open pull request need the others.
+  const rest = heads.filter((_head, index) => open[index] === null);
+  const closed = rest.length === 0 ? [] : await newestPerHead(base, rest, closedStates, runtime, signal);
+  let next = 0;
+  return open.map(node => node ?? closed[next++] ?? null);
+}
+
+const browseUrl = (base: BitbucketRepository, id: number) =>
+  `https://bitbucket.org/${encodeURIComponent(base.owner)}/${encodeURIComponent(base.name)}/pull-requests/${id}`;
+
+/** A pull request as a merge check needs it; hashes may be abbreviated to 12 characters. */
+interface BitbucketPullRequestState {
+  id: number;
+  url: string;
+  state: string;
+  /** Null unless Bitbucket names it as plain hex. */
+  mergeCommit: string | null;
+  headCommit: string | null;
+  destination: string;
+}
+
+/**
+ * The pull request of one head branch, as the app's card picks it: an open one,
+ * otherwise the newest merged, declined or superseded one. Reads no build statuses.
+ */
+export async function findBitbucketPullRequest(base: BitbucketRepository, head: BitbucketHead, runtime: BitbucketRuntime,
+  signal: AbortSignal): Promise<BitbucketPullRequestState | null> {
+  const [node] = await choose(base, [head], runtime, signal);
+  if (!node) return null;
+  return { id: node.id, url: browseUrl(base, node.id), state: node.state, mergeCommit: commitHash(node.merge_commit?.hash),
+    headCommit: headCommit(node), destination: node.destination.branch.name };
 }
 
 async function inBatches<T, R>(items: readonly T[], size: number, run: (item: T) => Promise<R>): Promise<R[]> {
@@ -261,14 +302,7 @@ export async function readBitbucketPullRequests(base: BitbucketRepository, heads
   runtime: BitbucketRuntime, signal: AbortSignal): Promise<(PullRequestSummary | null)[]> {
   const chunks: BitbucketHead[][] = [];
   for (let index = 0; index < heads.length; index += chunkSize) chunks.push(heads.slice(index, index + chunkSize));
-  const chosen = (await Promise.all(chunks.map(async chunk => {
-    const open = await newestPerHead(base, chunk, ["OPEN"], runtime, signal);
-    // Only branches without an open pull request need the others.
-    const rest = chunk.filter((_head, index) => open[index] === null);
-    const closed = rest.length === 0 ? [] : await newestPerHead(base, rest, closedStates, runtime, signal);
-    let next = 0;
-    return open.map(node => node ?? closed[next++] ?? null);
-  }))).flat();
+  const chosen = (await Promise.all(chunks.map(chunk => choose(base, chunk, runtime, signal)))).flat();
   const none: PullRequestSummary["checks"] = { summary: "none", runs: [] };
   return inBatches(chosen, statusConcurrency, async node => node === null ? null
     : summary(base, node, node.state === "OPEN" ? await checks(base, node.id, runtime, signal) : none));
