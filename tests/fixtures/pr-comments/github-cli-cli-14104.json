@@ -1,0 +1,231 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "comments": {
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          },
+          "nodes": [
+            {
+              "id": "IC_kwDODKw3uc8AAAABRQFS4w",
+              "author": {
+                "login": "reviewer-b"
+              },
+              "body": "General comment 7: recorded shape, made-up text.",
+              "createdAt": "2026-08-28T12:47:27Z",
+              "updatedAt": "2026-08-28T12:47:27Z"
+            }
+          ]
+        },
+        "reviews": {
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          },
+          "nodes": [
+            {
+              "id": "PRR_kwDODKw3uc8AAAABIyK8Jw",
+              "author": {
+                "login": "reviewer-a"
+              },
+              "body": "Review 8: recorded shape, made-up text.",
+              "createdAt": "2026-08-07T15:57:39Z",
+              "updatedAt": "2026-08-07T15:57:39Z",
+              "state": "COMMENTED"
+            },
+            {
+              "id": "PRR_kwDODKw3uc8AAAABIzAvFg",
+              "author": {
+                "login": "reviewer-d"
+              },
+              "body": "",
+              "createdAt": "2026-08-07T17:54:53Z",
+              "updatedAt": "2026-08-07T18:26:49Z",
+              "state": "COMMENTED"
+            },
+            {
+              "id": "PRR_kwDODKw3uc8AAAABI9yo1g",
+              "author": {
+                "login": "reviewer-b"
+              },
+              "body": "Review 9: recorded shape, made-up text.",
+              "createdAt": "2026-08-10T12:21:28Z",
+              "updatedAt": "2026-08-14T14:33:07Z",
+              "state": "CHANGES_REQUESTED"
+            }
+          ]
+        },
+        "reviewThreads": {
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          },
+          "nodes": [
+            {
+              "isResolved": false,
+              "diffSide": "RIGHT",
+              "subjectType": "LINE",
+              "comments": {
+                "pageInfo": {
+                  "hasNextPage": false
+                },
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7evtJk",
+                    "author": {
+                      "login": "reviewer-a"
+                    },
+                    "body": "Inline comment 1: recorded shape, made-up text.",
+                    "createdAt": "2026-08-07T15:57:39Z",
+                    "updatedAt": "2026-08-07T15:57:39Z",
+                    "state": "SUBMITTED",
+                    "path": "pkg/cmd/api/http.go",
+                    "replyTo": null,
+                    "originalCommit": {
+                      "oid": "9869df6e5acdab29cecbaae887f57afb51d7c3cf"
+                    },
+                    "line": 163,
+                    "originalLine": 161,
+                    "outdated": false
+                  },
+                  {
+                    "id": "PRRC_kwDODKw3uc7hEHGt",
+                    "author": {
+                      "login": "reviewer-b"
+                    },
+                    "body": "Inline comment 2: recorded shape, made-up text.",
+                    "createdAt": "2026-08-13T13:52:57Z",
+                    "updatedAt": "2026-08-14T14:33:07Z",
+                    "state": "SUBMITTED",
+                    "path": "pkg/cmd/api/http.go",
+                    "replyTo": {
+                      "id": "PRRC_kwDODKw3uc7evtJk"
+                    },
+                    "originalCommit": {
+                      "oid": "9869df6e5acdab29cecbaae887f57afb51d7c3cf"
+                    },
+                    "line": 163,
+                    "originalLine": 161,
+                    "outdated": false
+                  }
+                ]
+              }
+            },
+            {
+              "isResolved": true,
+              "diffSide": "RIGHT",
+              "subjectType": "LINE",
+              "comments": {
+                "pageInfo": {
+                  "hasNextPage": false
+                },
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7fe2Ul",
+                    "author": {
+                      "login": "reviewer-b"
+                    },
+                    "body": "Inline comment 3: recorded shape, made-up text.",
+                    "createdAt": "2026-08-10T12:21:28Z",
+                    "updatedAt": "2026-08-14T14:33:07Z",
+                    "state": "SUBMITTED",
+                    "path": "internal/config/config.go",
+                    "replyTo": null,
+                    "originalCommit": {
+                      "oid": "9869df6e5acdab29cecbaae887f57afb51d7c3cf"
+                    },
+                    "line": null,
+                    "originalLine": 361,
+                    "outdated": true
+                  },
+                  {
+                    "id": "PRRC_kwDODKw3uc7mwQMc",
+                    "author": {
+                      "login": "reviewer-b"
+                    },
+                    "body": "Inline comment 4: recorded shape, made-up text.",
+                    "createdAt": "2026-08-27T11:49:32Z",
+                    "updatedAt": "2026-08-27T11:49:32Z",
+                    "state": "SUBMITTED",
+                    "path": "internal/config/config.go",
+                    "replyTo": {
+                      "id": "PRRC_kwDODKw3uc7fe2Ul"
+                    },
+                    "originalCommit": {
+                      "oid": "9869df6e5acdab29cecbaae887f57afb51d7c3cf"
+                    },
+                    "line": null,
+                    "originalLine": 361,
+                    "outdated": true
+                  }
+                ]
+              }
+            },
+            {
+              "isResolved": false,
+              "diffSide": "LEFT",
+              "subjectType": "LINE",
+              "comments": {
+                "pageInfo": {
+                  "hasNextPage": false
+                },
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7hfAho",
+                    "author": {
+                      "login": "reviewer-b"
+                    },
+                    "body": "Inline comment 5: recorded shape, made-up text.",
+                    "createdAt": "2026-08-14T10:39:07Z",
+                    "updatedAt": "2026-08-14T14:33:07Z",
+                    "state": "SUBMITTED",
+                    "path": "pkg/cmd/auth/shared/oauth_scopes.go",
+                    "replyTo": null,
+                    "originalCommit": {
+                      "oid": "9869df6e5acdab29cecbaae887f57afb51d7c3cf"
+                    },
+                    "line": 33,
+                    "originalLine": 33,
+                    "outdated": false
+                  }
+                ]
+              }
+            },
+            {
+              "isResolved": false,
+              "diffSide": "RIGHT",
+              "subjectType": "FILE",
+              "comments": {
+                "pageInfo": {
+                  "hasNextPage": false
+                },
+                "nodes": [
+                  {
+                    "id": "PRRC_kwDODKw3uc7nSiAd",
+                    "author": {
+                      "login": "reviewer-c"
+                    },
+                    "body": "Inline comment 6: recorded shape, made-up text.",
+                    "createdAt": "2026-08-28T11:59:43Z",
+                    "updatedAt": "2026-08-28T12:45:00Z",
+                    "state": "SUBMITTED",
+                    "path": "acceptance/scriptfilter_unit_test.go",
+                    "replyTo": null,
+                    "originalCommit": {
+                      "oid": "c8ed76f35a68da2445fda2d583184fd1d7e83645"
+                    },
+                    "line": null,
+                    "originalLine": null,
+                    "outdated": false
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -52,9 +52,20 @@ export interface AppPullRequestServices {
 
 export const defaultPullRequestTimeoutMs = 15_000;
 
-const notSupported = "The selected remote is not a github.com or bitbucket.org repository. Pull requests are read from github.com and bitbucket.org only; check the remote setting or the origin fetch URL.";
+export const notSupported = "The selected remote is not a github.com or bitbucket.org repository. Pull requests are read from github.com and bitbucket.org only; check the remote setting or the origin fetch URL.";
 
-const hostName = { github: "GitHub", bitbucket: "Bitbucket" } as const;
+export const hostName = { github: "GitHub", bitbucket: "Bitbucket" } as const;
+
+/**
+ * The github.com or bitbucket.org repository of the configured `remote`, or `origin`
+ * when none is configured; null when there is none or it is on another host.
+ */
+export async function selectedPullRequestRepository(repository: RepositoryContext,
+  config: RepositoryConfig): Promise<PullRequestRepository | null> {
+  const remote = config.remote ?? (repository.remotes.some(value => value.name === "origin") ? "origin" : null);
+  if (remote === null) return null;
+  return pullRequestRepositoryOfRemote(repository, remote, "selected").then(value => value, () => null);
+}
 
 /** A branch on the host: the repository that holds it and its name there. */
 interface Head { owner: string; name: string; branch: string }
@@ -149,12 +160,8 @@ export async function readAppPullRequests(cwd: string, services: AppPullRequestS
     for (const entry of named) Object.assign(entry, { outcome: "failed", reason, diagnostic });
   };
   if (named.length === 0) return record;
-  const remote = config.remote ?? (repository.remotes.some(value => value.name === "origin") ? "origin" : null);
-  let base: PullRequestRepository;
-  try {
-    if (remote === null) throw new Error("No remote selected.");
-    base = await pullRequestRepositoryOfRemote(repository, remote, "selected");
-  } catch {
+  const base = await selectedPullRequestRepository(repository, config);
+  if (base === null) {
     fail("not-github", notSupported);
     return record;
   }

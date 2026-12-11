@@ -956,8 +956,8 @@ run in any worktree of the repository:
 timber __app-pr
 ```
 
-It takes no arguments. It prints one JSON object plus newline to stdout and
-exits 0, or 1 when the repository could not be read or any lookup failed; the
+Without an action it takes no arguments or options. It prints one JSON object
+plus newline to stdout and exits 0, or 1 when the repository could not be read or any lookup failed; the
 record is printed in both cases. It never prompts (run it with stdin closed),
 never writes files, never fetches or changes a ref, and never acts on a pull
 request. One call answers for every worktree, so an app can refresh on an
@@ -1115,8 +1115,143 @@ On Bitbucket Cloud the fields are filled as follows:
   rate-limited refresh fails every entry. Refresh Bitbucket repositories no
   more than once a minute.
 
-Other hosts, Bitbucket Data Center, review comments and pull request actions
-are not part of this interface.
+Other hosts, Bitbucket Data Center and pull request actions are not part of
+this interface. Review comments are read with
+[`__app-pr comments`](#pull-request-comments-for-app-consumers-experimental-v1).
+
+## Pull request comments for app consumers (experimental v1)
+
+An app can show the review comments on a branch's open pull request on GitHub
+or Bitbucket Cloud, placed on their lines in the diff, with one hidden,
+read-only command run in the repository's primary checkout (any worktree of
+the repository works):
+
+```sh
+timber __app-pr comments --branch <branch> --json
+```
+
+`<branch>` is the local branch name. Both options are required. A missing
+option, an unknown action, or options without an action are usage errors:
+exit 1, a message on stderr, and no record. A Timber older than this command
+rejects it the same way, so an app should treat a missing record as "not
+available". Otherwise Timber prints one JSON object plus newline to stdout and
+exits 0 when the outcome is `found` or `none`, or 1 when it is `failed`; the
+record is printed in all three cases and `outcome` with `reason` tells them
+apart. It never prompts (run it with stdin closed), never writes files, never
+fetches or changes a ref, and never acts on the pull request. The network
+part, reading the login and every request to the host together, stops after
+15 seconds.
+
+```ts
+type PullRequestCommentsRecord = {
+  schemaVersion: 1;
+  branch: string;             // as passed with --branch
+  pullRequestRepository: { host: "github" | "bitbucket"; owner: string; name: string } | null;
+                              // as in __app-pr; null when the repository or its remote could not be used
+  outcome: "found" | "none" | "failed";
+  reason: "offline" | "sign-in-needed" | "not-github" | "failed" | null; // non-null only when failed
+  diagnostic: string | null;  // terminal-safe failure text, not a stable code; non-null only when failed
+  pullRequest: {              // non-null only when found
+    number: number;
+    url: string;
+    state: "open" | "draft";
+    headCommit: string | null; // as in __app-pr; on Bitbucket often 12 hex characters
+  } | null;
+  complete: boolean;          // false when the host had more comments than Timber reads in one call,
+                              // or GitHub answered with errors; true for none and failed
+  comments: Comment[];        // oldest first; empty unless found
+};
+
+type Comment = {
+  id: string;                 // opaque, unique within the pull request
+  replyTo: string | null;     // id of the comment this answers, which may itself be a reply; null for a thread's first comment
+  author: string | null;      // GitHub login or Bitbucket display name; null when the account is gone
+  createdAt: string;          // ISO 8601, as the host gives it
+  updatedAt: string;
+  body: string;               // the text as the host stores it: GitHub Markdown or Bitbucket raw markup; empty when deleted
+  deleted: boolean;           // Bitbucket keeps deleted comments that have replies; GitHub drops them
+  path: string | null;        // null: a general comment on the pull request
+  newLine: number | null;     // line in the pull request's current diff, new side (added and context lines)
+  oldLine: number | null;     // line in the pull request's current diff, old side (removed lines)
+  originalNewLine: number | null; // the same, in the diff of `commit`
+  originalOldLine: number | null;
+  commit: string | null;      // the commit the original lines refer to (see each host); null for a general comment
+  outdated: boolean;          // the host marks it outdated: the code it was written on has changed
+  resolved: boolean | null;   // the thread is resolved; null where the host has no resolution for it
+};
+```
+
+- `none` means the branch has no open or draft pull request, including when
+  its only pull requests are merged or closed. The pull request is found as
+  `__app-pr` finds it: the branch's upstream when it tracks a remote on the
+  same host, otherwise the same branch name in the selected repository.
+- A comment with no `path` is a general comment. A comment with a `path` but
+  no line in either pair is a comment on the whole file.
+- Place a comment in the diff by `newLine` or `oldLine` only. At most one of
+  them is set. When both are null and the comment has a path, the host does
+  not place it in the current diff, usually because it is `outdated`: show it
+  with its file, and use `originalNewLine`, `originalOldLine` and `commit` to
+  say where it was.
+- `resolved` covers a whole thread: every comment in it, replies included, has
+  the value of the thread.
+- Failures use the reasons of `__app-pr`: `sign-in-needed` means no usable
+  login or a rejected one; `offline` means the host could not be reached or
+  did not answer in time; `not-github` means the selected remote is on neither
+  github.com nor bitbucket.org, and Timber read no login and contacted
+  nothing; `failed` covers denied access, rate limits, a missing or
+  inaccessible repository or pull request, invalid responses, and a
+  repository Timber could not read. A failure after the pull request was
+  found still reports no comments. Timber never retries on its own.
+- Tokens, the Bitbucket email and the text of a host's error response never
+  appear in stdout, stderr or diagnostics. The logins are those of `__app-pr`.
+- Bodies, author names and paths are text from the host. Display them as
+  untrusted text; do not render them as trusted markup or pass them to a shell.
+
+On GitHub:
+
+- `comments` lists the pull request's general comments, each submitted review
+  with a non-empty summary (as a general comment with `resolved: null`), and
+  each submitted review comment. Pending reviews and their comments are left
+  out. `id` and `replyTo` are GraphQL node IDs.
+- `author` is the login rather than the profile name, which is often empty.
+- `newLine` or `oldLine` is GitHub's current `line` on the thread's side:
+  `RIGHT` (added and context lines) fills `newLine`, `LEFT` (removed lines,
+  or a context line commented on its old side) fills `oldLine`. GitHub gives no current line for an outdated comment. The
+  original pair is GitHub's `originalLine` on the same side, and `commit` is
+  the comment's original commit. A multi-line comment reports its last line.
+- `outdated` and `resolved` are GitHub's own flags; general comments and
+  review summaries are never outdated and have `resolved: null`.
+- Timber reads up to 100 items per page and at most 10 pages of general
+  comments, reviews and review threads, and 100 comments per thread.
+  `complete` is false past either limit, and when GitHub answers with errors
+  beside the data, since some comments may then be missing.
+
+On Bitbucket Cloud:
+
+- `comments` lists every comment on the pull request, including deleted ones
+  so their replies keep a parent. Drafts (`pending`) are left out. `id` and
+  `replyTo` are Bitbucket comment IDs as strings, and replies may answer
+  replies.
+- `author` is the display name, which is not unique.
+- `inline.to` is the new-side line and `inline.from` the old-side line; a
+  comment with neither is on the whole file, and one with both is placed on
+  the new side. They fill the original pair, and `commit` is Bitbucket's
+  `src_rev`, abbreviated to 12 hex characters: the source commit the lines
+  refer to. Bitbucket does not report the commit a comment was written on. In
+  recorded answers it moves a live comment to the latest source commit and
+  leaves an outdated one on the commit it was written on, but it does not
+  document when it moves them. So Timber fills `newLine` or `oldLine` only
+  when the comment is not outdated and `commit` is the pull request's
+  `headCommit` (compared by prefix); otherwise only the original pair is set.
+- A line Bitbucket reports as zero or negative is treated as absent.
+- `outdated` is Bitbucket's `inline.outdated`, which it returns only when asked
+  for by name; Timber asks for it.
+- `resolved` is true when the thread's first comment carries a resolution.
+  Bitbucket can resolve general comments too, so it is never null there.
+- Timber reads pages of 100 comments by number, at most 10, and never follows
+  a URL from Bitbucket. `complete` is false when more remain. Each call costs
+  the requests of `__app-pr` for one branch plus one per page; see the rate
+  limit note above.
 
 ## Reviewers for app consumers (experimental v1)
 

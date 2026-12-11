@@ -4,6 +4,7 @@ import { defaultIssueTimeoutMs, defaultTrackerRuntime } from "../app-issue/read"
 import { defaultUpdateTimeoutMs } from "../app-issue-update/read";
 import type { AppIssuesServices } from "../app-issues/read";
 import { defaultReviewerRuntimes } from "../app-reviewers/read";
+import { repositoryReads } from "./app-pr";
 import { checkBot } from "../bots/check";
 import { takeBot, type BotTakeServices } from "../bots/take";
 import { defaultBotVerifyTimeoutMs, verifyBotPullRequest, type BotVerifyServices } from "../bots/verify";
@@ -36,10 +37,7 @@ export const defaultAppBotServices = (env: NodeJS.ProcessEnv = process.env): App
 });
 
 export const defaultBotVerifyServices = (env: NodeJS.ProcessEnv = process.env): BotVerifyServices => ({
-  discoverRepository: cwd => discoverRepository(cwd),
-  loadConfig: repository => loadRepositoryConfig(repository, env),
-  listWorktreeInventory: repository => listWorktreeInventory(repository),
-  listBranches: repository => listBranches(repository),
+  ...repositoryReads(env),
   readBase: (repository, tree) => readBaseAssociation(repository, tree),
   env, github: defaultReviewerRuntimes(env).github, timeoutMs: defaultBotVerifyTimeoutMs,
 });
