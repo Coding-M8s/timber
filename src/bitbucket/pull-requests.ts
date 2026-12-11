@@ -96,7 +96,7 @@ function rejected(code: number): Error {
 }
 
 /** One GET; a failure that is not Bitbucket's answer means Bitbucket was not reached in time. */
-async function get<T>(route: string, runtime: BitbucketRuntime, signal: AbortSignal, validate: (body: unknown) => T): Promise<T> {
+export async function get<T>(route: string, runtime: BitbucketRuntime, signal: AbortSignal, validate: (body: unknown) => T): Promise<T> {
   try {
     return await bitbucketRequest(route, runtime, validate, {
       timeout: "Bitbucket did not answer in time; check connectivity and try again.",
@@ -110,7 +110,7 @@ async function get<T>(route: string, runtime: BitbucketRuntime, signal: AbortSig
   }
 }
 
-function parsed<T>(schema: z.ZodType<T>, body: unknown): T {
+export function parsed<T>(schema: z.ZodType<T>, body: unknown): T {
   const result = schema.safeParse(body);
   if (!result.success) throw invalid();
   return result.data;

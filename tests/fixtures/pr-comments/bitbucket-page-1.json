@@ -1,0 +1,131 @@
+{
+  "pagelen": 100,
+  "page": 1,
+  "next": "https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/7/comments?page=2",
+  "values": [
+    {
+      "id": 502202373,
+      "created_on": "2024-05-20T06:58:24.592186+00:00",
+      "updated_on": "2024-05-20T07:27:35.120346+00:00",
+      "content": {
+        "raw": "Comment 10: recorded shape, made-up text."
+      },
+      "user": {
+        "display_name": "reviewer-a",
+        "nickname": "reviewer-a"
+      },
+      "deleted": false,
+      "inline": {
+        "from": null,
+        "to": 6,
+        "path": "src/host/utils/feature-flag.js",
+        "start_from": null,
+        "start_to": null,
+        "outdated": false,
+        "context_lines": "",
+        "src_rev": "2b06fd981356",
+        "dest_rev": "c64cf41c66d0",
+        "base_rev": null
+      },
+      "pending": false
+    },
+    {
+      "id": 502459211,
+      "created_on": "2024-05-21T01:34:57.691174+00:00",
+      "updated_on": "2024-05-21T01:34:57.695206+00:00",
+      "content": {
+        "raw": "Comment 11: recorded shape, made-up text."
+      },
+      "user": {
+        "display_name": "reviewer-b",
+        "nickname": "reviewer-b"
+      },
+      "deleted": false,
+      "parent": {
+        "id": 502202373
+      },
+      "inline": {
+        "from": null,
+        "to": 6,
+        "path": "src/host/utils/feature-flag.js",
+        "start_from": null,
+        "start_to": null,
+        "outdated": false,
+        "context_lines": "",
+        "src_rev": "2b06fd981356",
+        "dest_rev": "c64cf41c66d0",
+        "base_rev": null
+      },
+      "pending": false
+    },
+    {
+      "id": 502466508,
+      "created_on": "2024-05-21T02:39:32.736840+00:00",
+      "updated_on": "2024-05-21T02:39:32.736840+00:00",
+      "content": {
+        "raw": "Comment 12: recorded shape, made-up text."
+      },
+      "user": {
+        "display_name": "reviewer-c",
+        "nickname": "reviewer-c"
+      },
+      "deleted": false,
+      "inline": {
+        "from": null,
+        "to": 48,
+        "path": "src/host/utils/feature-flag.js",
+        "start_from": null,
+        "start_to": null,
+        "outdated": true,
+        "context_lines": "",
+        "src_rev": "b0b3f100a69c",
+        "dest_rev": "c64cf41c66d0",
+        "base_rev": null
+      },
+      "pending": false
+    },
+    {
+      "id": 502466612,
+      "created_on": "2024-05-21T02:39:32.736840+00:00",
+      "updated_on": "2024-05-21T04:15:28.415944+00:00",
+      "content": {
+        "raw": "Comment 13: recorded shape, made-up text."
+      },
+      "user": {
+        "display_name": "reviewer-c",
+        "nickname": "reviewer-c"
+      },
+      "deleted": false,
+      "inline": {
+        "from": null,
+        "to": 59,
+        "path": "src/host/utils/feature-flag.js",
+        "start_from": null,
+        "start_to": null,
+        "outdated": false,
+        "context_lines": "",
+        "src_rev": "2b06fd981356",
+        "dest_rev": "c64cf41c66d0",
+        "base_rev": null
+      },
+      "pending": false,
+      "resolution": {
+        "type": "comment_resolution"
+      }
+    },
+    {
+      "id": 502467683,
+      "created_on": "2024-05-21T02:43:16.259576+00:00",
+      "updated_on": "2024-05-21T02:43:16.259701+00:00",
+      "content": {
+        "raw": "Comment 14: recorded shape, made-up text."
+      },
+      "user": {
+        "display_name": "reviewer-d",
+        "nickname": "reviewer-d"
+      },
+      "deleted": false,
+      "pending": false
+    }
+  ]
+}

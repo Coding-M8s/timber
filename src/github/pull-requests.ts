@@ -161,7 +161,8 @@ export async function readPullRequestToken(runtime: GithubRuntime, signal: Abort
 
 const timedOut = () => new PullRequestLookupFailure("offline", "GitHub did not answer in time; check connectivity and try again.");
 
-async function post(body: unknown, token: string, runtime: GithubRuntime, signal: AbortSignal): Promise<unknown> {
+/** One read-only GraphQL request; failures are PullRequestLookupFailures that never carry GitHub's text. */
+export async function post(body: unknown, token: string, runtime: GithubRuntime, signal: AbortSignal): Promise<unknown> {
   let response: Response;
   try {
     response = await runtime.fetch("https://api.github.com/graphql", {

@@ -453,8 +453,12 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
       onExitCode(await (await import("./commands/app-config")).runAppConfig(action, integration, options, context));
     });
 
-  program.command("__app-pr", { hidden: true })
-    .action(async () => { onExitCode(await (await import("./commands/app-pr")).runAppPullRequests(context)); });
+  program.command("__app-pr [action]", { hidden: true })
+    .option("--branch <branch>")
+    .option("--json")
+    .action(async (action: string | undefined, options: { branch?: string; json?: boolean }) => {
+      onExitCode(await (await import("./commands/app-pr")).runAppPullRequestAction(action, options, context));
+    });
 
   program.command("__app-backup <action>", { hidden: true })
     .option("--id <id>")
