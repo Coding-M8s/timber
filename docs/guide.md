@@ -899,8 +899,8 @@ for all repositories.
 
 For Codex, use `command = "codex"` instead. Setup also offers Gemini CLI
 (`gemini`), Grok Build (`grok`), OpenCode (`opencode`), GitHub Copilot CLI
-(`copilot`), Qwen Code (`qwen`), Amp (`amp`) and Pi (`pi`) presets, each with no
-extra arguments. Executable names on `PATH` and
+(`copilot`), Qwen Code (`qwen`), Amp (`amp`), Pi (`pi`) and Antigravity CLI
+(`agy`) presets, each with no extra arguments. Executable names on `PATH` and
 absolute executable paths are supported. Each argument is passed literally;
 Timber sets the selected worktree as cwd and does not append its path to args.
 Keep credentials outside repository configuration.
@@ -1395,7 +1395,8 @@ Resolved flag choices and preset keys remain exact in records;
 there are no extra preset aliases. Search does not rewrite prompt text or base refs.
 
 Model choices come from Cursor's `cursor-agent models`, Codex's local model cache,
-and Claude's documented native aliases, supplemented by saved presets. Discovery
+Claude's documented native aliases and Antigravity's `agy models`, supplemented by
+saved presets. `agy models` fetches the list through agy's own sign-in. Discovery
 runs at most once per tool per invocation; native commands have closed stdin and
 bounded runtime/output. Failed discovery is reported; native default, presets,
 and exact custom IDs remain usable. Cached choices and aliases do not guarantee
@@ -1407,7 +1408,8 @@ guessed or copied from another active agent session.
 setting. Saved preset effort wins over the fallback; a native preset without
 effort inherits it. Manual runs, opaque wrappers, and Gemini, Grok, OpenCode,
 Copilot, Qwen Code, Amp and Pi (no effort support in Timber) do not inherit native
-effort.
+effort. Antigravity does inherit it, so a model-less Antigravity group needs
+`--effort default` under an arena default.
 Every other resulting native tool/model combination is validated before creation:
 unsupported or unknown support is an error, never silently skipped. Use an explicit
 model with capability data, or opt that tool group out with `--effort default`.
@@ -1430,7 +1432,12 @@ requires a known explicit model and supported level; unsupported/unknown setting
 fail before creation. Codex uses its reasoning-effort configuration override;
 Claude's general CLI help does not establish model-specific support, so its aliases
 keep native effort defaults and do not offer an effort picker or accept overrides.
-Select effort within Claude when supported. Cursor uses advertised model variants.
+Select effort within Claude when supported. Antigravity uses agy's own `--effort`
+with the levels agy documents (`none`, `low`, `medium`, `high`, `xhigh`, `max`);
+a model listed by `agy models` whose ID and name both end in a level, such as
+`gemini-4-neon-high`, takes only that level, and other listed models take any of
+the six; a model whose ID ends in a level its name does not confirm takes none.
+Cursor uses advertised model variants.
 An explicit Cursor model ID and conflicting `--effort` are rejected;
 in the wizard, choosing effort selects the corresponding advertised variant.
 Manual worktrees have no model/effort. Custom IDs without capability metadata retain
@@ -1447,7 +1454,7 @@ Native settings, account policy, and in-session changes can still affect executi
 Timber's requested value is not proof of actual runtime effort.
 
 Built-ins launch `codex`, `claude`, `cursor-agent`, `gemini`, `grok`, `opencode`,
-`copilot`, `qwen`, `amp` or `pi` on PATH. Cursor deliberately uses `cursor-agent`:
+`copilot`, `qwen`, `amp`, `pi` or `agy` (Antigravity) on PATH. Cursor deliberately uses `cursor-agent`:
 `cursor` opens the editor, and `agent` can belong to another tool. `pi` is a short
 name that another program may also use; check `command -v pi`, or save a preset
 with Pi's absolute path. Use installed, authenticated tools.
@@ -1469,6 +1476,7 @@ first prompt, and every tool gets `--model <id>` when you choose a model:
 | `qwen` | `qwen` | `--prompt-interactive=<prompt>` | `--model`/`-m`, `--approval-mode`, `--auth-type`, `--screen-reader` | source of `@qwen-code/qwen-code` 0.28.4, read not run, 2026-11-22 |
 | `amp` | `amp` | `--execute <prompt>` (one turn) | `--model` (`provider/name`), `--no-ide`, `--no-notifications`, `--no-archive-after-execute` | ampcode.com CLI docs and help text in `@ampcode/cli` 0.0.1795377632-g0e89ea, read not run, 2026-11-22 |
 | `pi` | `pi` | `-- <prompt>` | `--model` (`provider/id`, optional `:<thinking>`), `--provider`, `--tui-mode`, `--offline`, `--verbose` | `docs/cli.md` of `@earendil-works/pi-coding-agent` 1.6.0, read not run, 2026-11-22 |
+| `antigravity` | `agy` | `--prompt-interactive=<prompt>` | `--model`, `--effort`, `--mode`, `--sandbox` | installed `agy` 1.5.29 `--help` and argument parsing, run without a model call, 2026-12-11 |
 
 Permission modes are accepted as values; blanket auto-approve switches (such as
 Grok `--always-approve` or Copilot `--allow-all-tools`) are not. Other prompts,
@@ -1510,6 +1518,20 @@ setting is on, so turn that setting off for Qwen arena runs. The
 Qwen Code, Amp and Pi flags were read from their published packages and docs,
 not checked against a running installed copy.
 
+Antigravity runs the unmodified `agy` found on PATH, with the account already
+signed in through `agy login`. To stay inside Google's
+[Antigravity terms](https://antigravity.google/terms) (item 6) and
+[FAQ](https://antigravity.google/docs/faq), as read on 2026-12-11, Timber
+accepts only the command `agy` for this tool, never another name or an absolute
+path, and passes no credential, token, account or home-folder setting. It also
+refuses `--dangerously-skip-permissions` and the flags that would make agy a model
+backend for another program: `--input-format`, `--output-format`,
+`--json-schema`, `--remote-agent`, `--remote-control` and `--settings`. Use
+`--mode accept-edits` or `--mode auto` to change how agy asks for permission.
+`agy` 1.5.29 warns about an unknown `--mode` value only after it starts and does
+not check `--effort` values when parsing, so Timber checks both itself; these
+flags were parsed by the installed `agy` but not run against a model.
+
 Attempt count controls batch size; agents still run one at a time. Each attempt
 needs its own worktree and setup, and planning/records hold the full batch in memory.
 Available resources and runtime limits govern practical batch size. Removing the
@@ -1549,7 +1571,12 @@ Do not duplicate fields in native arguments: Codex `-m`/`--model` and Claude
 `--model`/`--effort` remain supported when unambiguous. Cursor presets accept only
 native `--model` arguments; effort must match the explicit model variant. Gemini,
 Grok, OpenCode, Copilot, Qwen Code, Amp and Pi presets take the arguments in the
-table above and no `effort` field. Wrapper
+table above and no `effort` field. Antigravity presets take the arguments in the
+table and an optional `effort` field, given once, with `command = "agy"`. Preset
+effort, saved or inherited from `--default-effort`, needs a model listed by
+`agy models`; a preset whose model names a level, such as `gemini-4-neon-high`,
+fails under an arena default of another level, and a preset cannot opt out with
+`--effort default`, so save the matching `effort` on it. Wrapper
 models/effort stay in literal wrapper arguments. No native print, resume, workspace
 override, or Cursor-created nested worktree behavior is added, apart from Amp's
 execute mode, which is its only command-line task handoff.

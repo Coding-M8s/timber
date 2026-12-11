@@ -2911,9 +2911,10 @@ only. When the repository's configuration cannot be read, the list still has
 the discovered models and `warning` says the presets could not be read.
 
 Timber reads the Codex model cache file (`$CODEX_HOME/models_cache.json`, or
-`~/.codex/models_cache.json`), runs `cursor-agent models` for Cursor, and runs
-`claude --help` for Claude. Those two commands run with stdin closed and an 8
-second limit, so run the action off the UI thread. It never starts an agent task, prints credentials, or
+`~/.codex/models_cache.json`), runs `cursor-agent models` for Cursor, runs
+`claude --help` for Claude, and runs `agy models` for Antigravity. Those three
+commands run with stdin closed and an 8 second limit; `agy models` reaches the
+network through agy's own sign-in, and Timber reads only its stdout, so run the action off the UI thread. It never starts an agent task, prints credentials, or
 writes a file. Other tools have no discovery today and return `models: []`
 with `warning: null`. Failed discovery also returns `models: []`, with a
 warning, and exits 0.
@@ -2921,7 +2922,11 @@ warning, and exits 0.
 `efforts` absent means the levels are not known, and an empty list means the
 model has none; either way an `--effort` level fails for this model today. A Cursor model that names a level, such as
 `gpt-5-high`, accepts only that level; its other levels are separate model IDs
-in the list. A non-null `warning` does not mean failure: Claude discovery
+in the list. An Antigravity model whose ID and name both end in a level, such
+as `gemini-4-neon-high` named "Gemini 4 Neon (High)", accepts only that level;
+one whose ID ends in a level its name does not confirm has no `efforts`; other
+Antigravity models list the six levels agy documents for `--effort`.
+A non-null `warning` does not mean failure: Claude discovery
 always warns that effort levels are unknown, even with a full list.
 
 The tool must be one of the `tool` values from `__app-arena tools`, spelled
@@ -2929,6 +2934,42 @@ exactly. A missing or unknown tool, including `manual` and `wrapper`, is a
 usage error: a message on stderr, exit 1, and no record. An older Timber
 without this action prints `Unknown __app-arena action` to stderr and exits 1:
 treat that as no suggestions and keep the free text field.
+
+### Antigravity terms
+
+The `antigravity` tool runs Google's Antigravity CLI. It stays inside the
+[Google Antigravity Additional Terms of Service](https://antigravity.google/terms),
+item 6, and the [Antigravity FAQ](https://antigravity.google/docs/faq) entries
+"Can I use third-party software (such as Hermes, OpenClaw, OpenCode, or Claude
+Code) with my Antigravity account?" and "Can I use Antigravity CLI headless mode
+from another harness or share accounts?", as read on 2026-12-11 (neither page
+shows a date of its own). They allow running the unmodified harness through its
+supported interfaces and calling it as a tool or subagent from another harness.
+They forbid using its credentials, such as OAuth tokens, in third-party software,
+repurposing it as a raw model proxy for an external agent loop, and sharing or
+pooling entitlements across users. A breach can suspend the user's Antigravity
+access.
+
+- For the `antigravity` tool, Timber starts only the unmodified `agy` found on
+  `PATH`, through its documented flags. A preset or ordinary agent with another
+  command or an absolute path is refused. Timber never patches or wraps agy and
+  never calls Google's APIs. A `wrapper` preset runs whatever the user wrote and
+  is outside these checks; use the native tool instead.
+- Timber never reads, copies, passes or stores agy's credentials: no keyring or
+  `~/.gemini/antigravity-cli` reads, no token flags or environment variables.
+  Sign-in stays in `agy login`. The launch `environment` holds only the
+  `TIMBER_*` task context.
+- Each attempt runs agy as the whole agent in its own worktree, with its own
+  tools. The allow-list refuses the flags that would make it a model backend:
+  `--input-format`, `--output-format`, `--json-schema`, `--remote-agent`,
+  `--remote-control` and `--settings`, along with `--dangerously-skip-permissions`.
+- Every attempt uses the one account already signed in: no account rotation and
+  no per-attempt `HOME` or profile.
+- `__app-arena models antigravity` runs `agy models`, which lists models through
+  agy's own sign-in and makes no model call.
+
+Flags were checked against `agy` 1.5.29 on 2026-12-11. Re-read the terms and FAQ
+when the checked `agy` version changes.
 
 ### Listing arenas
 
@@ -2962,7 +3003,7 @@ type ArenaEntry = {
 
 type ArenaAttempt = {
   label: string;              // exact label for launch, resume and pick
-  tool: "codex" | "claude" | "cursor" | "gemini" | "grok" | "opencode" | "copilot" | "qwen" | "amp" | "pi" | "wrapper" | "manual";
+  tool: "codex" | "claude" | "cursor" | "gemini" | "grok" | "opencode" | "copilot" | "qwen" | "amp" | "pi" | "antigravity" | "wrapper" | "manual";
   preset: string;
   model: string | null;       // recorded model; null when the tool default was used or unknown
   effort: string | null;      // recorded requested effort, not proof of the effective one

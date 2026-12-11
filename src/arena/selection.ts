@@ -11,7 +11,8 @@ import type { ArenaAttemptGroup, ArenaTool } from "./types";
 import { nativeArenaTools, nativeArenaToolSpecs, type NativeArenaTool } from "./tools";
 
 export const arenaTools: readonly ChoiceOption[] = [
-  ...nativeArenaTools.map(value => ({ value, label: nativeArenaToolSpecs[value].label })),
+  ...nativeArenaTools.map(value => ({ value, label: nativeArenaToolSpecs[value].label,
+    ...(nativeArenaToolSpecs[value].keywords ? { keywords: nativeArenaToolSpecs[value].keywords } : {}) })),
   { value: "manual", label: "Manual worktrees (no automatic agent)" },
 ];
 

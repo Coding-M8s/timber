@@ -309,6 +309,7 @@ test("tools lists every native tool arena new accepts, without a repository", as
       { tool: "qwen", label: "Qwen Code", executable: "qwen", effort: false, interactive: true },
       { tool: "amp", label: "Amp", executable: "amp", effort: false, interactive: false },
       { tool: "pi", label: "Pi", executable: "pi", effort: false, interactive: true },
+      { tool: "antigravity", label: "Antigravity CLI", executable: "agy", effort: true, interactive: true },
     ] });
     await expect(app(outside).run("tools", "extra")).rejects.toThrow(/no arguments/);
   } finally {

@@ -55,3 +55,31 @@ test("Claude CLI help does not establish effort support for model aliases", asyn
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("Antigravity discovery runs only agy models and reads its stdout", async () => {
+  const { mkdtemp, writeFile, readFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { execa } = await import("execa");
+  const directory = await mkdtemp(join(tmpdir(), "timber agy metadata "));
+  const discover = async () => JSON.parse((await execa(process.execPath, ["-e", `
+      import { discoverArenaModels } from "./src/arena/models";
+      console.log(JSON.stringify(await discoverArenaModels("antigravity")));
+    `], { cwd: fileURLToPath(new URL("..", import.meta.url)), env: { PATH: directory + ":" + process.env.PATH, TIMBER_AGY_LOG: join(directory, "argv") } })).stdout);
+  try {
+    // agy 1.5.29 prints its progress line on stderr and the list on stdout.
+    await writeFile(join(directory, "agy"), "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$TIMBER_AGY_LOG\"\necho 'Fetching available models...' >&2\nprintf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\ngemini-pro-orchestrator\\tOrchestrator (Carbon)\\n'\n", { mode: 0o700 });
+    const catalog = await discover();
+    expect(await readFile(join(directory, "argv"), "utf8")).toBe("models\n");
+    expect(catalog).toEqual({ models: [
+      { value: "gemini-4-neon-high", label: "Gemini 4 Neon (High) (gemini-4-neon-high)", efforts: ["high"] },
+      { value: "gemini-pro-orchestrator", label: "Orchestrator (Carbon) (gemini-pro-orchestrator)", efforts: ["none", "low", "medium", "high", "xhigh", "max"] },
+    ] });
+    // Signed out or offline: no choices, a warning, no failure.
+    await writeFile(join(directory, "agy"), "#!/bin/sh\necho 'not signed in' >&2\nexit 1\n", { mode: 0o700 });
+    expect(await discover()).toEqual({ models: [], warning: expect.stringMatching(/Model discovery unavailable/) });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

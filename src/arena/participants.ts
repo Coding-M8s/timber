@@ -43,6 +43,7 @@ export function validateParticipant(config: ArenaParticipantConfig): void {
       );
     return;
   }
+  validateToolRules(nativeArenaToolSpecs[config.tool], config);
   if (config.model !== undefined) validateArenaModel(config.model);
   if (config.model !== undefined) validateToolModel(nativeArenaToolSpecs[config.tool], config.model);
   if (config.effort !== undefined && !isArenaEffort(config.effort))
@@ -94,30 +95,45 @@ export function validateParticipant(config: ArenaParticipantConfig): void {
     throw new Error(`${spec.label} ${needsModel.split("=")[0]} needs a model; add --model or a model field.`);
 }
 
+/** Rules one tool adds: the exact program to run, and its own effort levels. */
+function validateToolRules(spec: NativeArenaToolSpec, config: ArenaParticipantConfig): void {
+  if (spec.exactCommand && config.command !== spec.executable)
+    throw new Error(`${spec.label} runs only as ${spec.executable} found on PATH.`);
+  const levels = spec.efforts;
+  if (levels && [...configuredEfforts(config), config.effort].some(effort => effort !== undefined && !levels.includes(effort)))
+    throw new Error(`${spec.label} effort levels are ${levels.join(", ")}.`);
+  for (const [flag, choices] of Object.entries(spec.valueChoices ?? {}))
+    if (nativeValues(config.args, flag).some(value => !choices.includes(value)))
+      throw new Error(`${spec.label} ${flag} accepts ${choices.join(", ")}.`);
+}
+
+/** Values given to one native flag, as `--flag value` or `--flag=value`. */
+function nativeValues(args: readonly string[], flag: string): string[] {
+  return args.flatMap((arg, index) => arg === flag ? [args[index + 1] ?? ""]
+    : arg.startsWith(`${flag}=`) ? [arg.slice(flag.length + 1)] : []);
+}
+
 function validateToolModel(spec: NativeArenaToolSpec, model: string): void {
   if (spec.modelShape && !spec.modelShape.pattern.test(model)) throw new Error(spec.modelShape.message);
 }
 
 function configuredEfforts(config: ArenaParticipantConfig): string[] {
-  const values: string[] = [];
-  for (let index = 0; index < config.args.length; index++) {
-    const arg = config.args[index]!;
-    const flag = arg.split("=")[0];
-    if (config.tool === "claude" && flag === "--effort") values.push(arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : config.args[index + 1] ?? "");
-    if (config.tool === "codex" && (flag === "--config" || flag === "-c")) {
-      const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : config.args[index + 1] ?? "";
-      const match = /^model_reasoning_effort\s*=\s*(.*)$/u.exec(value);
-      if (match) values.push(match[1]!.replace(/^["']([a-z]+)["']$/u, "$1"));
-    }
-  }
-  return values;
+  if (config.tool === "wrapper") return [];
+  const effortFlag = nativeArenaToolSpecs[config.tool].effortFlag;
+  if (effortFlag) return nativeValues(config.args, effortFlag);
+  if (config.tool !== "codex") return [];
+  return [...nativeValues(config.args, "--config"), ...nativeValues(config.args, "-c")].flatMap(value => {
+    const match = /^model_reasoning_effort\s*=\s*(.*)$/u.exec(value);
+    return match ? [match[1]!.replace(/^["']([a-z]+)["']$/u, "$1")] : [];
+  });
 }
 export function configuredArenaEffort(config: ArenaParticipantConfig): string | null {
   return config.effort ?? configuredEfforts(config)[0] ?? null;
 }
 export function arenaEffortArgs(tool: ArenaParticipantConfig["tool"], effort: string): string[] {
-  return tool === "codex" ? ["--config", `model_reasoning_effort="${effort}"`]
-    : tool === "claude" ? ["--effort", effort] : [];
+  if (tool === "codex") return ["--config", `model_reasoning_effort="${effort}"`];
+  const effortFlag = tool === "wrapper" ? undefined : nativeArenaToolSpecs[tool].effortFlag;
+  return effortFlag ? [effortFlag, effort] : [];
 }
 
 export function participantFingerprint(config: ArenaParticipantConfig): string {

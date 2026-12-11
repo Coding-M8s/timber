@@ -3,12 +3,14 @@
  * task prompt and model, and which literal arguments a preset may add. One plain
  * table shared by validation, launch, recovery, selection, setup and docs.
  */
-export const nativeArenaTools = ["codex", "claude", "cursor", "gemini", "grok", "opencode", "copilot", "qwen", "amp", "pi"] as const;
+export const nativeArenaTools = ["codex", "claude", "cursor", "gemini", "grok", "opencode", "copilot", "qwen", "amp", "pi", "antigravity"] as const;
 export type NativeArenaTool = (typeof nativeArenaTools)[number];
 
 export interface NativeArenaToolSpec {
   /** Selection and setup label. */
   label: string;
+  /** Other words a `--tool` query can match, such as the program name. */
+  keywords?: readonly string[];
   /** Program on PATH that Timber starts. */
   executable: string;
   /** Flags whose value is the model ID. */
@@ -17,8 +19,16 @@ export interface NativeArenaToolSpec {
   valueFlags: readonly string[];
   /** Flags that take no value. */
   switches: readonly string[];
-  /** Timber can request a reasoning effort (Codex config, Claude flag, Cursor model variant). */
+  /** Timber can request a reasoning effort (Codex config, Claude and Antigravity flag, Cursor model variant). */
   effort: boolean;
+  /** The native flag that takes the effort level (Claude, Antigravity). */
+  effortFlag?: "--effort";
+  /** Values a flag accepts when the tool checks them only after starting (Antigravity --mode). */
+  valueChoices?: Readonly<Record<string, readonly string[]>>;
+  /** The only effort levels the tool documents, when narrower than Timber's list; the tool does not check them itself (Antigravity). */
+  efforts?: readonly string[];
+  /** Only the executable itself, found on PATH, may be started: no other name or absolute path (Antigravity terms). */
+  exactCommand?: true;
   /** Native arguments that start a session seeded with the task prompt. */
   promptArgs(prompt: string): string[];
   /** The session stays interactive after the task prompt; false only for Amp's execute mode. */
@@ -55,6 +65,7 @@ export const nativeArenaToolSpecs: Readonly<Record<NativeArenaTool, NativeArenaT
     valueFlags: ["--model", "--effort", "--permission-mode", "--agent"],
     switches: ["--no-chrome"],
     effort: true,
+    effortFlag: "--effort",
     promptArgs: prompt => ["--", prompt],
     interactive: true,
   },
@@ -151,6 +162,27 @@ export const nativeArenaToolSpecs: Readonly<Record<NativeArenaTool, NativeArenaT
     effort: false,
     // Positional messages open the terminal UI with that first prompt; --print would exit.
     promptArgs: prompt => ["--", prompt],
+    interactive: true,
+  },
+  antigravity: {
+    label: "Antigravity CLI",
+    keywords: ["agy"],
+    executable: "agy",
+    // The terms allow only the unmodified agy through its documented flags.
+    exactCommand: true,
+    modelFlags: ["--model"],
+    // Refused besides the general rules: --dangerously-skip-permissions, and the
+    // flags that turn agy into a model backend for another loop (--input-format,
+    // --output-format, --json-schema, --remote-agent, --remote-control, --settings).
+    valueFlags: ["--model", "--effort", "--mode"],
+    switches: ["--sandbox"],
+    effort: true,
+    effortFlag: "--effort",
+    efforts: ["none", "low", "medium", "high", "xhigh", "max"],
+    // agy 1.5.29 only warns about another --mode value, after it starts.
+    valueChoices: { "--mode": ["accept-edits", "auto", "plan"] },
+    // -i/--prompt-interactive runs the prompt and stays interactive; agy refuses positional prompts.
+    promptArgs: prompt => [`--prompt-interactive=${prompt}`],
     interactive: true,
   },
 };

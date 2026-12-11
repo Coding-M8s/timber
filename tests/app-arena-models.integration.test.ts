@@ -150,3 +150,16 @@ test("models rejects a missing or unknown tool before any discovery", async () =
     expect(subject.calls).toEqual({ discover: [], loadConfig: 0, checkExecutable: 0 });
   });
 });
+
+test("models antigravity reports each model's own effort levels", async () => {
+  const { parseAntigravityModels } = await import("../src/arena/models");
+  await withArena(async f => {
+    const listing = "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n";
+    const { code, record } = await app(f.primary, { discoverModels: async () => ({ models: parseAntigravityModels(listing) }) }).run("antigravity");
+    expect(code).toBe(0);
+    expect(record).toEqual({ schemaVersion: 1, tool: "antigravity", warning: null, models: [
+      { value: "gemini-4-neon-high", label: "Gemini 4 Neon (High) (gemini-4-neon-high)", efforts: ["high"], source: "discovered" },
+      { value: "gemini-pro-orchestrator", label: "Orchestrator (Carbon) (gemini-pro-orchestrator)", efforts: ["none", "low", "medium", "high", "xhigh", "max"], source: "discovered" },
+    ] });
+  });
+});

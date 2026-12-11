@@ -44,14 +44,25 @@ const arenaPresetSchema = z.strictObject({
 }).superRefine((preset, context) => {
   try { validateParticipant(preset); }
   catch {
-    const field = (preset.command.includes("/") || (process.platform === "win32" && preset.command.includes("\\"))) && !isAbsolute(preset.command) ? "command"
-      : preset.effort !== undefined && preset.tool !== "wrapper" && !nativeArenaToolSpecs[preset.tool].effort ? "effort"
-        : preset.model !== undefined && validatesWithoutModel(preset) ? "model" : "args";
+    const field = badPresetCommand(preset) ? "command" : badPresetEffort(preset) ? "effort"
+      : preset.model !== undefined && validatesWithoutModel(preset) ? "model" : "args";
     context.addIssue({ code: "custom", path: [field], message: "Invalid arena executable or native arguments." });
   }
 });
+type PresetFields = Parameters<typeof validateParticipant>[0];
+/** A relative path, or another program than the one the tool must run as (Antigravity). */
+function badPresetCommand({ tool, command }: PresetFields): boolean {
+  if ((command.includes("/") || (process.platform === "win32" && command.includes("\\"))) && !isAbsolute(command)) return true;
+  return tool !== "wrapper" && nativeArenaToolSpecs[tool].exactCommand === true && command !== nativeArenaToolSpecs[tool].executable;
+}
+/** A saved effort the tool has no support or no such level for. */
+function badPresetEffort({ tool, effort }: PresetFields): boolean {
+  if (effort === undefined || tool === "wrapper") return false;
+  const spec = nativeArenaToolSpecs[tool];
+  return !spec.effort || spec.efforts?.includes(effort) === false;
+}
 /** The saved model field alone is the problem, such as an Amp model that is not provider/name. */
-function validatesWithoutModel(preset: Parameters<typeof validateParticipant>[0]): boolean {
+function validatesWithoutModel(preset: PresetFields): boolean {
   const { model: _model, ...rest } = preset;
   try { validateParticipant(rest); return true; } catch { return false; }
 }
