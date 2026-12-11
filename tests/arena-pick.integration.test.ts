@@ -11,6 +11,7 @@ import { archiveArenaAttempt } from "../src/arena/archive";
 import { planArenaRename, renameArenaBranch, moveArenaWorktree } from "../src/arena/rename";
 import { discoverRepository } from "../src/git/repository";
 import { cleanupWorktree } from "../src/git/cleanup";
+import { relocateBaseAssociation } from "../src/git/base-metadata";
 import type { CommandContext } from "../src/services";
 import type { ArenaPickServices } from "../src/arena/services";
 
@@ -20,7 +21,8 @@ function harness(f: ArenaFixture, overrides: Partial<ArenaPickServices> = {}) {
     io: { stdout(s) { stdout += s; }, stderr(s) { stderr += s; } } };
   const services: ArenaPickServices = { discoverRepository, loadConfig: async () => ({ ...f.config, baseBranch: "trunk" }),
     readArena, readArenaPick, openArenaForPick, validateArenaAttempt, summarizeArenaAttempt, inspectArenaRemoval,
-    archiveArenaAttempt, cleanupWorktree, planArenaRename, renameArenaBranch, moveArenaWorktree, ...overrides };
+    archiveArenaAttempt, cleanupWorktree, planArenaRename, renameArenaBranch, moveArenaWorktree, relocateBaseAssociation,
+    ...overrides };
   return { run: createArenaPickHandler(services), context, output: () => stdout + stderr };
 }
 

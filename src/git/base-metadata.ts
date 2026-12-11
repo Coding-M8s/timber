@@ -1,7 +1,7 @@
 import { samePath } from "../platform/paths";
 import { unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { shellQuoteForDisplay } from "../display";
+import { baseRetry, shellQuoteForDisplay } from "../display";
 import type { RepositoryContext, Worktree } from "../types";
 import { WorktreeReadPhase, type WorktreeMetadataLocation } from "./worktree-read-phase";
 import { preparePrivateDirectory, readPrivateRecord, replacePrivateFile } from "./private-record";
@@ -104,6 +104,41 @@ export async function writeBaseAssociation(
   } catch {
     throw new Error(`Could not save the base association; the worktree was retained. Fix Git directory permissions, then retry with: ${assignmentRetry(worktree.path, ref)}`);
   }
+}
+
+/**
+ * After `git worktree move`, rewrite a saved base at the worktree's new path. Git keeps the
+ * worktree's admin directory, so a record whose Git directories still match and whose only
+ * difference is the path belongs to this worktree. Unassigned or current records are left
+ * alone; any other mismatch or damage refuses. Returns the saved ref or commit, if any.
+ */
+export async function relocateBaseAssociation(
+  repository: RepositoryContext, worktree: Worktree,
+): Promise<string | null> {
+  let place: Location;
+  try { place = await location(repository, worktree); }
+  catch { throw new Error("Cannot verify this Git worktree; its saved base was not moved."); }
+  const read = await readPrivateRecord(place.directory, place.file, maxRecordBytes);
+  if (read.kind === "missing") return null;
+  const record = read.kind === "found" && validRecord(read.value)
+    && (!("ref" in read.value) || validRef(read.value.ref)) ? read.value : null;
+  if (record === null || !samePath(record.commonGitDir, place.commonGitDir)
+    || !samePath(record.worktreeGitDir, place.worktreeGitDir)) {
+    throw new Error("Base metadata is malformed, unreadable, or belongs to another worktree; inspect the worktree's private Git metadata.");
+  }
+  const target = "commit" in record ? record.commit : record.ref;
+  if (samePath(record.worktreePath, place.worktreePath)) return target;
+  const moved = JSON.stringify({ ...record, worktreePath: place.worktreePath }) + "\n";
+  if (Buffer.byteLength(moved) > maxRecordBytes) {
+    throw new Error("Base association is too large to save at the new path.");
+  }
+  await preparePrivateDirectory(place.directory, "base");
+  try {
+    await replacePrivateFile(place.directory, place.file, "base", moved);
+  } catch {
+    throw new Error(`Could not save the base association at the new path. Fix Git directory permissions, then retry with: ${baseRetry(worktree.path, shellQuoteForDisplay(target))}`);
+  }
+  return target;
 }
 
 /** Remove only the saved base record; a stale record may be cleared, a damaged one must be repaired first. */

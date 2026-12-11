@@ -26,6 +26,7 @@ export interface ArenaServices
     | "discoverRepository"
     | "loadConfig"
     | "createWorktree"
+    | "writeBaseAssociation"
     | "runSetup"
     | "launchEditor"
     | "launchAgent"
@@ -93,4 +94,5 @@ export interface ArenaPickServices extends Pick<CommandServices,
   planArenaRename: typeof import("./rename").planArenaRename;
   renameArenaBranch: typeof import("./rename").renameArenaBranch;
   moveArenaWorktree: typeof import("./rename").moveArenaWorktree;
+  relocateBaseAssociation: typeof import("../git/base-metadata").relocateBaseAssociation;
 }

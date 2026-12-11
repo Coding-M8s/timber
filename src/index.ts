@@ -128,13 +128,14 @@ const handlers: CommandHandlers = {
   updateCheck: lazy(async () => (await import("./update/runtime")).updateHandlers.updateCheck!),
   arenaNew: lazy(async () => {
     const [{ createArenaNewHandler }, shared, launch, source, { createWorktree }, { planArenaDraft }, storage,
-      { checkExecutable }, { collectArenaInput }, arenaPrompt, setupPrompt] = await Promise.all([
+      { checkExecutable }, { collectArenaInput }, arenaPrompt, setupPrompt, { writeBaseAssociation }] = await Promise.all([
       import("./commands/arena-new"), common(), launchers(), import("./arena/source"), import("./git/create-worktree"),
       import("./arena/plan"), import("./arena/storage"), import("./setup/executable"), import("./arena/input"),
-      import("./arena/prompt"), prompt(),
+      import("./arena/prompt"), prompt(), import("./git/base-metadata"),
     ]);
     return createArenaNewHandler({
       ...shared, ...launch, resolveSource: source.resolveArenaSource, finalizeSource: source.finalizeArenaSource, createWorktree,
+      writeBaseAssociation,
       planDraft: planArenaDraft, reserveArena: storage.reserveArena, validateArenaAttempt: storage.validateArenaAttempt, checkExecutable,
       collectInput: (options, config, context) => collectArenaInput(options, config, context, setupPrompt),
       confirmPlan: (plan, review) => review ? review(plan) : arenaPrompt.confirmArenaPlan(plan, setupPrompt),
@@ -154,15 +155,17 @@ const handlers: CommandHandlers = {
     });
   }),
   arenaPick: lazy(async () => {
-    const [{ createArenaPickHandler }, shared, storage, summary, { archiveArenaAttempt }, { cleanupWorktree }, rename] = await Promise.all([
+    const [{ createArenaPickHandler }, shared, storage, summary, { archiveArenaAttempt }, { cleanupWorktree }, rename,
+      { relocateBaseAssociation }] = await Promise.all([
       import("./commands/arena-pick"), common(), import("./arena/storage"), import("./arena/summary"),
-      import("./arena/archive"), import("./git/cleanup"), import("./arena/rename"),
+      import("./arena/archive"), import("./git/cleanup"), import("./arena/rename"), import("./git/base-metadata"),
     ]);
     return createArenaPickHandler({
       ...shared, readArena: storage.readArena, readArenaPick: storage.readArenaPick, openArenaForPick: storage.openArenaForPick,
       validateArenaAttempt: storage.validateArenaAttempt, summarizeArenaAttempt: summary.summarizeArenaAttempt,
       inspectArenaRemoval: summary.inspectArenaRemoval, archiveArenaAttempt, cleanupWorktree,
       planArenaRename: rename.planArenaRename, renameArenaBranch: rename.renameArenaBranch, moveArenaWorktree: rename.moveArenaWorktree,
+      relocateBaseAssociation,
     });
   }),
   uninstall: lazy(async () => {

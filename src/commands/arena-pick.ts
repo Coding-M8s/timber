@@ -76,6 +76,25 @@ async function locateWinner(
   throw new Error("unreachable");
 }
 
+/**
+ * Once the winner sits in the folder a rename planned, write its saved base there too;
+ * returns the failure to print, if any. Not at that folder: nothing to do.
+ */
+async function moveWinnerBase(
+  services: ArenaPickServices, repository: RepositoryContext, manifest: ArenaManifest,
+  winner: ArenaAttemptRecord, location: ArenaLocation, rename: ArenaPickRename | undefined,
+): Promise<string | null> {
+  if (rename === undefined || !samePath(location.path, rename.toPath)) return null;
+  try {
+    await services.relocateBaseAssociation(repository,
+      await services.validateArenaAttempt(repository, manifest, winner, location));
+    return null;
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "the base could not be saved";
+    return `${winner.label}'s saved base was not moved to its new folder: ${safeDiagnostic(reason)}\n`;
+  }
+}
+
 /** Selection records intent only; live Git evidence remains cleanup's authority. */
 export function createArenaPickHandler(services: ArenaPickServices) {
   return async (name: string, options: ArenaPickOptions, context: CommandContext): Promise<number> => {
@@ -288,6 +307,10 @@ export function createArenaPickHandler(services: ArenaPickServices) {
           }
         }
       }
+      // The move changed the winner's path, which its saved base records. Kept apart from the
+      // rename, which stands even when this fails; any rerun, with or without --take-name, retries.
+      const failed = await moveWinnerBase(services, repository, manifest, chosen, winnerAt, rename ?? previous?.rename);
+      if (failed !== null) { code = 1; err(failed); }
     } finally { await session.close(); }
 
     out(`Winner ${chosen.label}: ${safeDiagnostic(winnerAt.branch)} at ${safeDiagnostic(winnerAt.path)}. Nothing was merged or pushed.\n`);

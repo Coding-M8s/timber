@@ -67,6 +67,11 @@ export function powershellQuote(value: string): string {
   return "'" + value.replaceAll("'", "''") + "'";
 }
 
+/** `timber base --set` for one worktree; `ref` is already quoted, or a `<ref>` placeholder. */
+export function baseRetry(path: string, ref: string): string {
+  return `timber base --set ${ref} -- ${shellQuoteForDisplay(path)}`;
+}
+
 /** Ordinary paths keep their POSIX-quoted retry; control characters need a printable Bash command. */
 export function retryForDisplay(path: string, ordinaryRetry: string, options = "", command = "open"): string {
   if (process.platform === "win32") return `timber ${command} ${options ? options + " " : ""}-- ${powershellQuote(path)}`;

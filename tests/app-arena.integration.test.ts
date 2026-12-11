@@ -11,6 +11,7 @@ import { createArenaPickHandler } from "../src/commands/arena-pick";
 import { planArenaRename, renameArenaBranch, moveArenaWorktree } from "../src/arena/rename";
 import { discoverRepository } from "../src/git/repository";
 import { cleanupWorktree } from "../src/git/cleanup";
+import { relocateBaseAssociation } from "../src/git/base-metadata";
 import { readArena, openArenaForResume, openArenaForPick, readArenaPick, validateArenaAttempt } from "../src/arena/storage";
 import { summarizeArenaAttempt, inspectArenaRemoval } from "../src/arena/summary";
 import { archiveArenaAttempt } from "../src/arena/archive";
@@ -146,7 +147,7 @@ test("after pick, the winner is picked and an archived loser points at its live 
     const context: CommandContext = { cwd: f.primary, io: { stdout(s) { out += s; }, stderr(s) { out += s; } } };
     const pick = createArenaPickHandler({ discoverRepository, loadConfig: async () => ({ ...f.config, baseBranch: "trunk" }),
       readArena, readArenaPick, openArenaForPick, validateArenaAttempt, summarizeArenaAttempt, inspectArenaRemoval,
-      archiveArenaAttempt, cleanupWorktree, planArenaRename, renameArenaBranch, moveArenaWorktree });
+      archiveArenaAttempt, cleanupWorktree, planArenaRename, renameArenaBranch, moveArenaWorktree, relocateBaseAssociation });
     expect(await pick("demo", { winner: winner!.label }, context)).toBe(0);
     const { record } = await app(f.primary).run("list");
     const [w, l] = record.arenas[0].attempts;

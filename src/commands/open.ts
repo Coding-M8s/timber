@@ -3,7 +3,7 @@ import { reportAgentResult, resolveAgentCommand } from "../agent";
 import type { CommandContext, CommandHandlers, CommandServices } from "../services";
 import type { Branch, OpenTarget, RepositoryConfig, RepositoryContext, Worktree } from "../types";
 
-import { FormattedError, failureWithRetry, jsonDisplay, retryNamingWorkflow, safeDiagnostic, safeDisplay, shellQuoteForDisplay, workflowRetryFlag } from "../display";
+import { FormattedError, baseRetry, failureWithRetry, jsonDisplay, retryNamingWorkflow, safeDiagnostic, safeDisplay, shellQuoteForDisplay, workflowRetryFlag } from "../display";
 import { editorOwnsTerminals, resolveWorkflowAgent, selectWorkflow, workflowEditor } from "../workflow";
 import { reportSkippedSetup } from "../hooks";
 import { issueSelector, type IssueLink } from "../git/issue-link";
@@ -138,10 +138,6 @@ async function resolveOpenBase(
     // The reason can carry repository config values; escape terminal controls before printing it.
     return { kind: "skip", reason: safeDiagnostic(message.replace(/\.$/u, "")) };
   }
-}
-
-function baseRetry(path: string, ref: string): string {
-  return `timber base --set ${ref} -- ${shellQuoteForDisplay(path)}`;
 }
 
 /** Refuse --base for a worktree that exists, or resolve the base a created one saves. */

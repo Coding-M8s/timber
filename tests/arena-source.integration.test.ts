@@ -76,6 +76,15 @@ test("ticket remote source without cached ref/worktree creates only fresh attemp
     await expect(
       git(primary, "show-ref", "--verify", "refs/heads/feature/TIM-123-api"),
     ).rejects.toThrow();
+    // Each attempt saves the remote source it started from, which `timber ls` shows.
+    const listed = await execa(process.execPath, ["--no-env-file", entry, "ls"], {
+      cwd: primary, reject: false, env: { CI: "1", NO_COLOR: "1" },
+    });
+    expect(listed.exitCode).toBe(0);
+    for (const attempt of saved.manifest.attempts) {
+      const row = listed.stdout.split("\n").find((line) => line.includes(attempt.branch));
+      expect(row).toContain("upstream/feature/TIM-123-api");
+    }
   });
 });
 

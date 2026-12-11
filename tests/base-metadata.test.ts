@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { lstat, readFile, rename, writeFile, symlink } from "node:fs/promises";
+import { copyFile, lstat, readFile, rename, writeFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { discoverRepository } from "../src/git/repository";
 import { listWorktrees } from "../src/git/worktrees";
-import { readBaseAssociation, writeBaseAssociation } from "../src/git/base-metadata";
+import { readBaseAssociation, relocateBaseAssociation, writeBaseAssociation, type BaseAssociationRead } from "../src/git/base-metadata";
 import { git, withRepository } from "./helpers/git";
 
 test("associations are private to each Git worktree and vanish with its admin directory", async () => {
@@ -116,5 +116,48 @@ test("oversized association is refused before publication", async () => {
     expect(await readBaseAssociation(repository, tree)).toEqual({ kind: "unassigned" });
     expect(await git(primary, "show-ref")).toBe(refs);
     expect(await readFile(join(linked, "tracked.txt"), "utf8")).toBe("original\n");
+  });
+});
+
+test("relocation follows git worktree move, keeps the saved target, and refuses another worktree's record", async () => {
+  await withRepository(async (primary, directory) => {
+    const before = join(directory, "before"), after = join(directory, "after"), other = join(directory, "other");
+    await git(primary, "worktree", "add", "-b", "moved", before);
+    await git(primary, "worktree", "add", "-b", "other", other);
+    const repository = await discoverRepository(primary);
+    const find = async (path: string) => (await listWorktrees(repository)).find(tree => tree.path === path)!;
+    const commit = await git(primary, "rev-parse", "HEAD");
+
+    // Nothing saved: nothing to move.
+    expect(await relocateBaseAssociation(repository, await find(before))).toBeNull();
+    expect(await readBaseAssociation(repository, await find(before))).toEqual({ kind: "unassigned" });
+
+    let path = before;
+    for (const target of ["refs/heads/trunk", commit]) {
+      await writeBaseAssociation(repository, await find(path), target);
+      const next = path === before ? after : before;
+      await git(primary, "worktree", "move", path, next);
+      path = next;
+      const moved = await find(path);
+      const expected: BaseAssociationRead = target === commit ? { kind: "commit", commit } : { kind: "assigned", ref: target };
+      expect(await readBaseAssociation(repository, moved)).toEqual({ kind: "invalid", reason: "stale" });
+      expect(await relocateBaseAssociation(repository, moved)).toBe(target);
+      expect(await readBaseAssociation(repository, moved)).toEqual(expected);
+      // Already current: the record is left as it is.
+      const file = join(await git(path, "rev-parse", "--absolute-git-dir"), "timber", "base.json");
+      const bytes = await readFile(file);
+      expect(await relocateBaseAssociation(repository, moved)).toBe(target);
+      expect(await readFile(file)).toEqual(bytes);
+    }
+
+    // A record copied from another worktree's Git directory is not adopted.
+    await writeBaseAssociation(repository, await find(other), "refs/heads/trunk");
+    const current = await find(path);
+    const source = join(await git(other, "rev-parse", "--absolute-git-dir"), "timber", "base.json");
+    const destination = join(await git(path, "rev-parse", "--absolute-git-dir"), "timber", "base.json");
+    await copyFile(source, destination);
+    const copied = await readFile(destination);
+    await expect(relocateBaseAssociation(repository, current)).rejects.toThrow("belongs to another worktree");
+    expect(await readFile(destination)).toEqual(copied);
   });
 });

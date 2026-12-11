@@ -1318,7 +1318,9 @@ starts. Manual worktrees need no agent configuration or AI subscription.
 
 An existing local or remote branch can supply the starting commit, even without
 its own worktree. `arena new` creates fresh attempt branches/worktrees from that
-commit. The source branch remains intact. Existing arena names or attempt
+commit, and saves that source as each attempt's base, as `timber new` does, so
+`timber ls`, `timber base` and `timber rebase` work on attempts. The source branch
+remains intact. Existing arena names or attempt
 destinations are refused; continuing an existing attempt belongs to resume.
 
 | Command | Responsibility | Availability |
@@ -1744,6 +1746,7 @@ To finish under the arena's name instead, add `--take-name`. Once the other
 attempts are removed, the winner's branch `arena/search-fix/codex-1` becomes
 `search-fix` and its folder moves to the one `timber new search-fix` would use.
 Stop terminals and agents in the winner first, and reopen them in the new folder.
+The winner keeps its saved base.
 An existing branch or folder with that name stops the pick before anything changes.
 
 ```bash

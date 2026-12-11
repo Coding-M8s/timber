@@ -3240,7 +3240,10 @@ type ArenaPickReport = {
   <arena>` would use, once every other attempt is gone. `rename` then holds the
   old and new branch and path, and is also set when a rerun finds the rename
   already done. When the rename was asked for but not done, `rename` is null,
-  `renameReason` says why, and the exit is 1: rerun the same command. A taken
+  `renameReason` says why, and the exit is 1: rerun the same command. When the
+  rename is done but the winner's saved base could not be written at the new
+  folder, `rename` is set, `renameReason` is null, the reason is on stderr, and
+  the exit is 1: rerun the pick, with or without `--take-name`. A taken
   branch or folder name refuses the whole pick before anything changes, as a
   failed outcome with no `arenaPick`. The app must not rename worktrees itself,
   and must stop its terminals and agents in the winner first and reopen them at

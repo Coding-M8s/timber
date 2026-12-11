@@ -8,12 +8,14 @@ import { withArena, type ArenaFixture } from "./helpers/arena";
 import { git } from "./helpers/git";
 import { createArenaPickHandler } from "../src/commands/arena-pick";
 import { readArena, readArenaPick, openArenaForPick, validateArenaAttempt } from "../src/arena/storage";
+import type { ArenaAttemptRecord } from "../src/arena/types";
 import { summarizeArenaAttempt, inspectArenaRemoval } from "../src/arena/summary";
 import { archiveArenaAttempt } from "../src/arena/archive";
 import { planArenaRename, renameArenaBranch, moveArenaWorktree } from "../src/arena/rename";
 import { readAppArenaList } from "../src/app-arena/read";
 import { discoverRepository } from "../src/git/repository";
 import { cleanupWorktree } from "../src/git/cleanup";
+import { clearBaseAssociation, readBaseAssociation, relocateBaseAssociation } from "../src/git/base-metadata";
 import type { ArenaPickReport } from "../src/arena/report";
 import type { CommandContext } from "../src/services";
 import type { ArenaPickServices } from "../src/arena/services";
@@ -26,7 +28,8 @@ function harness(f: ArenaFixture, overrides: Partial<ArenaPickServices> = {}) {
     io: { stdout(s) { stdout += s; }, stderr(s) { stderr += s; } } };
   const services: ArenaPickServices = { discoverRepository, loadConfig: async () => ({ ...f.config, baseBranch: "trunk" }),
     readArena, readArenaPick, openArenaForPick, validateArenaAttempt, summarizeArenaAttempt, inspectArenaRemoval,
-    archiveArenaAttempt, cleanupWorktree, planArenaRename, renameArenaBranch, moveArenaWorktree, ...overrides };
+    archiveArenaAttempt, cleanupWorktree, planArenaRename, renameArenaBranch, moveArenaWorktree, relocateBaseAssociation,
+    ...overrides };
   // Only the reporter calls arena pick makes; the report is read live, as the result file does.
   const machine = { async repository() {}, cancelled() {}, arenaPick(r: ArenaPickReport) { report = r; } } as unknown as CommandContext["machine"];
   const reported: CommandContext = { ...context, machine: machine! };
@@ -36,6 +39,10 @@ function harness(f: ArenaFixture, overrides: Partial<ArenaPickServices> = {}) {
 
 /** The folder `timber new demo` plans with the default worktree directory. */
 const destination = (f: ArenaFixture) => join(`${f.primary}-worktrees`, "demo");
+/** The base the winner has saved, read at the arena's folder after it took the name. */
+const savedBase = async (f: ArenaFixture, winner: ArenaAttemptRecord) => readBaseAssociation(f.repository,
+  await validateArenaAttempt(f.repository, f.manifest, winner, { branch: "demo", path: destination(f) }));
+const trunkBase = { kind: "assigned", ref: "refs/heads/trunk" } as const;
 const commit = (cwd: string) => git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "attempt work");
 
 /** Everything the winner holds that a move must keep. */
@@ -90,6 +97,7 @@ test("take-name leaves one worktree on the arena's branch, in its folder, with e
     expect(h.report()!.renameReason).toBeNull();
     expect(h.output()).toContain(`Winner ${winner.label}: demo at ${to}`);
     expect((await readArenaPick(f.repository, "demo", f.manifest))!.rename).toMatchObject({ toPath: to, done: true });
+    expect(await savedBase(f, winner)).toEqual(trunkBase);
 
     // Readers follow the winner to its new branch and folder.
     const inspect = harness(f);
@@ -182,8 +190,36 @@ test(`a pick interrupted ${stop} is finished by rerunning`, async () => {
     expect(await git(to, "branch", "--show-current")).toBe("demo");
     expect(again.report()!.rename).toMatchObject({ toPath: to });
     expect((await readArenaPick(f.repository, "demo", f.manifest))!.rename).toMatchObject({ done: true });
+    expect(await savedBase(f, winner)).toEqual(trunkBase);
     const list = await readAppArenaList(f.primary, { discoverRepository });
     expect(list.arenas[0]!.attempts[0]).toMatchObject({ branch: "demo", path: to, git: "ok" });
+  });
+});
+
+test("a base that cannot follow the move leaves the rename done, exits nonzero, and a rerun without take-name moves it", async () => {
+  await withArena(async f => {
+    const [winner] = f.manifest.attempts;
+    const h = harness(f, { relocateBaseAssociation: async () => { throw new Error("base metadata refused"); } });
+    expect(await h.run("demo", { winner: winner!.label, takeName: true }, h.context)).toBe(1);
+    expect(await git(destination(f), "branch", "--show-current")).toBe("demo");
+    expect(h.report()!.rename).toMatchObject({ toBranch: "demo", toPath: destination(f) });
+    expect(h.report()!.renameReason).toBeNull();
+    expect(h.output()).toContain(`${winner!.label}'s saved base was not moved to its new folder: base metadata refused`);
+    expect(h.output()).not.toContain("keeps its branch and folder");
+    expect(await savedBase(f, winner!)).toEqual({ kind: "invalid", reason: "stale" });
+    const again = harness(f);
+    expect(await again.run("demo", { winner: winner!.label }, again.context)).toBe(0);
+    expect(await savedBase(f, winner!)).toEqual(trunkBase);
+  });
+});
+
+test("a winner with no saved base, from an arena made before bases were saved, takes the name", async () => {
+  await withArena(async f => {
+    const [winner] = f.manifest.attempts;
+    await clearBaseAssociation(f.repository, await validateArenaAttempt(f.repository, f.manifest, winner!));
+    const h = harness(f);
+    expect(await h.run("demo", { winner: winner!.label, takeName: true }, h.context)).toBe(0);
+    expect(await savedBase(f, winner!)).toEqual({ kind: "unassigned" });
   });
 });
 
