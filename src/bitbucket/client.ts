@@ -27,12 +27,46 @@ export interface BitbucketRequestOptions {
   inspect?: readonly number[];
   /** An outer deadline; aborting it cancels this request too. */
   signal?: AbortSignal;
+  /**
+   * Follow one redirect of a GET: maps the absolute Location to an API path, or null to
+   * refuse it. Without it, every redirect is refused.
+   */
+  follow?: (location: string) => string | null;
 }
 
-/** One bounded request to the fixed Bitbucket Cloud API; never retried, never redirected. */
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * The API path of an absolute URL on the fixed Bitbucket Cloud API under /2.0/repositories/,
+ * for following `next` links and redirects; null for anything else.
+ */
+export function apiRoute(url: string): string | null {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return null; }
+  const api = new URL(bitbucketApi);
+  if (parsed.origin !== api.origin || parsed.username || parsed.password || !parsed.pathname.startsWith(`${api.pathname}/repositories/`)) return null;
+  return `${parsed.pathname.slice(api.pathname.length)}${parsed.search}`;
+}
+
+/**
+ * The API path a redirect may go on to; the login goes only to a path on the same
+ * fixed API, so anything `follow` refuses is a rejection.
+ */
+function redirectTarget(response: Response, path: string, options: BitbucketRequestOptions): string {
+  const location = response.headers.get("location");
+  void response.body?.cancel().catch(() => {});
+  let target: string | null = null;
+  try { target = location && options.follow ? options.follow(new URL(location, `${bitbucketApi}${path}`).href) : null; } catch { target = null; }
+  if (target === null) throw options.rejected(0);
+  return target;
+}
+
+/** One bounded request to the fixed Bitbucket Cloud API; never retried, redirected only as `follow` allows. */
 export async function bitbucketRequest<T>(path: string, runtime: BitbucketRuntime, validate: (body: unknown) => T,
   options: BitbucketRequestOptions): Promise<T> {
   const controller = new AbortController();
+  // Only a GET is followed, so no request body is ever sent twice.
+  const follow = options.follow !== undefined && (options.method ?? "GET") === "GET";
   const outer = options.signal;
   const stop = () => controller.abort();
   outer?.addEventListener("abort", stop, { once: true });
@@ -45,16 +79,26 @@ export async function bitbucketRequest<T>(path: string, runtime: BitbucketRuntim
     const login = await runtime.login(controller.signal);
     controller.signal.throwIfAborted();
     const authorization = `Basic ${Buffer.from(`${login.email}:${login.token}`, "utf8").toString("base64")}`;
-    let response: Response;
-    try {
-      response = await runtime.fetch(`${bitbucketApi}${path}`, {
-        method: options.method ?? "GET", redirect: "error", signal: controller.signal,
-        headers: { Accept: "application/json", Authorization: authorization, "User-Agent": "timber",
-          ...(options.body === undefined ? {} : { "Content-Type": "application/json" }) },
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-      });
-    } catch { throw new Error("Bitbucket network or redirect failure; check connectivity and retry explicitly."); }
+    const send = async (route: string) => {
+      try {
+        return await runtime.fetch(`${bitbucketApi}${route}`, {
+          method: options.method ?? "GET", redirect: follow ? "manual" : "error", signal: controller.signal,
+          headers: { Accept: "application/json", Authorization: authorization, "User-Agent": "timber",
+            ...(options.body === undefined ? {} : { "Content-Type": "application/json" }) },
+          ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+        });
+      } catch { throw new Error("Bitbucket network or redirect failure; check connectivity and retry explicitly."); }
+    };
+    let response = await send(path);
     controller.signal.throwIfAborted();
+    if (follow && redirectStatuses.has(response.status)) {
+      response = await send(redirectTarget(response, path, options));
+      controller.signal.throwIfAborted();
+      if (redirectStatuses.has(response.status)) {
+        void response.body?.cancel().catch(() => {});
+        throw options.rejected(0);
+      }
+    }
     if (!response.ok || response.redirected) {
       if (!response.redirected && options.inspect?.includes(response.status)) {
         let body: unknown;

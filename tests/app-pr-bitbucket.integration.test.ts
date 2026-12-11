@@ -165,7 +165,7 @@ test("a bitbucket.org remote is read from Bitbucket with state, checks, review a
     for (const url of lists) {
       expect(url.searchParams.has("state")).toBe(false);
       expect(url.searchParams.get("sort")).toBe("-created_on");
-      expect(url.searchParams.get("fields")).toBe("+values.participants,+values.source.commit.hash");
+      expect(url.searchParams.get("fields")).toBe("+values.participants,+values.source.commit.hash,+values.merge_commit.hash");
       expect(url.search).toContain("fields=%2Bvalues.participants%2C%2Bvalues.source.commit.hash");
     }
     const [open, closed] = [lists.find(url => url.searchParams.get("q")!.startsWith('(state = "OPEN")'))!,

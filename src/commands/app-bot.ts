@@ -39,7 +39,7 @@ export const defaultAppBotServices = (env: NodeJS.ProcessEnv = process.env): App
 export const defaultBotVerifyServices = (env: NodeJS.ProcessEnv = process.env): BotVerifyServices => ({
   ...repositoryReads(env),
   readBase: (repository, tree) => readBaseAssociation(repository, tree),
-  env, github: defaultReviewerRuntimes(env).github, timeoutMs: defaultBotVerifyTimeoutMs,
+  env, ...defaultReviewerRuntimes(env), timeoutMs: defaultBotVerifyTimeoutMs,
 });
 
 export const defaultBotIssueServices = (cwd: string, env: NodeJS.ProcessEnv = process.env): AppIssuesServices => ({
