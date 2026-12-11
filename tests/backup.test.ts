@@ -6,6 +6,8 @@ import { createBackupCreateHandler, createBackupDoneHandler, createBackupListHan
 import type { BackupListRecord } from "../src/backup/lifecycle";
 import { assertStorageSpace, copySnapshot, sameListing, SnapshotError, walkWorktree } from "../src/backup/snapshot";
 import { newBackupId, validateManifest, validateRecord } from "../src/backup/storage";
+import { readFile } from "node:fs/promises";
+import { runMachineCommand } from "../src/machine";
 import type { CommandContext } from "../src/services";
 import { createServiceDouble, repositoryFixture } from "./helpers/services";
 
@@ -102,6 +104,75 @@ test("cancelled backup selection succeeds without calling the backup service", a
   expect(run.output).toEqual(["Cancelled.\n"]);
   const capped = context();
   await expect(createBackupCreateHandler(services)("TIM-119", capped)).rejects.toThrow("matches 2 worktrees");
+});
+
+function backupTarget(path: string) {
+  return { kind: "worktree" as const, worktree: {
+    path, branch: null, head: "a".repeat(40), isPrimary: false, pathExists: true, locked: null, prunable: null,
+    status: { kind: "known" as const, modified: [], untracked: [], ignored: [] },
+  } };
+}
+
+/** Runs the create handler in result-file mode and returns its exit code and record. */
+async function createWithRecord(services: Parameters<typeof createBackupCreateHandler>[0], run: CommandContext, pausedRebase: boolean) {
+  let result!: { exitCode: number; record: Record<string, unknown> };
+  await withDirectory(async directory => {
+    const file = join(directory, "create.json");
+    // The record reads the repository's real common Git directory.
+    const real = { ...services, discoverRepository: async () => ({ ...repositoryFixture(), commonGitDir: directory }) };
+    // A thrown refusal is written to the record, then thrown again for the CLI to report.
+    const exitCode = await runMachineCommand("backup-create", run,
+      machineContext => createBackupCreateHandler(real)("/work/paused", machineContext, { keep: false, pausedRebase }), file).catch(() => 1);
+    result = { exitCode, record: JSON.parse(await readFile(file, "utf8")) as Record<string, unknown> };
+  });
+  return result;
+}
+
+test("backup create --paused-rebase asks the service to read the paused branch and records what it published", async () => {
+  const calls: unknown[] = [];
+  const services = createServiceDouble({
+    discoverRepository: async () => repositoryFixture(),
+    loadConfig: async () => ({}) as never,
+    resolveOpenTarget: async () => ({ kind: "found", value: backupTarget("/work/paused") }),
+    createBackup: async (_repository, selected, _io, options) => {
+      calls.push(options?.pausedRebase);
+      Object.assign(options!.report!, { result: "created", id: "20261211T000000Z-0123abcd", worktree: selected.path, branch: "feature/x", commit: selected.head });
+      return 0;
+    },
+  });
+  const { exitCode, record } = await createWithRecord(services, context(), true);
+  expect(exitCode).toBe(0);
+  expect(calls).toEqual([true]);
+  expect(record).toMatchObject({ command: "backup-create", outcome: "succeeded", backupCreate: {
+    result: "created", id: "20261211T000000Z-0123abcd", pausedRebase: true, worktree: "/work/paused", branch: "feature/x", commit: "a".repeat(40),
+  } });
+});
+
+test("backup create records a declined storage warning as cancelled", async () => {
+  const services = createServiceDouble({
+    discoverRepository: async () => repositoryFixture(),
+    loadConfig: async () => ({}) as never,
+    resolveOpenTarget: async () => ({ kind: "found", value: backupTarget("/work/paused") }),
+    createBackup: async () => 0,
+  });
+  const { exitCode, record } = await createWithRecord(services, context(), false);
+  expect(exitCode).toBe(0);
+  expect(record).toMatchObject({ outcome: "cancelled", backupCreate: { result: "cancelled", id: null, pausedRebase: false } });
+});
+
+test("backup create in result-file mode never opens a chooser", async () => {
+  let asked = false;
+  const services = createServiceDouble({
+    discoverRepository: async () => repositoryFixture(),
+    loadConfig: async () => ({}) as never,
+    resolveOpenTarget: async () => ({ kind: "ambiguous", candidates: [backupTarget("/work/a"), backupTarget("/work/b")] }),
+  });
+  const run = context({ choose: async () => { asked = true; return null; } });
+  const { exitCode, record } = await createWithRecord(services, run, true);
+  expect(exitCode).toBe(1);
+  expect(asked).toBe(false);
+  expect(record).toMatchObject({ outcome: "failed", backupCreate: { result: "refused", id: null } });
+  expect(record.diagnostic).toContain("matches 2 worktrees");
 });
 
 test("restore resolves the destination from the invoking directory", async () => {

@@ -231,10 +231,16 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
   backup.command("create <branch-or-worktree>")
     .description("Snapshot a worktree's commit and files, including modified, untracked and ignored files")
     .option("--keep", "Keep this backup indefinitely instead of applying backup_retention_days")
-    .addHelpText("after", "\nStored privately in the repository's Git directory, so removing the worktree keeps the backup.\nIgnored files such as .env are copied. The Git index and in-progress operations are not captured.\nRefuses worktrees with an in-progress rebase, merge or similar operation. Never runs hooks, editors or agents.\nFirst deletes expired, unprotected backups. Backups expire after backup_retention_days (default 7);\nwarns before backups exceed backup_storage_warning (default 5GiB) and refuses without a terminal.")
-    .action(async (input: string, options: { keep?: boolean }) => {
-      if (!handlers.backupCreate) throw new Error("Backup handler is unavailable in this embedding.");
-      onExitCode(await handlers.backupCreate(input, context, { keep: options.keep === true }));
+    .option("--paused-rebase", "Back up a worktree whose rebase is paused, as rebase --resolve does before its assistant")
+    .option("--result-file <path>", "Write an experimental v1 JSON outcome to a new file")
+    .addHelpText("after", "\nStored privately in the repository's Git directory, so removing the worktree keeps the backup.\nIgnored files such as .env are copied. The Git index and in-progress operations are not captured.\nRefuses worktrees with an in-progress rebase, merge or similar operation.\n--paused-rebase backs up a worktree whose rebase is paused, and refuses any other. Never runs hooks, editors or agents.\nFirst deletes expired, unprotected backups. Backups expire after backup_retention_days (default 7);\na --paused-rebase backup's retention starts once that rebase is seen to finish or be aborted.\nWarns before backups exceed backup_storage_warning (default 5GiB) and refuses without a terminal.")
+    .action(async (input: string, options: { keep?: boolean; pausedRebase?: boolean; resultFile?: string }) => {
+      const create = handlers.backupCreate;
+      if (!create) throw new Error("Backup handler is unavailable in this embedding.");
+      const createOptions = { keep: options.keep === true, pausedRebase: options.pausedRebase === true };
+      onExitCode(options.resultFile === undefined
+        ? await create(input, context, createOptions)
+        : await runMachineCommand("backup-create", context, machineContext => create(input, machineContext, createOptions), options.resultFile));
     });
   backup.command("restore <id> <destination>")
     .description("Recover a backup into a new directory on branch recovery/<id>")
