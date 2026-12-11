@@ -217,7 +217,7 @@ export interface CommandHandlers {
   /** Optional for existing embedders; production entry point wires pull requests. */
   pr?(input: string, options: PullRequestOptions, context: CommandContext): Promise<number>;
   /** Optional for existing embedders; production entry point wires backups. */
-  backupCreate?(input: string, context: CommandContext, options?: { keep: boolean }): Promise<number>;
+  backupCreate?(input: string, context: CommandContext, options?: { keep: boolean; pausedRebase?: boolean }): Promise<number>;
   backupCleanup?(context: CommandContext): Promise<number>;
   backupKeep?(id: string, keep: boolean, context: CommandContext): Promise<number>;
   backupRestore?(id: string, destination: string, context: CommandContext): Promise<number>;

@@ -32,31 +32,52 @@ interface Source {
   gitDirectory: string;
   /** Other registered worktree roots, excluded when nested inside the source. */
   others: string[];
+  /** The branch of the paused rebase being backed up; undefined for an ordinary backup. */
+  pausedBranch: string | undefined;
 }
+
+/** Asks preflight to read the paused rebase's branch from the worktree itself. */
+const readPausedRebase: unique symbol = Symbol("read the paused rebase's branch");
+type PausedRebaseRead = typeof readPausedRebase;
 
 /** Identity checks need registration only; status scans could run repository filters. */
 function uninspected(tree: WorktreeInventory): Worktree {
   return { ...tree, pathExists: true, status: { kind: "unknown", reason: "Not inspected" } };
 }
 
-async function assertPausedRebase(tree: WorktreeInventory, branch: string): Promise<void> {
-  const operation = await gitOperation(tree.path);
-  if (operation !== "rebase") {
-    throw new Error(`Expected a paused rebase at ${safeDisplay(tree.path)}; no backup was created.`);
+/**
+ * The branch whose rebase is paused in this worktree, read from Git's merge-backend
+ * rebase state (as timber rebase starts one). Refuses when no rebase is paused there.
+ */
+async function pausedRebaseBranchOf(path: string): Promise<string> {
+  const operation = await gitOperation(path);
+  if (operation === "rebase/am") {
+    throw new Error(`The rebase paused at ${safeDisplay(path)} uses Git's apply backend; only a paused merge-backend rebase (as timber rebase starts) can be backed up. No backup was created.`);
   }
-  const headName = await git(tree.path, ["rev-parse", "--git-path", "rebase-merge/head-name"]);
+  if (operation !== "rebase") {
+    throw new Error(`Expected a paused rebase at ${safeDisplay(path)}; no backup was created.`);
+  }
+  const headName = await git(path, ["rev-parse", "--git-path", "rebase-merge/head-name"]);
   let name: string;
-  try { name = (await readFile(resolve(tree.path, headName.stdout.replace(/\n$/u, "")), "utf8")).replace(/\n$/u, ""); }
+  try { name = (await readFile(resolve(path, headName.stdout.replace(/\n$/u, "")), "utf8")).replace(/\n$/u, ""); }
   catch { throw new Error("Cannot identify the paused rebase's branch; no backup was created."); }
-  if (headName.exitCode !== 0 || name !== `refs/heads/${branch}`) {
+  if (!name.startsWith("refs/heads/") || name === "refs/heads/") {
+    throw new Error("Cannot identify the paused rebase's branch; no backup was created.");
+  }
+  return name.slice("refs/heads/".length);
+}
+
+async function assertPausedRebase(tree: WorktreeInventory, branch: string): Promise<void> {
+  if (await pausedRebaseBranchOf(tree.path) !== branch) {
     throw new Error("The paused rebase belongs to another branch; no backup was created.");
   }
 }
 
 /** Fresh identity and idle-state checks for the selected source worktree. */
 async function preflight(
-  repository: RepositoryContext, selected: Pick<Worktree, "path" | "branch" | "head">, pausedRebaseBranch?: string,
+  repository: RepositoryContext, selected: Pick<Worktree, "path" | "branch" | "head">, pausedRebaseBranch?: string | PausedRebaseRead,
 ): Promise<Source> {
+  let pausedBranch: string | undefined;
   if (!isAbsolute(selected.path)) throw new Error("Backup requires an absolute registered worktree path.");
   const trees = await listWorktreeInventory(repository);
   const matches = trees.filter(tree => samePath(tree.path, selected.path));
@@ -66,7 +87,9 @@ async function preflight(
     throw new Error("Selected worktree is missing, stale or locked; repair it explicitly before backing it up.");
   }
   await assertWorktreeIdentity(repository, uninspected(tree));
-  if (pausedRebaseBranch !== undefined) await assertPausedRebase(tree, pausedRebaseBranch);
+  // The paused branch is read only after the registration and identity checks above.
+  if (pausedRebaseBranch === readPausedRebase) pausedBranch = await pausedRebaseBranchOf(tree.path);
+  else if (pausedRebaseBranch !== undefined) { await assertPausedRebase(tree, pausedRebaseBranch); pausedBranch = pausedRebaseBranch; }
   else {
     const operation = await gitOperation(tree.path);
     if (operation !== null) {
@@ -89,7 +112,7 @@ async function preflight(
   }
   const gitDirectory = await output(tree.path, ["rev-parse", "--absolute-git-dir"]);
   return {
-    tree, gitDirectory,
+    tree, gitDirectory, pausedBranch,
     // Git admin directories are excluded by path as well as by the `.git` name.
     others: [...trees.filter(other => !samePath(other.path, tree.path)).map(other => other.path),
       gitDirectory, await realpath(repository.commonGitDir)],
@@ -111,13 +134,40 @@ export interface BackupCreateOptions {
   ask?: TerminalTextPrompt | undefined;
   now?: () => Date;
   /**
-   * Used only by `timber rebase --resolve`: accept a paused merge-backend rebase of
-   * this branch (detached HEAD) and record the branch. The index and rebase state
-   * are still not captured.
+   * Set by `timber rebase --resolve` and `timber backup create --paused-rebase`: accept
+   * a paused merge-backend rebase of this branch (detached HEAD) and record the branch.
+   * The index and rebase state are still not captured.
    */
   pausedRebaseBranch?: string;
-  /** Used only by `timber rebase --resolve`: receives the published backup ID. */
-  report?: { id: string | null };
+  /**
+   * Set by `timber backup create --paused-rebase`: as `pausedRebaseBranch`, with the
+   * branch read from the worktree's rebase state once its identity is checked.
+   */
+  pausedRebase?: boolean;
+  /** Filled in once the backup is published, and only then. */
+  report?: { id: string | null } & Partial<Omit<BackupCreateReport, "id" | "pausedRebase">>;
+}
+
+export type BackupCreateResult = "created" | "refused" | "cancelled";
+
+/** Observed facts for the app record of one `backup create`; filled in once the backup is published. */
+export interface BackupCreateReport {
+  result: BackupCreateResult;
+  /** The published backup ID; null unless created. */
+  id: string | null;
+  /** True when `--paused-rebase` was given. */
+  pausedRebase: boolean;
+  /** The backed-up worktree's registered path; null unless created. */
+  worktree: string | null;
+  /** The branch recorded in the backup, the paused rebase's for `--paused-rebase`; null unless created or for a detached HEAD. */
+  branch: string | null;
+  /** The commit the backup keeps; null unless created. */
+  commit: string | null;
+}
+
+/** Until a backup is published, a stop is a refusal that created nothing. */
+export function createBackupCreateReport(pausedRebase: boolean): BackupCreateReport {
+  return { result: "refused", id: null, pausedRebase, worktree: null, branch: null, commit: null };
 }
 
 const defaultCreateOptions: BackupCreateOptions = { keep: false, settings: { retentionDays: 7, warningBytes: 5 * 1024 ** 3 } };
@@ -184,8 +234,8 @@ export async function createBackup(
   repository: RepositoryContext, selected: Worktree, io: CommandIO, options: BackupCreateOptions = defaultCreateOptions,
 ): Promise<number> {
   const now = options.now ?? (() => new Date());
-  const paused = options.pausedRebaseBranch;
-  const source = await preflight(repository, selected, paused);
+  const source = await preflight(repository, selected, options.pausedRebaseBranch ?? (options.pausedRebase ? readPausedRebase : undefined));
+  const paused = source.pausedBranch;
   // Expired, unprotected backups go first; a partial deletion is reported and makes the run exit 1.
   let cleanup;
   try { cleanup = await cleanupExpiredBackups(repository, io, now(), { quietWhenNone: true }); }
@@ -250,7 +300,7 @@ export async function createBackup(
     try { await rename(working, published); }
     catch { throw new Error("Could not publish the backup; no backup was created."); }
     summary = { entries: manifest.length, bytes };
-    if (options.report) options.report.id = id;
+    if (options.report) Object.assign(options.report, { result: "created", id, worktree: source.tree.path, branch: paused ?? source.tree.branch, commit });
   } catch (error) {
     await rm(working, { recursive: true, force: true }).catch(() => {});
     if (refCreated) await git(source.tree.path, ["update-ref", "-d", ref, commit]).catch(() => {});

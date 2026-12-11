@@ -818,9 +818,13 @@ ticket matching, filtered to registered worktrees, with the existing chooser or
 capped diagnostic; cancellation does not mutate. The primary worktree is eligible.
 Detached worktrees with a commit are eligible. Refuse missing, stale, locked,
 unverifiable and unborn targets, and in-progress rebase/am/merge/cherry-pick/revert/
-sequencer state; finish or abort those explicitly first. Only `rebase --resolve` backs up a
-paused `rebase-merge` rebase of the recorded branch (detached HEAD); `timber
-backup create` keeps refusing it.
+sequencer state; finish or abort those explicitly first. Only `rebase --resolve` and
+`backup create --paused-rebase` (#312) back up a paused `rebase-merge` rebase of the
+recorded branch (detached HEAD); `timber backup create` without the flag keeps
+refusing it. `--paused-rebase` refuses a worktree with no paused rebase, a rebase
+paused by Git's apply backend, and a rebase started from a detached HEAD (its branch
+cannot be read). It reads the branch from Git's rebase state once the worktree's
+registration and identity are checked, so both paths make the same backup.
 
 Storage lives in `<commonGitDir>/timber/backups/`, outside every worktree, so
 `timber done` or `git worktree remove` cannot delete it. Deleting the repository's
@@ -976,9 +980,9 @@ protects every backup: an admin directory or rebase marker that cannot be
 inspected, a link in `worktrees/`, rebase state whose branch cannot be read (this
 includes `git am`), or a record whose source admin directory cannot be mapped.
 A missing admin directory, for example after `timber done`, is not rebase
-state. A backup made by `rebase --resolve` from a paused merge-backend rebase
-records the rebased branch, so the scan above protects it while that rebase is
-active. Its record has `origin: "rebase"`, and its retention starts only once
+state. A backup made by `rebase --resolve` or `backup create --paused-rebase`
+from a paused merge-backend rebase records the rebased branch, so the scan
+above protects it while that rebase is active. Its record has `origin: "rebase"`, and its retention starts only once
 the rebase's end is observed; see [rebase-origin
 retention](#rebase-origin-retention-188). Protected backups are listed with their reason and are
 never offered, by either form of `backup done`.
@@ -1063,7 +1067,7 @@ invalid. Diagnostics name the file and key, never the value.
 New backups write record version 2. It adds three fields to version 1:
 
 - `origin`: `"manual"` for `timber backup create`, `"rebase"` for the backup
-  `rebase --resolve` makes of a paused rebase
+  `rebase --resolve` or `backup create --paused-rebase` makes of a paused rebase
 - `retentionDays`: the effective `backup_retention_days` when the backup was
   created, a positive integer or `null` for until deleted
 - `keep`: `true` when the backup is kept indefinitely
@@ -1286,6 +1290,11 @@ Values are written with the existing setup publication rules. The app settings
 interface carries both keys over unchanged and does not edit them.
 
 ## Backups for app consumers (#168)
+
+`timber backup create <branch-or-worktree> --result-file <path>` creates exactly
+as above, with or without `--paused-rebase` (#312), and also writes one v1 record;
+human output and exit codes are unchanged. See
+[Backup create outcome](ide-contract.md#backup-create-outcome).
 
 `timber backup restore <id> <destination> --result-file <path>` restores exactly
 as above and also writes one v1 record; human output and exit codes are unchanged.

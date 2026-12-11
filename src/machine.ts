@@ -6,7 +6,7 @@ import { readIssueLink, type IssueLinkRead } from "./git/issue-link";
 import type { AppConfigReport } from "./app-config/settings";
 import type { ArenaNewReport, ArenaPickReport } from "./arena/report";
 import type { BackupDeleteReport } from "./backup/lifecycle";
-import type { BackupRestoreReport } from "./backup/service";
+import type { BackupCreateReport, BackupRestoreReport } from "./backup/service";
 import type { RebaseReport } from "./git/rebase";
 import type { BaseChangeReport } from "./commands/base";
 import type { PublishReport } from "./git/publish";
@@ -34,6 +34,8 @@ export interface MachineReporter {
   pr(report: PullRequestReport): void;
   /** Attaches the live settings report; it is read once the handler has finished. */
   config(report: AppConfigReport): void;
+  /** Attaches the live backup creation report; it is read once the handler has finished. */
+  backupCreate(report: BackupCreateReport): void;
   /** Attaches the live backup restore report; it is read once the handler has finished. */
   backupRestore(report: BackupRestoreReport): void;
   /** Attaches the live backup deletion report; it is read once the handler has finished. */
@@ -81,7 +83,7 @@ interface WorktreeRecord extends Worktree {
 
 export interface MachineRecord {
   schemaVersion: 1;
-  command: "ls" | "new" | "open" | "done" | "rebase" | "base" | "publish" | "pr" | "config" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
+  command: "ls" | "new" | "open" | "done" | "rebase" | "base" | "publish" | "pr" | "config" | "backup-create" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
   outcome: "succeeded" | "cancelled" | "failed";
   exitCode: number;
   repository: RepositoryIdentity | null;
@@ -100,6 +102,8 @@ export interface MachineRecord {
   pr?: PullRequestReport;
   /** Present only for a settings apply. */
   config?: AppConfigReport;
+  /** Present only for backup-create. */
+  backupCreate?: BackupCreateReport;
   /** Present only for backup-restore. */
   backupRestore?: BackupRestoreReport;
   /** Present only for backup-delete. */
@@ -168,6 +172,7 @@ export async function runMachineCommand(
     baseChange: report => { record.baseChange = report; },
     pr: report => { record.pr = report; },
     config: report => { record.config = report; },
+    backupCreate: report => { record.backupCreate = report; },
     backupRestore: report => { record.backupRestore = report; },
     backupDelete: report => { record.backupDelete = report; },
     arenaNew: report => { record.arenaNew = report; },
@@ -188,6 +193,8 @@ export async function runMachineCommand(
           ? "Rebase paused with conflicts; resolve and stage them, then continue or abort with Git in the worktree."
           : record.rebase !== undefined
             ? "Git rebase failed or was interrupted; inspect the worktree with Git before retrying."
+          : record.backupCreate?.result === "created"
+            ? "The backup was created, but expiry cleanup before it did not delete every expired backup; see stderr."
             : "Command returned a nonzero exit status; reconcile the worktree inventory before retrying.";
       }
     } catch (error) {

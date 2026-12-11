@@ -4,7 +4,7 @@ This additive interface is experimental. It supports repository inventory,
 ordinary New/Open outcomes, Rebase, Publish and PR outcomes, reading, saving and
 checking settings for app consumers, reading each worktree's pull request,
 listing who can review a worktree's pull request, reading a worktree's linked
-issue, listing recovery backups, restoring or
+issue, listing recovery backups, creating, restoring or
 deleting one recovery backup, and listing, launching, creating and picking arenas.
 It does not change the existing
 human CLI, release version, setup/provider/workflow behavior, or platform promises.
@@ -16,7 +16,7 @@ No IDE consumer is included. Rebase, Publish and PR records, native cleanup appr
 [issue updates for app consumers](#issue-updates-for-app-consumers-experimental-v1),
 [backups for app consumers](#backups-for-app-consumers-experimental-v1),
 [arenas for app consumers](#arenas-for-app-consumers-experimental-v1), and the
-[backup restore](#backup-restore-outcome) and [backup delete](#backup-delete-outcome) outcomes are described below. Linux x86_64 is the tested
+[backup create](#backup-create-outcome), [backup restore](#backup-restore-outcome) and [backup delete](#backup-delete-outcome) outcomes are described below. Linux x86_64 is the tested
 initial target. Consumers must check `schemaVersion` and reject unsupported versions.
 Within v1, ignore additional object fields; incompatible changes require a new version.
 
@@ -37,6 +37,7 @@ timber rebase --result-file /private/temp/rebase.json -- '/absolute/worktree pat
 timber base --set origin/main --result-file /private/temp/base.json -- '/absolute/worktree path'
 timber publish --result-file /private/temp/publish.json -- '/absolute/worktree path'
 timber pr --title 'Add login' --result-file /private/temp/pr.json -- '/absolute/worktree path'
+timber backup create --paused-rebase --result-file /private/temp/create.json -- '/absolute/worktree path'
 timber backup restore --result-file /private/temp/restore.json -- '<id>' '/absolute/new directory'
 timber __app-backup delete --id '<id>' --record-sha256 '<digest>' --result-file /private/temp/delete.json
 timber __app-arena tools
@@ -96,8 +97,9 @@ nothing. See [Publish outcome](#publish-outcome).
 A missing `--title` is reported in the record, not by option parsing. See
 [Pull request outcome](#pull-request-outcome).
 
-`backup restore` accepts `--result-file <path>` under the same rules and launches
-nothing. The hidden `__app-backup delete` requires it. See
+`backup create` and `backup restore` accept `--result-file <path>` under the same
+rules and launch nothing. The hidden `__app-backup delete` requires it. See
+[Backup create outcome](#backup-create-outcome),
 [Backup restore outcome](#backup-restore-outcome) and
 [Backup delete outcome](#backup-delete-outcome).
 
@@ -223,6 +225,15 @@ type BackupRestoreRecord = {
   cleanup: string[];          // manual commands for what remains; empty unless partial
 };
 
+type BackupCreateRecord = {
+  result: "created" | "refused" | "cancelled";
+  id: string | null;          // the published backup ID; null unless created
+  pausedRebase: boolean;      // --paused-rebase was given
+  worktree: string | null;    // registered path backed up; null unless created
+  branch: string | null;      // recorded branch, the paused rebase's with --paused-rebase; null unless created or detached
+  commit: string | null;      // commit the backup keeps; null unless created
+};
+
 type BackupDeleteRecord = {
   result: "deleted" | "refused" | "partial";
   id: string | null;          // requested ID once well formed; raw input is never echoed
@@ -238,7 +249,7 @@ type BackupDeleteRecord = {
 
 type RecordV1 = {
   schemaVersion: 1;
-  command: "ls" | "new" | "open" | "done" | "rebase" | "base" | "publish" | "pr" | "config" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
+  command: "ls" | "new" | "open" | "done" | "rebase" | "base" | "publish" | "pr" | "config" | "backup-create" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
   outcome: "succeeded" | "cancelled" | "failed";
   exitCode: number;
   repository: RepositoryIdentity | null;
@@ -251,6 +262,7 @@ type RecordV1 = {
   publish?: PublishRecord;      // always present for publish, including refusals
   pr?: PullRequestRecord;       // always present for pr, including refusals
   config?: ConfigApplyRecord;   // always present for a settings apply
+  backupCreate?: BackupCreateRecord;   // always present for backup-create, including refusals
   backupRestore?: BackupRestoreRecord; // always present for backup-restore, including refusals
   backupDelete?: BackupDeleteRecord;   // always present for backup-delete, including refusals
   arenaNew?: ArenaNewReport;    // arena-new, once the arena was reserved
@@ -679,6 +691,36 @@ issue is mentioned by its `https://github.com/.../issues/<n>` link instead. An
 `worktree` is the selected worktree as it was before the push. It is null when
 no single target was selected. Result-file mode never opens a chooser, so
 `cancelled` does not occur. Select by exact branch or absolute path.
+
+## Backup create outcome
+
+`timber backup create <branch-or-worktree> --result-file <path>` creates a
+backup with the rules of the [CLI contract](cli-contract.md#worktree-recovery-backups-119).
+Human stdout/stderr and exit codes are unchanged. The record has
+`command: "backup-create"`, `worktree: null`, `materialized: false`, no
+`worktrees`, and a `backupCreate` object whose `result` is the value to branch on:
+
+| `result` | `outcome` | Exit | Meaning |
+| --- | --- | --- | --- |
+| `created` | `succeeded` | 0 | Backup `id` of `worktree` on `branch` at `commit` is published and listed. |
+| `created` | `failed` | 1 | As above, but expiry cleanup before it did not delete every expired backup (stderr says which). The new backup is usable. |
+| `refused` | `failed` | 1 | Nothing was created. `diagnostic` says why. |
+| `cancelled` | `cancelled` | 0 | The person declined the storage warning in a terminal. Nothing was created. |
+
+- With `--paused-rebase`, the worktree must hold a paused merge-backend rebase
+  (as `timber rebase` starts one), and Timber makes the backup
+  `timber rebase --resolve` makes before its assistant starts: the paused
+  branch is recorded, and retention starts only once that rebase is seen to
+  finish or be aborted. It refuses, creating nothing, without a paused rebase,
+  for a rebase paused by Git's apply backend, and for a rebase started from a
+  detached HEAD. Without the flag, a paused rebase is refused as before.
+- An app backing up before it hands conflicts to an agent should show the
+  command first and send nothing unless `result` is `created`.
+- Without a terminal, a storage warning refuses (`refused`); the human stderr
+  shows the warning. Select by exact branch or absolute path: result-file mode
+  never opens a chooser.
+- The backup appears in [`timber backup list --json`](#backups-for-app-consumers-experimental-v1);
+  the top-level `worktree` stays null.
 
 ## Backup restore outcome
 

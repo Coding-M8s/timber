@@ -1,22 +1,45 @@
 import { backupSettings } from "../backup/retention";
-import { createBackupRestoreReport } from "../backup/service";
-import type { CommandHandlers, CommandServices } from "../services";
+import { createBackupCreateReport, createBackupRestoreReport } from "../backup/service";
+import type { BackupCreateReport } from "../backup/service";
+import type { CommandContext, CommandHandlers, CommandServices } from "../services";
 import { selectRegisteredWorktree } from "./select-worktree";
 
-/** Select a registered worktree; the backup service owns fresh checks and storage. */
+/**
+ * Select a registered worktree; the backup service owns fresh checks and storage.
+ * With `pausedRebase`, the worktree must hold a paused rebase, backed up as
+ * `timber rebase --resolve` does before its assistant starts.
+ */
 export function createBackupCreateHandler(
   services: Pick<CommandServices, "discoverRepository" | "loadConfig" | "resolveOpenTarget" | "createBackup">,
 ): NonNullable<CommandHandlers["backupCreate"]> {
   return async (input, context, options = { keep: false }) => {
+    const pausedRebase = options.pausedRebase === true;
+    // Result-file mode reports through the record; a stop before publication is a refusal.
+    const report = createBackupCreateReport(pausedRebase);
+    context.machine?.backupCreate(report);
     if (!input.trim()) throw new Error("Provide an existing branch or absolute worktree path to back up.");
     const repository = await services.discoverRepository(context.cwd);
+    await context.machine?.repository(repository);
     const config = await services.loadConfig(repository);
-    const selected = await selectRegisteredWorktree(services, repository, config, input, context,
+    // A machine consumer gets exact-selection guidance, never a chooser.
+    const { choose: _choose, ...withoutChooser } = context;
+    const selected = await selectRegisteredWorktree(services, repository, config, input, context.machine ? withoutChooser : context,
       { command: "backup", past: "backed up", rerun: "timber backup create" });
-    if (selected === null) { context.io.stdout("Cancelled.\n"); return 0; }
-    return services.createBackup(repository, selected, context.io,
-      { keep: options.keep, settings: backupSettings(config), ask: context.ask });
+    if (selected === null) return cancelled(report, context);
+    // The service fills the report in once the backup is published, and only then.
+    const status = await services.createBackup(repository, selected, context.io,
+      { keep: options.keep, settings: backupSettings(config), ask: context.ask, pausedRebase, report });
+    // Declining the storage warning returns without publishing anything.
+    if (report.result !== "created" && status === 0) return cancelled(report, context, false);
+    return status;
   };
+}
+
+function cancelled(report: BackupCreateReport, context: CommandContext, say = true): number {
+  report.result = "cancelled";
+  context.machine?.cancelled();
+  if (say) context.io.stdout("Cancelled.\n");
+  return 0;
 }
 
 /** Policy-driven deletion of expired backups; needs no terminal and reads no configuration. */
