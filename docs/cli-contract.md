@@ -694,7 +694,7 @@ remain unchanged. `--base` with an existing worktree is refused with nothing
 changed and guidance naming `timber base`. Use `base --set <ref>` to assign or
 correct a base later without rebasing, or `rebase --base <ref>` to assign one
 while rebasing.
-Arena creation is unchanged.
+`arena new` saves each attempt's base the same way; see [arena attempts](#attempts-records-and-failures).
 
 `ls` shows a BASE column after BRANCH: remote bases display `remote/branch`, local
 bases display `refs/heads/branch`, commit bases display the first 12 characters of
@@ -2761,6 +2761,16 @@ worktree/branch environment data; inherited TIMBER_WORKFLOW/TIMBER_TASK_ID are
 removed. Tools may store their own transcripts/output; native model file access is
 not universally guaranteed by Timber transport tests.
 
+Each attempt saves a base association right after it is created and bound, as
+`new` does: the ref the arena resolved, so `--base <ref>` saves that ref, the
+default source saves the configured base or remote default, and a ticket source
+saves that ticket branch. `timber base`, `ls`, `rebase` and `done` read it like any
+other saved base. A save failure stops the arena as a creation failure for that
+attempt: its worktree is created and bound and stays, later attempts are not
+created, and Timber prints `timber base --set <ref> -- <path>`. That retry saves
+the base only; the arena does not resume creation, and resume refuses an attempt
+whose creation failed.
+
 Create/bind all attempts, run ordinary hooks for all, then editor policy and optional
 foreground agent per attempt. `--no-agent` prepares only. Explicit group selection
 opts into initial interactive launch independent of ordinary agent.enabled.
@@ -2975,8 +2985,9 @@ worktrees are kept with a reason. Never steal locks or recreate arenas.
 With `--take-name`, once every other attempt is removed or already removed, the
 winner takes the arena's name: `git branch -m arena/<name>/<label> <name>`, then
 `git worktree move` to the folder `timber new <name>` would plan, with the same
-path rules. Files, index, ignored files, stash entries, reflog and branch config
-stay intact. Nothing is merged or pushed and no remote branch is renamed. Archive
+path rules. Files, index, ignored files, stash entries, reflog, branch config
+and the saved base stay intact: the base record names the worktree's path, so it is
+written again at the new folder. Nothing is merged or pushed and no remote branch is renamed. Archive
 refs are unchanged.
 
 - Before anything changes, an existing local branch `<name>`, a known remote
@@ -2993,6 +3004,10 @@ refs are unchanged.
   winner is found by its private identity marker, never by name. If the move
   fails cleanly, the branch name is put back and the plan dropped. A winner that
   already took the arena's name is a no-op.
+- If the saved base cannot be written at the new folder, the rename stands, the
+  reason is printed, and the pick exits nonzero. Rerunning the printed command
+  moves the base. A winner with no saved base, from an arena made before attempts
+  saved one, keeps none.
 - After the rename, `--inspect`, `--inspect --json` and `__app-arena list` show the
   winner at its new branch and path. A different winner can no longer be picked.
 - Timber cannot see processes running in the winner. It must be inactive: stop

@@ -3,6 +3,7 @@ import { withRepository } from "./git";
 import { discoverRepository } from "../../src/git/repository";
 import { resolveBase } from "../../src/git/branches";
 import { createWorktree } from "../../src/git/create-worktree";
+import { writeBaseAssociation } from "../../src/git/base-metadata";
 import { planArena } from "../../src/arena/plan";
 import { resolveArenaGroups } from "../../src/arena/participants";
 import { reserveArena, readArena } from "../../src/arena/storage";
@@ -36,6 +37,8 @@ export async function withArena(
       for (const a of plan.attempts) {
         const tree = await createWorktree(repository, { kind: "new", branch: a.branch, base, expectedPath: a.path }, config);
         await session.bind(a.id, tree);
+        // As arena new does: each attempt saves the arena's base.
+        await writeBaseAssociation(repository, tree, base.ref);
       }
       for (const a of session.manifest.attempts) a.stage = "ready";
       await session.save();

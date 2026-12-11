@@ -1,7 +1,8 @@
 # Remembered worktree bases
 
 Timber remembers the branch, or the commit, selected when `timber new` creates a worktree. `timber ls`
-shows that choice in its BASE column. The saved base is the
+shows that choice in its BASE column. `timber arena new` saves the arena's source the
+same way for each attempt. The saved base is the
 intended target for future rebases and cleanup; it follows the branch's current tip.
 
 ```sh

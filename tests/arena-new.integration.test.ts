@@ -13,6 +13,7 @@ import {
 } from "../src/arena/storage";
 import { collectArenaInput } from "../src/arena/input";
 import { runSetup } from "../src/hooks";
+import { readBaseAssociation, writeBaseAssociation } from "../src/git/base-metadata";
 import type { RepositoryConfig } from "../src/types";
 import type { ArenaServices } from "../src/arena/services";
 
@@ -65,6 +66,7 @@ async function fixture(
         throw new Error("unexpected source chooser");
       },
       createWorktree,
+      writeBaseAssociation,
       planDraft: planArenaDraft,
       reserveArena,
       validateArenaAttempt,
@@ -650,5 +652,66 @@ test("unsupported arena effort fails before any worktree or record creation", as
     expect(await git(primary, "show-ref")).toBe(before);
     expect((await git(primary, "worktree", "list", "--porcelain")).split("worktree ")).toHaveLength(2);
     expect(await stat(join(primary, ".git/timber/arenas/unsupported-effort")).catch(() => null)).toBeNull();
+  });
+});
+
+test("each attempt saves the arena's base: the configured default without --base, the given ref with it", async () => {
+  const { createArenaNewHandler } = await import("../src/commands/arena-new");
+  // The configured default is trunk either way, so --base release must save release instead.
+  for (const base of [undefined, "release"]) {
+    await fixture(async ({ primary, taskFile, services, context }) => {
+      await git(primary, "branch", "release");
+      const handler = createArenaNewHandler({
+        ...services,
+        loadConfig: async () => ({ ...config, baseBranch: "trunk" }),
+      });
+      expect(
+        await handler(
+          "demo",
+          { taskFile, participants: ["manual:2"], agent: false, ...(base === undefined ? {} : { base }) },
+          context,
+        ),
+      ).toBe(0);
+      const repo = await discoverRepository(primary);
+      const saved = await readArena(repo, "demo");
+      expect(saved.manifest.attempts).toHaveLength(2);
+      for (const attempt of saved.manifest.attempts) {
+        const tree = await validateArenaAttempt(repo, saved.manifest, attempt);
+        expect(await readBaseAssociation(repo, tree)).toEqual({ kind: "assigned", ref: `refs/heads/${base ?? "trunk"}` });
+      }
+    });
+  }
+});
+
+test("a failed base save stops the arena like a failed creation and names the retry", async () => {
+  const { createArenaNewHandler } = await import("../src/commands/arena-new");
+  await fixture(async ({ primary, taskFile, services, context, output }) => {
+    let saves = 0;
+    const handler = createArenaNewHandler({
+      ...services,
+      writeBaseAssociation: async (...args) => {
+        if (++saves === 2) throw new Error("SECRET permission detail");
+        return writeBaseAssociation(...args);
+      },
+    });
+    expect(
+      await handler("demo", { taskFile, participants: ["manual:3"], base: "trunk", agent: false }, context),
+    ).toBe(1);
+    const repo = await discoverRepository(primary);
+    const { manifest } = await readArena(repo, "demo");
+    const [first, second, third] = manifest.attempts;
+    expect(await readBaseAssociation(repo, await validateArenaAttempt(repo, manifest, first!)))
+      .toEqual({ kind: "assigned", ref: "refs/heads/trunk" });
+    // The failed attempt is created and bound, with no base; the next one was never created.
+    expect(second).toMatchObject({ stage: "failed", failedStage: "creation" });
+    expect(second!.worktreeGitDir).not.toBeNull();
+    expect(await readBaseAssociation(repo, await validateArenaAttempt(repo, manifest, second!)))
+      .toEqual({ kind: "unassigned" });
+    expect(third!.stage).toBe("planned");
+    await expect(stat(third!.path)).rejects.toThrow();
+    expect(output()).toContain(`Arena creation failed for ${second!.label}`);
+    expect(output()).toContain(`timber base --set 'refs/heads/trunk' -- '${second!.path}'`);
+    expect(output()).not.toContain("Inspect any partial Git creation");
+    expect(output()).not.toContain("SECRET");
   });
 });

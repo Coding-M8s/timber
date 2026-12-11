@@ -2,7 +2,7 @@ import { arenaIdentity } from "../arena/source";
 import { arenaRunBlock, arenaStartText, arenaResumeRetry } from "../arena/display";
 import { terminalStyle as arenaStyle } from "../terminal-style";
 import type { CommandContext } from "../services";
-import { FormattedError, retryForDisplay, safeDisplay } from "../display";
+import { FormattedError, baseRetry, retryForDisplay, safeDisplay, shellQuoteForDisplay } from "../display";
 import { workflowEditor } from "../workflow";
 import type { ArenaServices } from "../arena/services";
 import type {
@@ -22,6 +22,14 @@ function recovery(path: string, setup = false): string {
     options,
   );
 }
+/** What to do after a creation-stage failure; `retry` is set when only the base save failed. */
+function creationFailure(retry: string | null): string[] {
+  return retry === null
+    ? ["Inspect any partial Git creation; no automatic rollback occurred."]
+    : ["Its worktree was created, but its base was not saved. Later attempts were not created.",
+      "Inspect its private Git metadata and permissions, then save the base with:", `  ${retry}`];
+}
+
 /** Prepare every attempt before owning the terminal for its sequential initial launches. */
 export function createArenaNewHandler(services: ArenaServices) {
   return async (
@@ -143,6 +151,8 @@ export function createArenaNewHandler(services: ArenaServices) {
     let stage: NonNullable<ArenaAttemptRecord["failedStage"]> = "creation";
     let exitCode = 0;
     let failure: ArenaNewReport["failure"] = null;
+    // Set when an attempt was created and bound but its base could not be saved.
+    let baseFailure: string | null = null;
     try {
       context.io.stdout(out.heading("Preparing workspaces") + "\n");
       let created = 0;
@@ -159,6 +169,12 @@ export function createArenaNewHandler(services: ArenaServices) {
           config,
         );
         await session.bind(attempt.id, worktree);
+        try {
+          await services.writeBaseAssociation(repository, worktree, base.ref);
+        } catch (error) {
+          baseFailure = baseRetry(worktree.path, shellQuoteForDisplay(base.ref));
+          throw error;
+        }
         context.io.stdout(
           `  ${out.success(`[${++created}/${plan.attempts.length}] Created ${attempt.label}`)}\n    ${safeDisplay(worktree.path)}\n`,
         );
@@ -272,7 +288,7 @@ export function createArenaNewHandler(services: ArenaServices) {
         ...(active ? [
           "", "Planned location:", `  ${safeDisplay(active.path)}`,
           ...(stage === "creation"
-            ? ["Inspect any partial Git creation; no automatic rollback occurred."]
+            ? creationFailure(baseFailure)
             : [stage === "setup" ? "Deliberately rerun all setup steps, then resume with:" : "Resume assigned agent with:", `  ${arenaResumeRetry(name, active.label, stage === "setup", options)}`, "Add --no-agent --no-editor to revisit without launching tools."]),
         ] : []),
         "", "Resume reuses the recorded configuration and private task snapshot; missing identities and uncertain locks require inspection.", "",
