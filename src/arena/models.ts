@@ -7,6 +7,7 @@ import type { ChoiceOption } from "../selection";
 import type { ArenaTool } from "./types";
 import { validateArenaModel, arenaEffortArgs } from "./participants";
 import { effortLevels } from "./effort";
+import { nativeArenaToolSpecs } from "./tools";
 
 export interface ArenaModel extends ChoiceOption {
   efforts?: readonly string[];
@@ -55,6 +56,38 @@ export function parseCodexModels(source: string): ArenaModel[] {
   });
 }
 
+/**
+ * `agy models` prints `<id>\t<label>` lines. An ID and label that both name a
+ * level, such as `gemini-4-neon-high` and "(High)", accept only that level; an
+ * ID that ends in a level its label does not confirm has unknown levels; other
+ * models accept every level agy documents for its session-wide --effort.
+ */
+export function parseAntigravityModels(text: string): ArenaModel[] {
+  const levels = nativeArenaToolSpecs.antigravity.efforts ?? [];
+  const models: ArenaModel[] = [];
+  for (const line of text.split(/\r?\n/u)) {
+    const match = /^(\S+)\t(.+)$/u.exec(line);
+    if (!match || !validId(match[1]) || models.some(m => m.value === match[1])) continue;
+    const label = match[2]!.trim();
+    const suffix = levels.find(level => match[1]!.endsWith(`-${level}`));
+    const efforts = suffix === undefined ? [...levels] : label.toLowerCase().endsWith(`(${suffix})`) ? [suffix] : undefined;
+    models.push({ value: match[1], label: `${label} (${match[1]})`, ...(efforts ? { efforts } : {}) });
+  }
+  return models;
+}
+
+const listed = (models: ArenaModel[]): ArenaModelCatalog =>
+  ({ models, ...(models.length ? {} : { warning: "Tool returned no model choices. Use native default, a saved preset, or an exact custom model ID." }) });
+
+/** A listing command's stdout: stdin closed, 8 seconds, no color. */
+async function nativeOutput(executable: string, args: string[]): Promise<string> {
+  const { stdout } = await execa(await resolveNativeCommand(executable), args, {
+    stdin: "ignore", timeout: 8000, maxBuffer: 1024 * 1024,
+    env: { NO_COLOR: "1", FORCE_COLOR: "0" },
+  });
+  return stdout;
+}
+
 /** Read only native model metadata; never start a task, print credentials, or persist a catalog. */
 export const discoverArenaModels: ModelDiscovery = async tool => {
   try {
@@ -63,10 +96,7 @@ export const discoverArenaModels: ModelDiscovery = async tool => {
       return { models, ...(models.length ? {} : { warning: "Codex model cache has no selectable models. Use native default, a saved preset, or an exact custom model ID." }) };
     }
     if (tool === "cursor" || tool === "claude") {
-      const { stdout } = await execa(await resolveNativeCommand(tool === "cursor" ? "cursor-agent" : "claude"), tool === "cursor" ? ["models"] : ["--help"], {
-        stdin: "ignore", timeout: 8000, maxBuffer: 1024 * 1024,
-        env: { NO_COLOR: "1", FORCE_COLOR: "0" },
-      });
+      const stdout = await nativeOutput(tool === "cursor" ? "cursor-agent" : "claude", tool === "cursor" ? ["models"] : ["--help"]);
       if (tool === "claude") {
         // Global --help describes accepted syntax, not the capabilities of a resolved alias.
         const models = stdout.includes("--model")
@@ -74,8 +104,11 @@ export const discoverArenaModels: ModelDiscovery = async tool => {
           : [];
         return { models, warning: "Claude model-specific effort capabilities are unavailable. Use native effort defaults; select effort inside Claude when supported." };
       }
-      const models = parseCursorModels(stdout);
-      return { models, ...(models.length ? {} : { warning: "Tool returned no model choices. Use native default, a saved preset, or an exact custom model ID." }) };
+      return listed(parseCursorModels(stdout));
+    }
+    if (tool === "antigravity") {
+      // agy fetches the list through its own sign-in; Timber reads only stdout.
+      return listed(parseAntigravityModels(await nativeOutput("agy", ["models"])));
     }
     return { models: [] };
   } catch {

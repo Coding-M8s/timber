@@ -2555,7 +2555,7 @@ process killing. Resume and pick are specified below.
 ### Tool, model, effort, and runs
 
 `--tool <query>` starts an ordered native (`codex`, `claude`, `cursor`, `gemini`,
-`grok`, `opencode`, `copilot`, `qwen`, `amp`, `pi`) or manual group; `--preset <query>` starts a saved
+`grok`, `opencode`, `copilot`, `qwen`, `amp`, `pi`, `antigravity`) or manual group; `--preset <query>` starts a saved
 agent configuration group. `--model <id>` and `--effort <level>` attach only to a
 tool group; when both appear, model comes
 first. `--runs <count>` attaches to either tool or preset and defaults to one.
@@ -2587,8 +2587,9 @@ Interactive order is tool → model → supported effort → run count; an agent
 supplies the saved configuration and goes to run count. Model omission passes no
 native override, never infers another session's selected model. Model discovery
 is invocation-local and tool-specific: bounded/closed-stdin `cursor-agent models`,
-Codex's local model cache, and Claude's native aliases from installed CLI help,
-plus configured exact preset models. Native command discovery is bounded to eight
+Codex's local model cache, Claude's native aliases from installed CLI help, and
+bounded/closed-stdin `agy models` for Antigravity (agy fetches the list through
+its own sign-in), plus configured exact preset models. Native command discovery is bounded to eight
 seconds and 1 MiB output; failure is visible and leaves default/custom/preset
 paths. Cache/aliases do not promise account availability. Do not build a provider
 integration framework, start agent tasks for discovery, or dump private native
@@ -2609,15 +2610,24 @@ ordinary agent configuration are never mutated by invocation defaults.
 
 Effort choices are the capability levels available for that selected tool/model,
 plus native default; no common universal scale. Missing metadata means no effort
-picker/override, rather than guessed levels. Codex translates to
-`--config model_reasoning_effort="<level>"`; Claude to native `--effort`; Cursor
+picker/override, rather than guessed levels. Antigravity is the one exception:
+agy documents `--effort` as a session-wide option with six levels, so a listed
+model that does not name a level is offered all six. Codex translates to
+`--config model_reasoning_effort="<level>"`; Claude and Antigravity to native
+`--effort`; Cursor
 uses variants actually advertised by its model listing. Explicit conflicting
 Cursor model variant and effort fail; wizard effort selection can choose another
 advertised variant. Claude general help is not model-specific capability evidence;
 its aliases retain unknown effort support, with a visible notice, no effort picker,
 and no override. Users can select supported effort inside Claude. Recognized effort
 spellings, including Codex `ultra`, share one definition across discovery,
-validation, and storage; only model-advertised subsets are offered.
+validation, and storage; only model-advertised subsets are offered. Antigravity
+accepts only the six levels agy documents (`none`, `low`, `medium`, `high`,
+`xhigh`, `max`) in any field, because agy does not check them itself; a listed
+model whose ID and name both end in a level accepts only that level, and one
+whose ID ends in a level its name does not confirm has unknown levels. For the
+same reason Timber accepts Antigravity `--mode` only as `accept-edits`, `auto` or
+`plan`.
 Reviews and launch output label explicit effort as requested, native omission as
 tool/model default, and effective runtime effort as unknown in both cases. Capture
 an inherited `CLAUDE_CODE_EFFORT_LEVEL` for Claude defaults in optional V2
@@ -2631,13 +2641,15 @@ Native account/model policy remains authoritative. Presets
 may store optional native `effort`; reject duplicate field/native-argument effort.
 
 Built-ins invoke `codex`, `claude`, `cursor-agent`, `gemini`, `grok`, `opencode`,
-`copilot`, `qwen`, `amp`, or `pi` on PATH. Never substitute Cursor editor `cursor`
-or ambiguous `agent`.
+`copilot`, `qwen`, `amp`, `pi`, or `agy` on PATH. Never substitute Cursor editor `cursor`
+or ambiguous `agent`. Antigravity runs only as `agy` found on PATH: a preset or
+ordinary agent with another command or an absolute path is refused, to stay
+inside Google's Antigravity terms (see [IDE contract](ide-contract.md#antigravity-terms)).
 One table in `src/arena/tools.ts` holds each native tool's program, model flags,
 argument allow-list, effort support and task handoff. Every native tool except
 Amp starts an interactive session seeded with the handoff prompt: `-- <prompt>`
 for Codex, Claude, Cursor, Grok and Pi (Grok has subcommands, so `--` is
-required), `--prompt-interactive=<prompt>` for Gemini and Qwen Code,
+required), `--prompt-interactive=<prompt>` for Gemini, Qwen Code and Antigravity,
 `--prompt=<prompt>` for OpenCode (its positional is a project directory), and
 `--interactive=<prompt>` for Copilot. Amp is the one exception: it accepts a
 first message on its command line only in execute mode, so Timber passes
@@ -2655,13 +2667,14 @@ refuses the `=` form), because some parsers read it as another flag. Amp models
 must be `provider/name`, and Pi `--provider` needs a model; both are checked
 before Git mutation. Adding tool
 names changes short `--tool` queries: `co` now matches `codex` and `copilot`,
-and `g` matches `gemini` and `grok`. Gemini, Grok, OpenCode, Copilot, Qwen Code, Amp and Pi have no model
+and `g` matches `gemini` and `grok`; `a` matches `amp` and `antigravity`, and
+`agy` finds Antigravity through its program name. Gemini, Grok, OpenCode, Copilot, Qwen Code, Amp and Pi have no model
 discovery. Flags, versions and provenance are listed in the
 [guide](guide.md). Named presets own custom executable
 paths/literal args. Strict `[arena.agents.<name>]` tables accept tool (`codex`,
 `claude`, `cursor`, `gemini`, `grok`, `opencode`, `copilot`, `qwen`, `amp`, `pi`,
-`wrapper`), command, args (default []), and optional native model/effort. Older
-Timber releases reject the seven newer tool names in config and in arena records; records from older
+`antigravity`, `wrapper`), command, args (default []), and optional native model/effort. Older
+Timber releases reject the eight newer tool names in config and in arena records; records from older
 releases still load. Wrapper model/effort belong in literal args, not native fields.
 Accept unambiguous native --model/--model=..., Codex -m, and native effort arguments;
 restricted argument boundaries prohibit implicit prompt/subcommand/workspace/
