@@ -28,7 +28,7 @@ export interface PullRequestSummary {
   description: string;
   /** The GitHub login, or the Bitbucket account ID, that opened it; null when the account is gone or unreadable. */
   author: string | null;
-  /** Whether the signed-in account opened it; null when the host does not say (Bitbucket). */
+  /** Whether the signed-in account opened it; null when it was not read (Bitbucket, unless the caller reads the account). */
   viewerIsAuthor: boolean | null;
   /** The head commit the host holds for it, abbreviated on Bitbucket; null when the host does not say. */
   headCommit: string | null;

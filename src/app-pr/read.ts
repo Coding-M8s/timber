@@ -9,7 +9,8 @@ import type { GithubRepository, PullRequestRepository, RemoteReader } from "../g
 import { readBitbucketLogin } from "../bitbucket/auth";
 import type { BitbucketRuntime } from "../bitbucket/client";
 import type { BitbucketLogin } from "../bitbucket/credentials";
-import { readBitbucketPullRequests } from "../bitbucket/pull-requests";
+import { readBitbucketAccount } from "../bitbucket/account";
+import { openedBy, readBitbucketPullRequests } from "../bitbucket/pull-requests";
 import type { Branch, RepositoryConfig, RepositoryContext, WorktreeInventory } from "../types";
 
 export interface AppPullRequestEntry {
@@ -103,6 +104,35 @@ export async function lookupBitbucketLogin(runtime: BitbucketRuntime, signal: Ab
   }
 }
 
+/** The account read gets half the time left, at least this much or it is skipped, and at most `mostAccountMs`. */
+const leastAccountMs = 250;
+/** A slow account read never holds back pull requests already read for longer than this. */
+const mostAccountMs = 3_000;
+
+/**
+ * The signed-in Bitbucket account ID, or null when it cannot be read: the token lacks
+ * read:user:bitbucket, Bitbucket refused or did not answer, or too little time is left.
+ * It gets half the time left before `deadline`, at most three seconds, so a slow answer
+ * still leaves the pull requests already read standing.
+ */
+async function optionalBitbucketViewer(runtime: BitbucketRuntime, deadline: number, signal: AbortSignal): Promise<string | null> {
+  const left = Math.floor((deadline - Date.now()) / 2);
+  if (left < leastAccountMs) return null;
+  try { return (await readBitbucketAccount({ ...runtime, timeoutMs: Math.min(left, mostAccountMs) }, signal)).accountId; }
+  catch { return null; }
+}
+
+/**
+ * Bitbucket does not say whether the login opened a pull request, so once any is found the
+ * signed-in account is read and compared by account ID; null when it cannot be read.
+ */
+async function withBitbucketViewer(found: (PullRequestSummary | null)[], runtime: BitbucketRuntime, deadline: number,
+  signal: AbortSignal): Promise<(PullRequestSummary | null)[]> {
+  if (found.every(summary => summary === null)) return found;
+  const viewer = await optionalBitbucketViewer(runtime, deadline, signal);
+  return viewer === null ? found : found.map(summary => summary && { ...summary, viewerIsAuthor: openedBy(summary, viewer) });
+}
+
 /**
  * Run a host lookup within `timeoutMs`. The race keeps the time limit even if a request
  * ignores its abort signal; the signal is aborted once the lookup settles either way.
@@ -130,7 +160,8 @@ function failure(error: unknown, signal: AbortSignal, host: string): PullRequest
 
 /**
  * One read-only answer for every worktree in the repository containing `cwd`.
- * Never prompts, writes, fetches or changes a ref. No host is contacted and no login
+ * Never prompts, writes, fetches or changes a ref. On Bitbucket the signed-in account is
+ * read once, only when a pull request was found. No host is contacted and no login
  * read when the selected remote is on neither github.com nor bitbucket.org, or no
  * worktree has a branch.
  */
@@ -171,7 +202,9 @@ export async function readAppPullRequests(cwd: string, services: AppPullRequestS
   // Credentials read here are secrets too, even when they did not come from the environment.
   const read: string[] = [];
   const key = (head: Head) => `${head.owner.toLowerCase()}\0${head.name.toLowerCase()}\0${head.branch}`;
+  const timeoutMs = base.host === "github" ? services.github.timeoutMs : services.bitbucket.timeoutMs;
   const lookup = async (signal: AbortSignal) => {
+    const deadline = Date.now() + timeoutMs;
     const heads = await headsFor(repository, base, await services.listBranches(repository), named.map(entry => entry.branch!));
     const unique = [...new Map([...heads.values()].map(head => [key(head), head])).values()];
     let answers: (PullRequestSummary | null)[];
@@ -184,16 +217,17 @@ export async function readAppPullRequests(cwd: string, services: AppPullRequestS
     } else {
       const login = await lookupBitbucketLogin(services.bitbucket, signal);
       read.push(login.token, login.email);
-      answers = await readBitbucketPullRequests({ owner: base.owner, name: base.name },
-        unique.map(head => ({ repository: { owner: head.owner, name: head.name }, branch: head.branch })),
-        { ...services.bitbucket, login: async () => login }, signal);
+      const signedIn: BitbucketRuntime = { ...services.bitbucket, login: async () => login };
+      answers = await withBitbucketViewer(await readBitbucketPullRequests({ owner: base.owner, name: base.name },
+        unique.map(head => ({ repository: { owner: head.owner, name: head.name }, branch: head.branch })), signedIn, signal),
+      signedIn, deadline, signal);
     }
     const byHead = new Map(unique.map((head, index) => [key(head), answers[index] ?? null]));
     return named.map(entry => byHead.get(key(heads.get(entry.branch!)!)) ?? null);
   };
   try {
     // Entries change only here, so a lookup still settling after the deadline cannot alter the record.
-    const found = await withLookupDeadline(host, base.host === "github" ? services.github.timeoutMs : services.bitbucket.timeoutMs, lookup);
+    const found = await withLookupDeadline(host, timeoutMs, lookup);
     named.forEach((entry, index) => {
       if (found[index]) Object.assign(entry, { outcome: "found", pullRequest: found[index] });
     });
