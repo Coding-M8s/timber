@@ -67,6 +67,27 @@ export function powershellQuote(value: string): string {
   return "'" + value.replaceAll("'", "''") + "'";
 }
 
+const hashLike = /^[0-9a-f]{7,64}$/u;
+
+/**
+ * A saved or validated base ref as people read it: `refs/remotes/origin/main` as `origin/main` and
+ * `refs/heads/main` as `main`. A local name that could be misread keeps its full ref: one that starts
+ * with a configured remote's name and a slash, one that starts with `refs/`, or one that looks like a
+ * commit hash. A remote ref whose remote is no longer configured also keeps its full ref, since its
+ * short name could be a local branch. Other values, such as commit hashes, are returned unchanged.
+ * The result is raw text: shorten first, then escape it for the terminal.
+ */
+export function baseRefDisplay(ref: string, remotes: readonly { name: string }[]): string {
+  const underRemote = (name: string) => remotes.some(remote => name.startsWith(`${remote.name}/`));
+  if (ref.startsWith("refs/remotes/")) {
+    const name = ref.slice("refs/remotes/".length);
+    return underRemote(name) ? name : ref;
+  }
+  if (!ref.startsWith("refs/heads/")) return ref;
+  const name = ref.slice("refs/heads/".length);
+  return name.startsWith("refs/") || hashLike.test(name) || underRemote(name) ? ref : name;
+}
+
 /** `timber base --set` for one worktree; `ref` is already quoted, or a `<ref>` placeholder. */
 export function baseRetry(path: string, ref: string): string {
   return `timber base --set ${ref} -- ${shellQuoteForDisplay(path)}`;

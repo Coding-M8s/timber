@@ -4,6 +4,7 @@ import type {
 } from "../types";
 import { isFullCommitHash, refuseAbbreviatedHash, verifyCommitBase } from "./commit-base";
 import { gitCommand } from "../platform/git-command";
+import { baseRefDisplay } from "../display";
 
 type RefRow = { ref: string; symbolic: string; upstream: string };
 
@@ -183,12 +184,13 @@ async function validatedBase(
   repository: RepositoryContext, ref: string, source: ValidatedBase["source"],
 ): Promise<ValidatedBase> {
   let commit: string;
+  const missing = () => new Error(`Base branch ${baseRefDisplay(ref, repository.remotes)} does not point to an existing commit.`);
   try {
     commit = await git(repository, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], "verify base branch");
   } catch {
-    throw new Error(`Base branch ${ref} does not point to an existing commit.`);
+    throw missing();
   }
-  if (!/^[0-9a-f]{40,64}$/.test(commit)) throw new Error(`Base branch ${ref} does not point to an existing commit.`);
+  if (!/^[0-9a-f]{40,64}$/.test(commit)) throw missing();
   return { ref, commit, source };
 }
 

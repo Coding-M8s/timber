@@ -699,9 +699,17 @@ while rebasing.
 `arena new` saves each attempt's base the same way; see [arena attempts](#attempts-records-and-failures).
 
 `ls` shows a BASE column after BRANCH: remote bases display `remote/branch`, local
-bases display `refs/heads/branch`, commit bases display the first 12 characters of
+bases display `branch`, commit bases display the first 12 characters of
 their hash, absent records display `-`, and invalid records
-show `?` plus a warning without hiding the Git row. Listing remains offline and does
+show `?` plus a warning without hiding the Git row. A name with no remote in front
+is local. A local name that could be misread keeps its full `refs/heads/` ref: one
+that starts with a configured remote's name and a slash, such as `origin/main`, one
+that starts with `refs/`, or one that looks like a commit hash. A remote base whose
+remote is no longer configured keeps its full `refs/remotes/` ref. `base`, `rebase`,
+`done` and the `arena new` review show bases to people the same way. `ls --json`,
+result files and saved metadata keep full refs. Printed retry commands, and the
+`arena new` list and chooser of matching starting branches, keep the full refs that
+`--base` takes. Listing remains offline and does
 not validate whether a saved branch still exists. Never infer parent branches from
 history or from a feature branch's publication upstream.
 

@@ -41,7 +41,8 @@ test("new saves a private local base and ls displays it without guessing bases f
     const result = await cli(target, "ls");
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toMatch(/BRANCH\s+BASE\s+STATUS/);
-    expect(result.stdout).toMatch(/linked\s+feature\s+refs\/heads\/trunk\s+clean/);
+    expect(result.stdout).toMatch(/linked\s+feature\s+trunk\s+clean/);
+    expect(result.stdout).not.toContain("refs/heads/");
     expect(result.stdout).toMatch(/primary\s+trunk\s+-\s+/);
     expect(await git(target, "status", "--porcelain")).toBe("");
   });
@@ -94,8 +95,10 @@ test("conflicts save the new base while native abort restores commits without re
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("paused with conflicts");
     expect(result.stderr).toContain("rebase --continue");
+    expect(result.stdout).toContain("Local base: alternate\n");
+    expect(result.stderr).toContain(", base alternate, original tip");
     expect(JSON.parse(await readFile(await metadata(target), "utf8")).ref).toBe("refs/heads/alternate");
-    expect((await cli(primary, "ls")).stdout).toContain("refs/heads/alternate");
+    expect((await cli(primary, "ls")).stdout).toMatch(/linked\s+\(detached HEAD\)\s+alternate\s+/);
     await git(target, "rebase", "--abort");
     expect(await git(target, "rev-parse", "HEAD")).toBe(original);
     expect(JSON.parse(await readFile(await metadata(target), "utf8")).ref).toBe("refs/heads/alternate");

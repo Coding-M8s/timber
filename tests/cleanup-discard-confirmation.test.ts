@@ -126,6 +126,8 @@ for (const remote of [true, false]) test(`clean unpublished commits require expl
     const result = await cleanupWorktree(f.repository, f.tree, config, options, quiet, async message => { reason = message; return true; });
     expect(reason).toMatch(/unpublished|Cannot verify/);
     expect(reason).toContain(f.head);
+    expect(reason).toContain("Commits not contained in trunk:");
+    expect(reason).not.toContain("refs/heads/");
     expect(result.deletedLocalBranch).toBe(f.branch);
     expect(await lstat(f.path).then(() => true, () => false)).toBe(false);
   });

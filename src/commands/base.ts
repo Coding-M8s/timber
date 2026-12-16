@@ -1,6 +1,7 @@
 import type { BaseAssociationRead } from "../git/base-metadata";
 import { isOperationFailure } from "../git/rebase";
-import { jsonDisplay, safeDisplay } from "../display";
+import { baseRefDisplay, jsonDisplay, safeDisplay } from "../display";
+import type { Remote } from "../types";
 import type { BaseOptions, CommandHandlers, CommandServices } from "../services";
 import { selectRegisteredWorktree } from "./select-worktree";
 
@@ -21,8 +22,8 @@ export function createBaseChangeReport(action: BaseChangeReport["action"]): Base
   return { action, result: "refused", previous: null, current: null };
 }
 
-function describe(base: BaseAssociationRead): string {
-  if (base.kind === "assigned") return safeDisplay(base.ref.replace(/^refs\/remotes\//u, ""));
+function describe(base: BaseAssociationRead, remotes: readonly Remote[]): string {
+  if (base.kind === "assigned") return safeDisplay(baseRefDisplay(base.ref, remotes));
   if (base.kind === "commit") return `commit ${base.commit}`;
   return base.kind === "unassigned" ? "none" : `invalid (${base.reason})`;
 }
@@ -73,8 +74,8 @@ export function createBaseHandler(
     report.result = options.clear === true ? "cleared" : "set";
     await context.machine?.refreshMetadata();
     context.io.stdout(options.clear === true
-      ? `Cleared the saved base of ${jsonDisplay(selected.path)} (was ${describe(previous)}).\n`
-      : `Saved base ${describe(report.current)} for ${jsonDisplay(selected.path)} (was ${describe(previous)}).\n`);
+      ? `Cleared the saved base of ${jsonDisplay(selected.path)} (was ${describe(previous, repository.remotes)}).\n`
+      : `Saved base ${describe(report.current, repository.remotes)} for ${jsonDisplay(selected.path)} (was ${describe(previous, repository.remotes)}).\n`);
     return 0;
   };
 }

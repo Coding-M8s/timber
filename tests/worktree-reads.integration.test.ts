@@ -58,7 +58,7 @@ test("list shares verified identity between status and base reads", async () => 
     const tree = uninspectedWorktree((await listWorktreeInventory(repository)).find(tree => tree.path === target)!);
     await writeBaseAssociation(repository, tree, "refs/heads/trunk");
     const { result, events, statusPaths } = await traced(primary, directory, ["ls"]);
-    expect(result.stdout).toContain("refs/heads/trunk");
+    expect(result.stdout).toMatch(/GH-108-target\s+trunk\s+/);
     expect(result.exitCode).toBe(0);
     expect(result.stderr).not.toContain("warning:");
     expect(statusPaths.sort()).toEqual([primary, target].sort());

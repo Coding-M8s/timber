@@ -3,7 +3,7 @@ import { arenaRunBlock, arenaStartText, arenaResumeRetry } from "../arena/displa
 import { terminalStyle as arenaStyle } from "../terminal-style";
 import type { CommandContext } from "../services";
 import type { RepositoryConfig, RepositoryContext, Worktree } from "../types";
-import { FormattedError, baseRetry, retryForDisplay, safeDisplay, shellQuoteForDisplay } from "../display";
+import { FormattedError, baseRefDisplay, baseRetry, retryForDisplay, safeDisplay, shellQuoteForDisplay } from "../display";
 import { workflowEditor } from "../workflow";
 import type { ArenaServices } from "../arena/services";
 import type {
@@ -151,6 +151,7 @@ export function createArenaNewHandler(services: ArenaServices) {
         )),
         ...(identity.ticket === undefined ? {} : { ticket: identity.ticket }),
         ...(issue === null ? {} : { issue }),
+        sourceLabel: baseRefDisplay(source.selector, repository.remotes),
       };
       if (
         context.interactive &&
@@ -186,7 +187,7 @@ export function createArenaNewHandler(services: ArenaServices) {
     };
     name = identity.name;
     const session = await services.reserveArena(repository, plan, input.task);
-    context.io.stdout(arenaStartText(plan, session.taskPath, out));
+    context.io.stdout(arenaStartText(plan, session.taskPath, out, draft.sourceLabel));
     let active: ArenaAttemptRecord | undefined;
     let stage: NonNullable<ArenaAttemptRecord["failedStage"]> = "creation";
     let exitCode = 0;
