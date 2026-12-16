@@ -1608,13 +1608,13 @@ command = "/absolute/path/to/review-wrapper"
 args = ["--initial"]
 ```
 
-Each workflow table accepts only `description` (a nonblank string), `post_create` (an array of nonblank shell sources without NUL), `editor` (a complete executable/argument table or `false`), and `agent` (a complete executable/argument table or `false`). Launcher `args` default to `[]`; workflow launchers have no `enabled` key. Omitted editor/agent fields inherit ordinary `[editor]`/`[agent]` settings and their `enabled` defaults, while `false` suppresses the inherited launcher. Workflow editor tables request launch when the workflow is selected; workflow agent tables request an initial launch on creation when an interactive invoking terminal or enabled, selected Orca integration can host the agent. Explicit `--editor` or `--agent` on a workflow with the respective launcher set to `false` selects the ordinary configured launcher, if any. `--no-editor` and `--no-agent` always suppress those launches.
+Each workflow table accepts only `description` (a nonblank string), `post_create` (an array of nonblank shell sources without NUL), `editor` (a complete executable/argument table or `false`), and `agent` (a complete executable/argument table or `false`). Launcher `args` default to `[]`; workflow launchers have no `enabled` key. Omitted editor/agent fields inherit ordinary `[editor]`/`[agent]` settings and their `enabled` defaults, while `false` suppresses the inherited launcher. Workflow editor tables request launch when the workflow is selected; workflow agent tables request an initial launch on creation when an interactive invoking terminal or enabled, selected editor integration (Orca or VS Code) can host the agent. Explicit `--editor` or `--agent` on a workflow with the respective launcher set to `false` selects the ordinary configured launcher, if any. `--no-editor` and `--no-agent` always suppress those launches.
 
 Both config scopes are validated independently. Workflow definitions merge by name: a repository definition replaces the complete same-name global definition, including scripts and launcher arguments. A repository `[workflows]` table can set `review = false` to remove that inherited name; root `workflows = false` disables all inherited names. Hook lists and argument arrays never concatenate across scopes. Guided `timber setup` preserves workflow values through save and displays the effective count; edit workflow definitions in TOML, or save them through the app interface `timber __app-config apply` ([IDE contract](ide-contract.md#saving-settings)), which validates them the same way.
 
-Outside enabled Orca integration, on local worktree creation, including `open` materializing an existing local or remote branch, Timber runs ordinary `post_create` hooks, runs the selected workflow's `post_create` hooks, opens the effective editor, then starts the initial agent. A workflow applies only to the invocation that names it: Timber saves nothing about it in the worktree, and `ls` and the machine records do not report it. Setup receives `TIMBER_WORKFLOW` as environment data; an invocation without `--workflow` has no inherited `TIMBER_WORKFLOW`. Shell source is never interpolated. A user's executable or wrapper may supply its preferred prompt or open a separate window; Timber itself keeps the agent in the invoking foreground terminal and passes arguments literally.
+Outside an enabled, selected editor integration (Orca or VS Code), on local worktree creation, including `open` materializing an existing local or remote branch, Timber runs ordinary `post_create` hooks, runs the selected workflow's `post_create` hooks, opens the effective editor, then starts the initial agent. A workflow applies only to the invocation that names it: Timber saves nothing about it in the worktree, and `ls` and the machine records do not report it. Setup receives `TIMBER_WORKFLOW` as environment data; an invocation without `--workflow` has no inherited `TIMBER_WORKFLOW`. Shell source is never interpolated. A user's executable or wrapper may supply its preferred prompt or open a separate window; Timber itself keeps the agent in the invoking foreground terminal and passes arguments literally.
 
-`open --workflow <name>` on an existing worktree applies the selected editor launch policy for that invocation, without creation scripts or an implicit agent, even when global `[agent].enabled = true`. Repeating it behaves the same. A later `open` without `--workflow` remembers nothing and follows ordinary `[editor]`, `[agent]` and hook settings, exactly as for a worktree that never used a workflow. `open --setup` deliberately reruns ordinary scripts from the start once, followed by workflow scripts only when `--workflow <name>` is given again; it does not imply an agent launch. `open --agent --workflow <name>` deliberately launches that workflow's agent or its inherited ordinary agent, including its initial prompt arguments; `--no-agent` suppresses it. Agent launch requires either an interactive stdin/stdout terminal with CI off or an enabled, selected Orca editor integration. Without either host, explicit agent launch fails before mutation and config-driven agent launch skips.
+`open --workflow <name>` on an existing worktree applies the selected editor launch policy for that invocation, without creation scripts or an implicit agent, even when global `[agent].enabled = true`. Repeating it behaves the same. A later `open` without `--workflow` remembers nothing and follows ordinary `[editor]`, `[agent]` and hook settings, exactly as for a worktree that never used a workflow. `open --setup` deliberately reruns ordinary scripts from the start once, followed by workflow scripts only when `--workflow <name>` is given again; it does not imply an agent launch. `open --agent --workflow <name>` deliberately launches that workflow's agent or its inherited ordinary agent, including its initial prompt arguments; `--no-agent` suppresses it. Agent launch requires either an interactive stdin/stdout terminal with CI off or an enabled, selected editor integration (Orca or VS Code). Without either host, explicit agent launch fails before mutation and config-driven agent launch skips.
 
 No workflow association is stored. A `timber/workflow.json` file left in a worktree's private Git administrative directory by an earlier version is ignored: it is never read, shown, or modified, and Git removes it with the linked worktree. An unknown workflow name fails before any mutation or launch.
 
@@ -2115,7 +2115,8 @@ submodules. Git stat-cache refreshes alone do not invalidate discard authorizati
 ## Editor terminals (TIM-27)
 
 Ordinary and workflow editor tables accept optional `integration = "orca"` or
-`integration = "vscode"`. Omission keeps the generic editor launcher. The command names the local Orca CLI
+`integration = "vscode"`. Omission keeps the generic editor launcher. With
+`integration = "orca"`, the command names the local Orca CLI
 (e.g. `orca-ide`), with literal args separate from agent args. Require a running
 local Orca window, registered repository and visible external worktrees. Never
 start another window/runtime. Remote routing is unsupported. Runner portability
@@ -2132,6 +2133,10 @@ With `integration = "vscode"` (#75), the command names the local VS Code CLI
 `coding-m8s.timber-terminals` at or above the CLI's minimum version (0.1.0),
 checked with `--list-extensions --show-versions` before opening anything, and
 never install it. Refuse `--remote`, `--folder-uri` and `--file-uri` editor args.
+When `new` or `open` would create a worktree, check the platform, those args, the
+extension and the private spool first: a failure exits nonzero and creates no
+branch or worktree. Repeat the checks at readiness, which also covers an
+existing worktree.
 Open the exact worktree, then exchange requests through a private per-user spool
 (`/tmp/timber-vscode-<uid>`, user-owned 0700, files 0600, no symlinks). A hello
 must be claimed and acknowledged by a local window whose workspace folder
@@ -2237,8 +2242,8 @@ Setup and editor startup still run first, in the invoking terminal, with
 their usual failures, unless the app also sets `TIMBER_APP_HANDOFF_SETUP` to
 exactly `1`. Then configured setup scripts are skipped as with `--no-setup`,
 without the skipped-setup notice, and left to the app; only the editor runs
-first. An explicit `--no-setup` still means no setup. Orca integration takes
-precedence. An `open` of a worktree
+first. An explicit `--no-setup` still means no setup. An enabled Orca
+or VS Code integration takes precedence. An `open` of a worktree
 that already existed, a run with `--result-file`, and every noninteractive run,
 behave as above.
 

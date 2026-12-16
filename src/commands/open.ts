@@ -174,7 +174,7 @@ async function saveCreatedBase(
 export function createOpenHandler(
   services: Pick<CommandServices,
     "discoverRepository" | "loadConfig" | "resolveOpenTarget" | "createWorktree" |
-    "resolveBase" | "writeBaseAssociation" | "runSetup" | "launchEditor" | "launchAgent" | "launchEditorTerminals">
+    "resolveBase" | "writeBaseAssociation" | "runSetup" | "launchEditor" | "launchAgent" | "preflightEditorTerminals" | "launchEditorTerminals">
     & Partial<IssueOptionServices & Pick<CommandServices, "writeIssueLink">>,
 ): CommandHandlers["open"] {
   const issueServices = (): IssueOptionServices & Pick<CommandServices, "writeIssueLink"> => {
@@ -262,6 +262,10 @@ export function createOpenHandler(
         selected.kind === "worktree" ? selected.worktree : null, options.replaceIssue === true);
     let worktree: Worktree;
     if (selected.kind === "branch") {
+      if (selectedEditor && editorOwnsTerminals(selectedEditor)) {
+        if (!services.preflightEditorTerminals) throw new Error("Editor terminal integration is unavailable; no worktree was created.");
+        await services.preflightEditorTerminals(selectedEditor, repository.currentWorktreeRoot);
+      }
       worktree = await services.createWorktree(repository, branchRequest(selected.branch), config);
       await context.machine?.worktree(worktree, true);
       // selectedBase returns a base for every branch target.

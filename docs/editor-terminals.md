@@ -17,9 +17,11 @@ failure rules.
 
 **Support note:** Orca terminals (`orca-ide`, Orca 1.4.224) are tested on Linux
 x86_64. VS Code terminals are covered by automated tests with a simulated
-extension host and one manual smoke on VS Code 1.146.0, Linux x86_64 (see
-[observed behavior](#observed-on-vs-code-11460-linux-x86_64)); treat them as
-experimental. Zed uses the generic editor launcher
+extension host and manual smokes on VS Code 1.146.0 and 1.147.0, Linux x86_64 (see
+[observed behavior](#observed-on-vs-code-11460-linux-x86_64) and
+[observed behavior on 1.147.0](#observed-on-vs-code-11470-linux-x86_64), and the
+[exact commands](#timber-052-smoke-with-exact-commands) of the latest run); treat
+them as experimental. Zed uses the generic editor launcher
 (window open only); see [Zed](#zed).
 
 macOS arm64 and x86_64 now have an experimental runner path. It reads native
@@ -89,21 +91,22 @@ wait_for_setup = true
   defaults to false. Tables replace whole lower-scope tables: a workflow agent
   table that omits it defaults independently, while an omitted workflow agent
   inherits the entire ordinary table.
-- `timber setup` offers "Orca terminals" as an editor preset (`orca-ide`,
-  `integration = "orca"`) and, whenever the effective editor is Orca, asks whether
+- `timber setup` offers "Orca terminals" and "VS Code terminals" as editor presets
+  (`orca-ide`, `integration = "orca"`; `code`, `integration = "vscode"`) and,
+  whenever the effective editor has an integration (Orca or VS Code), asks whether
   the assistant waits for setup, including for a kept assistant table and for an
-  Orca editor or assistant inherited from machine defaults. Keeping the inherited
+  editor or assistant inherited from machine defaults. Keeping the inherited
   dependency preference preserves inheritance; changing it saves a complete
   repository agent table with the inherited command, arguments and enablement.
   Reselecting an assistant keeps an
   existing `wait_for_setup`; choosing another editor drops the integration,
-  because it belongs to the Orca command. The review summary shows
-  "(Orca terminals)" and "waits for setup".
+  because it belongs to the preset's command. The setup hub summary shows
+  "Orca terminals" or "VS Code terminals" and "waits for setup".
 - `--editor`, `--no-editor`, `--agent`, `--no-agent`, `--setup` and `--workflow`
-  apply before any Git or Orca mutation. With the enabled, selected Orca
-  integration, explicit and config-driven initial agents can launch even when
-  the invoking process is noninteractive or CI is on; Orca owns their terminal.
-  Generic editors, disabled Orca integration and `--no-editor` retain foreground
+  apply before any Git or editor mutation. With the enabled, selected editor
+  integration (Orca or VS Code), explicit and config-driven initial agents can launch even when
+  the invoking process is noninteractive or CI is on; the integration owns their terminal.
+  Generic editors, a disabled integration and `--no-editor` retain foreground
   requirements: interactive stdin/stdout and CI off. Explicit `--agent` otherwise
   fails before creation; config-driven launch skips.
 
@@ -202,6 +205,7 @@ sends keystrokes.
   window only: Timber refuses editor args containing `--remote`, `--folder-uri`
   or `--file-uri`, and the extension ignores remote, container and virtual
   workspaces.
+- VS Code 1.146.0 or newer, the minimum the extension declares.
 - The extension `coding-m8s.timber-terminals` 0.1.0 or newer is installed in
   the VS Code that `[editor].command` runs. Release archives do not include it
   yet; build and install it from a Timber checkout:
@@ -241,8 +245,11 @@ window and setup and agents run in the invoking terminal.
 
 ### What differs from Orca
 
-1. Timber runs `code <args> --list-extensions --show-versions` and stops if
-   the extension is missing or older than 0.1.0.
+1. Before creating a branch or worktree, Timber checks the platform, the editor
+   args and the spool directory, and runs
+   `code <args> --list-extensions --show-versions`. If the extension is missing
+   or older than 0.1.0, it stops with nothing created. The same checks run again
+   before the window opens, which covers opening an existing worktree.
 2. Timber opens the worktree with `code <args> <worktree>`, then writes a
    private `hello` request to `/tmp/timber-vscode-<uid>/` (mode 0700, files
    0600, owned by you; anything else is refused on both sides). The window
@@ -258,7 +265,10 @@ window and setup and agents run in the invoking terminal.
 4. VS Code closes a terminal when its process exits, so the runner opens your
    `$SHELL` (or `/bin/sh`) in the worktree after the task finishes. Type `exit`
    to close the terminal.
-5. When no setup or agent is requested, Timber only opens the window.
+5. When no setup or agent is requested, Timber opens the window and confirms
+   readiness (extension, window answer, trust) but creates no terminal, so a
+   missing extension or Restricted Mode window still fails with the diagnostics
+   below.
 
 ### VS Code failures
 
@@ -266,13 +276,14 @@ The general [failure rules](#failures-and-recovery) apply. In addition:
 
 | Situation | Behavior | Next step |
 | --- | --- | --- |
-| Extension missing or too old | No window opened, no terminal created | Install the extension, then run the printed retry |
+| Extension missing or too old | No window opened, no terminal created; `new` and `open` create no branch or worktree | Install the extension, then rerun the command, or the printed retry for an existing worktree |
 | No answer from the worktree window within 30 s | Hello cancelled; no terminal created | Check that the window opened locally with the extension enabled, then run the printed retry |
 | Terminal request not claimed within 10 s | Request cancelled; it can never run | Run the printed retry |
 | Extension rejected the request (protocol, invalid, or the process did not start) | Reported definitively | Update Timber and the extension together, or run the printed retry |
-| Request claimed but not acknowledged | Reported as uncertain; nothing replayed | Inspect the terminals in the worktree window before retrying |
+| Request claimed but not acknowledged, runner not started | Task cancelled so it can never run; an idle terminal may remain | Close that terminal, then run the printed retry |
+| Request claimed but not acknowledged, runner already started | Reported as uncertain; nothing replayed | Inspect the terminals in the worktree window before retrying |
 | Worktree window is in Restricted Mode (untrusted) | Stopped at readiness, or the terminal request is rejected; no terminal created | Trust the folder that holds your worktrees (Manage, then Add Folder), then run the printed retry |
-| Spool directory not private | Refused before any window opens | Remove `/tmp/timber-vscode-<uid>` and retry |
+| Spool directory not private | Refused before any window opens or worktree is created | Remove `/tmp/timber-vscode-<uid>` and retry |
 
 ### Observed on VS Code 1.146.0, Linux x86_64
 
@@ -309,3 +320,63 @@ profile also trusts it in your normal VS Code.
 - With the extension missing: the install hint and retry, before any window
   opened.
 - The spool was mode 0700 and empty after every run.
+
+### Timber 0.5.2 smoke with exact commands
+
+Run on 2026-12-16 from a source checkout (Timber 0.5.2, commit 08f9bf7 plus the
+#76 help and documentation changes), VS Code 1.146.0, extension 0.1.0 from the
+VSIX, Linux x86_64. `smoke-one --agent` and `smoke-missing` were run again on
+commit 97cf797 with the check before creation. A headless compositor and a
+private `HOME` kept it away from the normal desktop, VS Code profile and Timber
+settings. From the checkout:
+
+```bash
+bun run package:extension
+export CHECKOUT="$PWD" S="$(mktemp -d)"
+mkdir -p "$S/home" "$S/repo" && mkdir -m 700 "$S/run"
+export HOME="$S/home" XDG_CONFIG_HOME="$S/home/.config" XDG_RUNTIME_DIR="$S/run" WAYLAND_DISPLAY=smoke
+unset DISPLAY DBUS_SESSION_BUS_ADDRESS VSCODE_IPC_HOOK_CLI TIMBER_APP_HANDOFF
+weston --backend=headless --socket=smoke --idle-time=0 &
+git config --global user.name Smoke
+git config --global user.email smoke@example.invalid
+code --user-data-dir "$S/user" --extensions-dir "$S/ext" \
+  --install-extension "$CHECKOUT/vscode-extension/timber-terminals-0.1.0.vsix"
+cd "$S/repo" && git init -q -b main && git commit -q --allow-empty -m init
+cat > .timber.toml <<EOF
+[editor]
+command = "code"
+args = ["--user-data-dir", "$S/user", "--extensions-dir", "$S/ext", "--ozone-platform=wayland", "--disable-workspace-trust", "--new-window"]
+enabled = true
+integration = "vscode"
+[agent]
+command = "/bin/sh"
+args = ["-c", "pwd > agent-ran; echo \"\$1\" >> agent-ran; sleep 3", "agent", "literal \$HOME; 'arg'"]
+enabled = true
+wait_for_setup = false
+[hooks]
+post_create = ["pwd >> setup-ran; sleep 1"]
+EOF
+timber-dev() { bun "$CHECKOUT/src/index.ts" "$@"; }
+```
+
+Commands ran with stdin from `/dev/null` and piped output, except the two
+foreground cases, which ran in a pseudo-terminal. Between runs, only the setting
+in the middle column changed.
+
+| Command | Changed setting | Observed |
+| --- | --- | --- |
+| `timber-dev new smoke-untrusted` | No `--disable-workspace-trust` | Exit 1 at readiness with the Restricted Mode error, the folder to trust and the retry; neither setup nor the agent ran |
+| `timber-dev new smoke-one --agent` | None | Exit 0, `Agent handed off to VS Code terminal "Timber agent" (pid ...)`; setup and agent terminals both ran in the exact worktree and stayed open; the agent received `literal $HOME; 'arg'` unchanged |
+| `timber-dev open smoke-one` | None | Exit 0; no setup replay, no agent, no new terminal |
+| `timber-dev open smoke-one --agent` | None | Exit 0; one agent terminal, no setup |
+| `timber-dev open smoke-one --setup --no-agent` | None | Exit 0; setup ran once more, no agent |
+| `timber-dev new smoke-wait` | `wait_for_setup = true` | Exit 0; setup, then the agent |
+| `timber-dev new smoke-fail` | `wait_for_setup = true`, hook `pwd > setup-ran; exit 7` | Exit 1 with `Setup ordinary post_create step 1 failed (exit code 7)` and the setup retry; the agent never ran; branch, worktree and files kept |
+| `timber-dev new smoke-missing` | `--extensions-dir` names an empty folder | Exit 1 in 1.5 seconds with the install hint and `No worktree was created.`; refs and worktrees unchanged, also for `timber-dev open existing` on a local branch |
+| `timber-dev new smoke-disabled` | `--disable-extension=coding-m8s.timber-terminals` replaces `--disable-workspace-trust` | VS Code still listed the extension, so exit 1 after the 30 second wait: no answer, no terminals started, with the retry |
+| `timber-dev new smoke-foreground --no-editor` | None | Exit 0; setup and the agent ran in the invoking terminal, no editor terminal |
+| `timber-dev new smoke-generic` | No `integration` | Exit 0; the window opened, setup and the agent ran in the invoking terminal, no editor terminal |
+
+Afterwards the spool was mode 0700 and empty, no `/tmp/timber-launch-*` folder
+was left, no worktree had a `.vscode` folder, and the profile still had no user
+`settings.json`.

@@ -3,6 +3,7 @@ import type { AppHandoff } from "./app-handoff";
 import type { MachineReporter } from "./machine";
 import type { ArenaNewOptions, ArenaResumeOptions, ArenaPickOptions } from "./arena/types";
 import type {
+  EditorConfig,
   AgentCommand, AgentResult, ExecutableCommand, Branch, CleanupInspection, CleanupOptions, CleanupPolicy, CleanupResult, ConfirmCleanupDiscard, CreateWorktreeRequest,
   EditorResult, JiraConfig, JiraTicket, TrackerUser, OpenTarget, RepositoryConfig, RepositoryContext, Resolution,
   ResolveOpenTargetOptions, ValidatedBase, Worktree,
@@ -126,6 +127,8 @@ export interface CommandServices {
     workflowName?: string, workflowScripts?: readonly string[]): Promise<void>;
   /** Await the owned foreground child; null command skips launching. */
   launchAgent(worktree: Worktree, command: ExecutableCommand | null, environment?: NodeJS.ProcessEnv): Promise<AgentResult>;
+  /** Check an editor integration's prerequisites before creating a worktree; throws when one is missing. */
+  preflightEditorTerminals?(editor: EditorConfig, cwd: string): Promise<void>;
   /** Exact local editor terminals, required setup and startup acknowledgements only. */
   launchEditorTerminals?(launch: EditorTerminalLaunch, io: CommandIO): Promise<void>;
 }

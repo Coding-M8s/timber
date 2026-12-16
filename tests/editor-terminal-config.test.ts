@@ -31,6 +31,19 @@ test("local tables replace integration and dependency preferences instead of mer
   expect(config(inherited, 'editor = false\nagent = false\n').agent).toBeNull();
 });
 
+test("a VS Code integration is replaced, never merged, by a repository or workflow editor table", () => {
+  const inherited = '[editor]\ncommand = "code"\nargs = ["--new-window"]\nintegration = "vscode"\nenabled = true\n';
+  // Plain code in the repository opts back out to the generic launcher.
+  expect(config(inherited, '[editor]\ncommand = "code"\nenabled = true\n').editor)
+    .toEqual({ command: "code", args: [], enabled: true });
+  expect(config('[editor]\ncommand = "code"\nenabled = true\n', inherited).editor)
+    .toMatchObject({ integration: "vscode", enabled: true });
+  const workflows = config(inherited, '[workflows.plain.editor]\ncommand = "code"\n[workflows.same]\n[workflows.none]\neditor = false\n');
+  expect(workflowEditor(workflows, workflows.workflows!.plain!)).toEqual({ command: "code", args: [], enabled: true });
+  expect(workflowEditor(workflows, workflows.workflows!.same!)).toMatchObject({ integration: "vscode", enabled: true });
+  expect(workflowEditor(workflows, workflows.workflows!.none!)).toBeNull();
+});
+
 test.each([
   'integration = "zed"',
   'integration = "code"',
