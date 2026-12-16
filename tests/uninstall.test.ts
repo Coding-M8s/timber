@@ -8,7 +8,7 @@ import { git } from "./helpers/git";
 
 interface Home {
   root: string; bin: string; exe: string; env: NodeJS.ProcessEnv;
-  config: string; credentials: string; linear: string; bitbucket: string; marker: string; cache: string;
+  config: string; credentials: string; linear: string; bitbucket: string; marker: string; cache: string; completions: string[];
 }
 
 async function withHome(run: (home: Home) => Promise<void>): Promise<void> {
@@ -36,8 +36,13 @@ async function withHome(run: (home: Home) => Promise<void>): Promise<void> {
     await writeFile(bitbucket, "{\"version\":1,\"email\":\"dev@example.com\",\"token\":\"bitbucket-secret\"}\n", { mode: 0o600 });
     await writeFile(marker, "1\n");
     await writeFile(cache, "{\"checkedAt\":0}\n");
-    await run({ root, bin, exe, config, credentials, linear, bitbucket, marker, cache,
-      env: { HOME: root, XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: stateHome, XDG_CACHE_HOME: cacheHome, PATH: join(root, "empty") } });
+    const data = join(root, "xdg-data/timber");
+    await mkdir(data, { recursive: true });
+    const completions = ["completion.bash", "_timber", "completion.fish"].map(name => join(data, name));
+    for (const path of completions) await writeFile(path, "# script\n");
+    await run({ root, bin, exe, config, credentials, linear, bitbucket, marker, cache, completions,
+      env: { HOME: root, XDG_CONFIG_HOME: configHome, XDG_STATE_HOME: stateHome, XDG_CACHE_HOME: cacheHome,
+        XDG_DATA_HOME: join(root, "xdg-data"), PATH: join(root, "empty") } });
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
@@ -65,7 +70,7 @@ test("confirming removes only the executable and keeps settings", async () => {
     const h = harness(home, {}, "remove");
     expect(await h.run({})).toBe(0);
     expect(await present(home.exe)).toBe(false);
-    for (const path of [home.config, home.credentials, home.linear, home.bitbucket, home.marker, home.cache]) expect(await present(path)).toBe(true);
+    for (const path of [home.config, home.credentials, home.linear, home.bitbucket, home.marker, home.cache, ...home.completions]) expect(await present(path)).toBe(true);
     const text = h.out.join("");
     expect(text).toContain("will remove");
     expect(text).toContain(home.exe);
@@ -113,7 +118,8 @@ test("--remove-settings removes known files and empty directories but keeps unkn
     await writeFile(unknown, "mine\n");
     const h = harness(home);
     expect(await h.run({ yes: true, removeSettings: true })).toBe(0);
-    for (const path of [home.exe, home.config, home.credentials, home.linear, home.bitbucket, home.marker, home.cache]) expect(await present(path)).toBe(false);
+    for (const path of [home.exe, home.config, home.credentials, home.linear, home.bitbucket, home.marker, home.cache, ...home.completions]) expect(await present(path)).toBe(false);
+    expect(await present(join(home.completions[0]!, ".."))).toBe(false);
     expect(await present(join(home.credentials, ".."))).toBe(false);
     expect(await present(join(home.cache, ".."))).toBe(false);
     expect(await readFile(unknown, "utf8")).toBe("mine\n");

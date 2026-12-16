@@ -53,6 +53,7 @@
     "tests/open-target.test.ts": 7372,
     "tests/arena-resume-storage.test.ts": 7191,
     "tests/app-reviewers.integration.test.ts": 7000,
+    "tests/completion-shells.test.ts": 9300,
     "tests/completion-bash.test.ts": 6743,
     "tests/completion.integration.test.ts": 6700,
     "tests/done-selection.integration.test.ts": 6510,

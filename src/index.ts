@@ -178,15 +178,16 @@ const handlers: CommandHandlers = {
       uid: process.getuid?.() });
   }),
   setup: lazy(async () => {
-    const [{ createSetupHandler }, storage, { checkExecutable }, jira, github, linear, bitbucket, setupPrompt] = await Promise.all([
+    const [{ createSetupHandler }, storage, { checkExecutable }, jira, github, linear, bitbucket, { installCompletions }, setupPrompt] = await Promise.all([
       import("./commands/setup"), import("./setup/storage"), import("./setup/executable"), import("./setup/jira"),
-      import("./setup/github"), import("./setup/linear"), import("./setup/bitbucket"), prompt(),
+      import("./setup/github"), import("./setup/linear"), import("./setup/bitbucket"), import("./completion/install"), prompt(),
     ]);
     return createSetupHandler({ inspectTarget: storage.inspectSetupTarget, save: storage.saveSetupConfig, checkExecutable,
       jira: commonGitDir => jira.createJiraSetupSession(process.env, undefined, commonGitDir),
       github: github.createGithubSetupSession,
       linear: commonGitDir => linear.createLinearSetupSession(process.env, undefined, commonGitDir),
       bitbucket: bitbucket.createBitbucketSetupSession,
+      installCompletions: io => installCompletions(io),
       prompt: setupPrompt });
   }),
   new: lazy(async () => {

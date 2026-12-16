@@ -56,6 +56,18 @@ overrides. Editors and assistants launch only when enabled in setup or explicitl
 requested with `--editor` or `--agent`; use `--no-editor` or `--no-agent` to skip.
 Assistants normally run in the invoking terminal.
 
+Saving setup also writes [Tab completion](docs/completion.md) files on Linux and
+macOS. Timber never edits startup files, so add the line for your shell yourself:
+
+| Shell | Completion file | Line to add |
+| --- | --- | --- |
+| Bash | `~/.local/share/timber/completion.bash` | `[[ -r ~/.local/share/timber/completion.bash ]] && source ~/.local/share/timber/completion.bash` in `~/.bashrc` |
+| Zsh | `~/.local/share/timber/_timber` | `[[ -r ~/.local/share/timber/_timber ]] && source ~/.local/share/timber/_timber` in `~/.zshrc` |
+| Fish | `~/.local/share/timber/completion.fish` | `test -r ~/.local/share/timber/completion.fish; and source ~/.local/share/timber/completion.fish` in `~/.config/fish/config.fish` |
+
+Zsh also needs `autoload -Uz compinit; compinit` in `~/.zshrc`, unless a framework
+such as Oh My Zsh already runs it.
+
 ## Everyday commands
 
 Run these inside the Git repository you want to work on:
