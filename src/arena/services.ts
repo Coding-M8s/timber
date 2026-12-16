@@ -27,6 +27,7 @@ export interface ArenaServices
     | "loadConfig"
     | "createWorktree"
     | "writeBaseAssociation"
+    | "writeIssueLink"
     | "runSetup"
     | "launchEditor"
     | "launchAgent"
@@ -54,6 +55,12 @@ export interface ArenaServices
     source: ArenaSourceSelection,
   ): Promise<ValidatedBase>;
   checkExecutable(command: string): Promise<boolean>;
+  /** Confirm the issue an arena input names; null when a default-tracker key is unknown. */
+  resolveIssue(
+    repository: RepositoryContext,
+    config: RepositoryConfig,
+    request: import("./issue").ArenaIssueRequest,
+  ): Promise<import("../git/issue-link").IssueLink | null>;
   planDraft(
     repository: RepositoryContext,
     config: RepositoryConfig,
@@ -95,4 +102,5 @@ export interface ArenaPickServices extends Pick<CommandServices,
   renameArenaBranch: typeof import("./rename").renameArenaBranch;
   moveArenaWorktree: typeof import("./rename").moveArenaWorktree;
   relocateBaseAssociation: typeof import("../git/base-metadata").relocateBaseAssociation;
+  relocateIssueLink: typeof import("../git/issue-link").relocateIssueLink;
 }

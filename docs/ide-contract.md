@@ -437,8 +437,10 @@ ignore it.
 
 Timber reads this field offline. It never contacts a tracker, so the issue's
 current title and state are not part of this field. `new` saves the link when it
-creates a worktree from an issue, `open --issue` attaches or replaces it, and
-`done` removes it with the worktree. New and Open records report the link read
+creates a worktree from an issue, `arena new` saves it on each attempt of an arena
+made from an issue, `arena pick --take-name` writes it again at the winner's new
+folder, `open --issue` attaches or replaces it, and `done` removes it with the
+worktree. New and Open records report the link read
 after the command saved it; Done reports the link of the captured worktree before
 deletion.
 

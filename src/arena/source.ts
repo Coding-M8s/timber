@@ -16,15 +16,34 @@ import type {
 import type { ArenaSourceProvenance, ArenaSourceSelection } from "./types";
 import { validateArenaName } from "./participants";
 import { gitCommand } from "../platform/git-command";
+import { resolveIssueInput } from "../issue-input";
+import { githubTicketKey } from "../github/client";
+import type { RequestedIssue } from "../commands/issue-option";
 
+/**
+ * The arena name and ticket an input names, by syntax alone. A tracker selector
+ * (`github:<n>`, `jira:<KEY>`, `linear:<KEY>`) also names the issue to link; a bare
+ * uppercase key's tracker is decided later from the configured default tracker.
+ */
 export function arenaIdentity(
   input: string,
   override?: string,
-): { name: string; ticket?: string } {
-  const ticket = /^[A-Z][A-Z0-9]*-[0-9]+$/u.test(input) ? input : undefined;
+): { name: string; ticket?: string; issue?: RequestedIssue } {
+  let ticket = /^[A-Z][A-Z0-9]*-[0-9]+$/u.test(input) ? input : undefined;
+  let issue: RequestedIssue | undefined;
+  if (/^(?:github|jira|linear):/u.test(input)) {
+    const parsed = resolveIssueInput(input, {});
+    if (parsed.kind === "github") {
+      issue = { tracker: "github", key: String(parsed.number), number: parsed.number };
+      ticket = githubTicketKey(parsed.number);
+    } else if (parsed.kind !== "literal") {
+      issue = { tracker: parsed.kind, key: parsed.key };
+      ticket = parsed.key;
+    }
+  }
   const name = override ?? (ticket ? ticket.toLowerCase() : input);
   validateArenaName(name);
-  return { name, ...(ticket === undefined ? {} : { ticket }) };
+  return { name, ...(ticket === undefined ? {} : { ticket }), ...(issue === undefined ? {} : { issue }) };
 }
 function ticketMatch(branch: string, ticket: string): boolean {
   return branch

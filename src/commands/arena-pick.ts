@@ -77,22 +77,34 @@ async function locateWinner(
 }
 
 /**
- * Once the winner sits in the folder a rename planned, write its saved base there too;
- * returns the failure to print, if any. Not at that folder: nothing to do.
+ * Once the winner sits in the folder a rename planned, write its saved base and issue link
+ * there too; returns the failures to print. Not at that folder: nothing to do.
  */
-async function moveWinnerBase(
+async function moveWinnerRecords(
   services: ArenaPickServices, repository: RepositoryContext, manifest: ArenaManifest,
   winner: ArenaAttemptRecord, location: ArenaLocation, rename: ArenaPickRename | undefined,
-): Promise<string | null> {
-  if (rename === undefined || !samePath(location.path, rename.toPath)) return null;
-  try {
-    await services.relocateBaseAssociation(repository,
-      await services.validateArenaAttempt(repository, manifest, winner, location));
-    return null;
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : "the base could not be saved";
-    return `${winner.label}'s saved base was not moved to its new folder: ${safeDiagnostic(reason)}\n`;
+): Promise<string[]> {
+  if (rename === undefined || !samePath(location.path, rename.toPath)) return [];
+  const failures: string[] = [];
+  let worktree;
+  try { worktree = await services.validateArenaAttempt(repository, manifest, winner, location); }
+  catch (error) {
+    const reason = error instanceof Error ? error.message : "the winner could not be verified";
+    return [`${winner.label}'s saved records were not moved to its new folder: ${safeDiagnostic(reason)}\n`];
   }
+  const records = [
+    { name: "saved base", move: () => services.relocateBaseAssociation(repository, worktree) },
+    { name: "issue link", move: () => services.relocateIssueLink(repository, worktree) },
+  ];
+  // Each record moves on its own, so one failure never keeps the other behind.
+  for (const record of records) {
+    try { await record.move(); }
+    catch (error) {
+      const reason = error instanceof Error ? error.message : `the ${record.name} could not be saved`;
+      failures.push(`${winner.label}'s ${record.name} was not moved to its new folder: ${safeDiagnostic(reason)}\n`);
+    }
+  }
+  return failures;
 }
 
 /** Selection records intent only; live Git evidence remains cleanup's authority. */
@@ -307,10 +319,11 @@ export function createArenaPickHandler(services: ArenaPickServices) {
           }
         }
       }
-      // The move changed the winner's path, which its saved base records. Kept apart from the
-      // rename, which stands even when this fails; any rerun, with or without --take-name, retries.
-      const failed = await moveWinnerBase(services, repository, manifest, chosen, winnerAt, rename ?? previous?.rename);
-      if (failed !== null) { code = 1; err(failed); }
+      // The move changed the winner's path, which its saved base and issue link record. Kept apart
+      // from the rename, which stands even when this fails; any rerun, with or without --take-name, retries.
+      for (const failed of await moveWinnerRecords(services, repository, manifest, chosen, winnerAt, rename ?? previous?.rename)) {
+        code = 1; err(failed);
+      }
     } finally { await session.close(); }
 
     out(`Winner ${chosen.label}: ${safeDiagnostic(winnerAt.branch)} at ${safeDiagnostic(winnerAt.path)}. Nothing was merged or pushed.\n`);

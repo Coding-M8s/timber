@@ -1605,9 +1605,15 @@ and slash-delimited branch segments (`TIM-123-work`, `feature/TIM-123`,
 When no ticket branch exists, use configured base, selected remote default, then
 unambiguous local main/master. Normal name-only creation uses that same precedence.
 Ticket input supplies context, not task instructions: describe the remaining part
-in your task file or prompt. No Jira credentials are required for Git ticket
-matching. Exact uppercase ticket input derives a lowercase arena name; `--name`
-lets separate portions of one ticket use distinct arena identities.
+in your task file or prompt. Git ticket matching needs no tracker credentials.
+Exact uppercase ticket input derives a lowercase arena name; `--name` lets
+separate portions of one ticket use distinct arena identities. `github:12`,
+`jira:ABU-7` and `linear:ENG-2` work too; `github:12` names the arena `gh-12`.
+
+Each attempt links the issue the input names, so `timber ls --json` and Timber
+App show it: a selector always, and an uppercase key when the default tracker is
+Jira or Linear. That issue is looked up once before any prompt, so it needs the
+tracker's credentials. A plain name links nothing.
 
 Remote selection is read-only before final review. Review shows source ref/commit,
 tools/models, counts and destinations. Cancellation before confirmation leaves
@@ -1746,7 +1752,7 @@ To finish under the arena's name instead, add `--take-name`. Once the other
 attempts are removed, the winner's branch `arena/search-fix/codex-1` becomes
 `search-fix` and its folder moves to the one `timber new search-fix` would use.
 Stop terminals and agents in the winner first, and reopen them in the new folder.
-The winner keeps its saved base.
+The winner keeps its saved base and issue link.
 An existing branch or folder with that name stops the pick before anything changes.
 
 ```bash

@@ -1,5 +1,6 @@
 import type { ExecutableCommand, ValidatedBase, RemoteBranch } from "../types";
 import type { NativeArenaTool } from "./tools";
+import type { IssueLink } from "../git/issue-link";
 
 export type ArenaTool = NativeArenaTool | "wrapper";
 export interface ArenaParticipantConfig extends ExecutableCommand {
@@ -61,6 +62,8 @@ export interface ArenaSourceRecord {
 }
 export interface ArenaDraft {
   ticket?: string;
+  /** The tracker issue every attempt links to, confirmed before review. */
+  issue?: IssueLink;
   name: string;
   attempts: readonly PlannedAttempt[];
   source: ArenaSourceSelection;
@@ -69,6 +72,7 @@ export type ArenaReview = ArenaDraft | ArenaPlan;
 export interface ArenaPlan {
   source?: ArenaSourceRecord;
   ticket?: string;
+  issue?: IssueLink;
   name: string;
   base: ValidatedBase;
   attempts: readonly PlannedAttempt[];

@@ -16,6 +16,7 @@ import { readAppArenaList } from "../src/app-arena/read";
 import { discoverRepository } from "../src/git/repository";
 import { cleanupWorktree } from "../src/git/cleanup";
 import { clearBaseAssociation, readBaseAssociation, relocateBaseAssociation } from "../src/git/base-metadata";
+import { readIssueLink, relocateIssueLink, writeIssueLink } from "../src/git/issue-link";
 import type { ArenaPickReport } from "../src/arena/report";
 import type { CommandContext } from "../src/services";
 import type { ArenaPickServices } from "../src/arena/services";
@@ -28,7 +29,7 @@ function harness(f: ArenaFixture, overrides: Partial<ArenaPickServices> = {}) {
     io: { stdout(s) { stdout += s; }, stderr(s) { stderr += s; } } };
   const services: ArenaPickServices = { discoverRepository, loadConfig: async () => ({ ...f.config, baseBranch: "trunk" }),
     readArena, readArenaPick, openArenaForPick, validateArenaAttempt, summarizeArenaAttempt, inspectArenaRemoval,
-    archiveArenaAttempt, cleanupWorktree, planArenaRename, renameArenaBranch, moveArenaWorktree, relocateBaseAssociation,
+    archiveArenaAttempt, cleanupWorktree, planArenaRename, renameArenaBranch, moveArenaWorktree, relocateBaseAssociation, relocateIssueLink,
     ...overrides };
   // Only the reporter calls arena pick makes; the report is read live, as the result file does.
   const machine = { async repository() {}, cancelled() {}, arenaPick(r: ArenaPickReport) { report = r; } } as unknown as CommandContext["machine"];
@@ -43,6 +44,13 @@ const destination = (f: ArenaFixture) => join(`${f.primary}-worktrees`, "demo");
 const savedBase = async (f: ArenaFixture, winner: ArenaAttemptRecord) => readBaseAssociation(f.repository,
   await validateArenaAttempt(f.repository, f.manifest, winner, { branch: "demo", path: destination(f) }));
 const trunkBase = { kind: "assigned", ref: "refs/heads/trunk" } as const;
+const issue = { tracker: "jira", key: "ABU-1148", url: "https://example.atlassian.net/browse/ABU-1148" } as const;
+/** The issue link the winner has saved, read at the arena's folder after it took the name. */
+const savedLink = async (f: ArenaFixture, winner: ArenaAttemptRecord) => readIssueLink(f.repository,
+  await validateArenaAttempt(f.repository, f.manifest, winner, { branch: "demo", path: destination(f) }));
+/** As arena new does for a ticket arena: the attempt links its issue. */
+const linkAttempt = async (f: ArenaFixture, attempt: ArenaAttemptRecord) =>
+  writeIssueLink(f.repository, await validateArenaAttempt(f.repository, f.manifest, attempt), issue);
 const commit = (cwd: string) => git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "attempt work");
 
 /** Everything the winner holds that a move must keep. */
@@ -70,6 +78,7 @@ async function prepareWinner(f: ArenaFixture) {
   await writeFile(join(winner.path, "new.txt"), "untracked\n");
   await writeFile(join(winner.path, ".env"), "ignored\n");
   await git(f.primary, "config", `branch.${winner.branch}.description`, "winner notes");
+  await linkAttempt(f, winner);
   return winner;
 }
 
@@ -98,6 +107,7 @@ test("take-name leaves one worktree on the arena's branch, in its folder, with e
     expect(h.output()).toContain(`Winner ${winner.label}: demo at ${to}`);
     expect((await readArenaPick(f.repository, "demo", f.manifest))!.rename).toMatchObject({ toPath: to, done: true });
     expect(await savedBase(f, winner)).toEqual(trunkBase);
+    expect(await savedLink(f, winner)).toEqual({ kind: "linked", ...issue });
 
     // Readers follow the winner to its new branch and folder.
     const inspect = harness(f);
@@ -191,6 +201,7 @@ test(`a pick interrupted ${stop} is finished by rerunning`, async () => {
     expect(again.report()!.rename).toMatchObject({ toPath: to });
     expect((await readArenaPick(f.repository, "demo", f.manifest))!.rename).toMatchObject({ done: true });
     expect(await savedBase(f, winner)).toEqual(trunkBase);
+    expect(await savedLink(f, winner)).toEqual({ kind: "linked", ...issue });
     const list = await readAppArenaList(f.primary, { discoverRepository });
     expect(list.arenas[0]!.attempts[0]).toMatchObject({ branch: "demo", path: to, git: "ok" });
   });
@@ -213,13 +224,30 @@ test("a base that cannot follow the move leaves the rename done, exits nonzero, 
   });
 });
 
-test("a winner with no saved base, from an arena made before bases were saved, takes the name", async () => {
+test("a winner with no saved base or link, from an arena made before they were saved, takes the name", async () => {
   await withArena(async f => {
     const [winner] = f.manifest.attempts;
     await clearBaseAssociation(f.repository, await validateArenaAttempt(f.repository, f.manifest, winner!));
     const h = harness(f);
     expect(await h.run("demo", { winner: winner!.label, takeName: true }, h.context)).toBe(0);
     expect(await savedBase(f, winner!)).toEqual({ kind: "unassigned" });
+    expect(await savedLink(f, winner!)).toEqual({ kind: "none" });
+  });
+});
+
+test("an issue link that cannot follow the move leaves the rename and base done, exits nonzero, and a rerun moves it", async () => {
+  await withArena(async f => {
+    const [winner] = f.manifest.attempts;
+    await linkAttempt(f, winner!);
+    const h = harness(f, { relocateIssueLink: async () => { throw new Error("link metadata refused"); } });
+    expect(await h.run("demo", { winner: winner!.label, takeName: true }, h.context)).toBe(1);
+    expect(await git(destination(f), "branch", "--show-current")).toBe("demo");
+    expect(h.output()).toContain(`${winner!.label}'s issue link was not moved to its new folder: link metadata refused`);
+    expect(await savedBase(f, winner!)).toEqual(trunkBase);
+    expect(await savedLink(f, winner!)).toEqual({ kind: "invalid", reason: "stale" });
+    const again = harness(f);
+    expect(await again.run("demo", { winner: winner!.label, takeName: true }, again.context)).toBe(0);
+    expect(await savedLink(f, winner!)).toEqual({ kind: "linked", ...issue });
   });
 });
 

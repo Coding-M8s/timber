@@ -799,8 +799,11 @@ worktree or changing metadata. The primary worktree cannot be linked.
 unchanged.
 
 `done` removes the link with Git's worktree metadata. A branch kept with
-`--keep-branch` and opened again later starts unlinked. Rebase, publish, backups and
-Arena neither read nor write links.
+`--keep-branch` and opened again later starts unlinked. Rebase, publish and backups
+neither read nor write links. `arena new` saves the link on each attempt, and
+`arena pick --take-name` writes it again at the winner's new folder; see
+[arena attempts](#attempts-records-and-failures) and
+[taking the arena's name](#taking-the-arenas-name).
 
 `ls --json` reports each worktree's link as described in the
 [IDE contract](ide-contract.md#issue-link). Damaged metadata is reported as invalid
@@ -2724,13 +2727,29 @@ Names match `^[a-z][a-z0-9_-]{0,47}$`. Exact uppercase ticket input retains its 
 as context and derives a lowercase arena identity; `--name <name>` overrides it,
 including for multiple pieces of one ticket. No task text or Jira body is inferred
 from the key. Prompt/file or interactive instructions describe remaining work.
+The issue selectors `github:<n>`, `jira:<KEY>` and `linear:<KEY>` are ticket input
+too: `github:12` uses the key `GH-12` (the arena name `gh-12`, and ticket branches
+such as `GH-12-title`), and a Jira or Linear key in any case is uppercased. A bare
+number is not ticket input; use `github:<n>`.
+
+Ticket input also names the issue every attempt links to, as `new` does: a selector
+names its tracker, and an exact uppercase key names one only when the default
+tracker is Jira or Linear. A lowercase name, a key under any other default tracker,
+a branch or a sentence links nothing, and Timber does not guess. Right after
+loading configuration, before any prompt, the issue is looked up once to confirm it
+and read its URL; closed and completed issues are accepted, as for `open --issue`.
+A default-tracker key the tracker reports missing prints a note and links nothing;
+every other lookup failure, including a missing selector issue, stops before
+anything is created. Review and the start text show the issue. Source selection
+does not use the lookup.
 
 ### Source resolution and confirmed refresh
 
 Explicit `--base <branch-or-ref>` wins, including exact local full refs and explicit
 remote/branch selectors. Missing explicit base is an error. Without it, ticket input
-seeks local committed branches first; unique local progress works offline without
-a source worktree. Multiple matches require a stable chooser or exact noninteractive
+seeks local committed branches first; unique local progress needs no source
+worktree, and source selection stays offline (the issue lookup above does not).
+Multiple matches require a stable chooser or exact noninteractive
 selector. Ticket matching recognizes the key at the start of a slash-delimited
 branch segment followed by end or `-`, `_`, `.`; no arbitrary substring or longer
 key match. This arena policy does not alter ordinary new/open matching.
@@ -2805,6 +2824,13 @@ attempt: its worktree is created and bound and stays, later attempts are not
 created, and Timber prints `timber base --set <ref> -- <path>`. That retry saves
 the base only; the arena does not resume creation, and resume refuses an attempt
 whose creation failed.
+
+An attempt whose input names an issue then saves the issue link, as `new` does,
+right after its base. A link save failure is a creation failure for that attempt
+in the same way: its worktree and base stay, later attempts are not created,
+resume refuses it, and Timber prints
+`timber open --issue <selector> --no-editor --no-agent -- <path>`, which saves the
+link only.
 
 Create/bind all attempts, run ordinary hooks for all, then editor policy and optional
 foreground agent per attempt. `--no-agent` prepares only. Explicit group selection
@@ -3021,8 +3047,9 @@ With `--take-name`, once every other attempt is removed or already removed, the
 winner takes the arena's name: `git branch -m arena/<name>/<label> <name>`, then
 `git worktree move` to the folder `timber new <name>` would plan, with the same
 path rules. Files, index, ignored files, stash entries, reflog, branch config
-and the saved base stay intact: the base record names the worktree's path, so it is
-written again at the new folder. Nothing is merged or pushed and no remote branch is renamed. Archive
+and the saved base and issue link stay intact: both records name the worktree's
+path, so each is written again at the new folder. Nothing is merged or pushed and
+no remote branch is renamed. Archive
 refs are unchanged.
 
 - Before anything changes, an existing local branch `<name>`, a known remote
@@ -3039,10 +3066,11 @@ refs are unchanged.
   winner is found by its private identity marker, never by name. If the move
   fails cleanly, the branch name is put back and the plan dropped. A winner that
   already took the arena's name is a no-op.
-- If the saved base cannot be written at the new folder, the rename stands, the
-  reason is printed, and the pick exits nonzero. Rerunning the printed command
-  moves the base. A winner with no saved base, from an arena made before attempts
-  saved one, keeps none.
+- If the saved base or issue link cannot be written at the new folder, the rename
+  stands, the reason is printed for each, and the pick exits nonzero. One failing
+  does not stop the other. Rerunning the printed command moves what is left. A
+  winner with no saved base or link, from an arena made before attempts saved one
+  or with no issue, keeps none.
 - After the rename, `--inspect`, `--inspect --json` and `__app-arena list` show the
   winner at its new branch and path. A different winner can no longer be picked.
 - Timber cannot see processes running in the winner. It must be inactive: stop

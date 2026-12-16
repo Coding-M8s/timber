@@ -159,6 +159,20 @@ test("ticket input keeps original context and derives independent validated aren
   expect(() => arenaIdentity("TIM-123", "../escape")).toThrow(/name/);
 });
 
+test("tracker selectors name the issue to link and derive the arena name and ticket", async () => {
+  const { arenaIdentity } = await import("../src/arena/source");
+  expect(arenaIdentity("github:12")).toEqual({
+    name: "gh-12", ticket: "GH-12", issue: { tracker: "github", key: "12", number: 12 },
+  });
+  expect(arenaIdentity("jira:abu-7")).toEqual({ name: "abu-7", ticket: "ABU-7", issue: { tracker: "jira", key: "ABU-7" } });
+  expect(arenaIdentity("linear:ENG-2", "slice")).toEqual({ name: "slice", ticket: "ENG-2", issue: { tracker: "linear", key: "ENG-2" } });
+  // A bare key or a lowercase name names no tracker by syntax alone.
+  expect(arenaIdentity("ABU-1148")).toEqual({ name: "abu-1148", ticket: "ABU-1148" });
+  expect(arenaIdentity("abu-1148")).toEqual({ name: "abu-1148" });
+  expect(() => arenaIdentity("github:abc")).toThrow(/GitHub issue selector/);
+  expect(() => arenaIdentity("jira:")).toThrow(/Jira issue selector/);
+});
+
 test("confirmed remote refresh pins advertised commit and creates no source worktree", async () => {
   const { resolveArenaSource, finalizeArenaSource } =
     await import("../src/arena/source");
