@@ -48,7 +48,8 @@ async function terminal(cwd: string, directory: string, args: string[], input: s
   let remaining = input; let scanned = 0; let answeredHeader = "";
   const child = Bun.spawn([process.execPath, "--no-env-file", entry, "setup", ...args], {
     cwd, env: { ...process.env, NO_COLOR: undefined, TERM: "xterm-256color", CI: "false", HOME: directory,
-      XDG_CONFIG_HOME: join(directory, "machine/config"), XDG_STATE_HOME: join(directory, "machine/state") },
+      XDG_CONFIG_HOME: join(directory, "machine/config"), XDG_STATE_HOME: join(directory, "machine/state"),
+      XDG_DATA_HOME: join(directory, "machine/data") },
     timeout: 30_000,
     terminal: { data(terminal, bytes) {
       output += Buffer.from(bytes).toString("utf8");
@@ -93,6 +94,11 @@ test("real terminal setup accepts defaults, saves excluded local TOML, and prese
     expect(result.code).toBe(0);
     expect(result.sent).toBe(true);
     expect(result.output).toContain("Saved repository settings");
+    for (const name of ["completion.bash", "_timber", "completion.fish"]) {
+      const path = join(directory, "machine/data/timber", name);
+      expect(result.output).toContain(path);
+      expect(await Bun.file(path).exists()).toBe(true);
+    }
     expect(result.output).toContain("Timber setup");
     expect(result.output).toContain("Settings -");
     expect(result.output).not.toContain("Summary -");

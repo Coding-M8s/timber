@@ -16,3 +16,8 @@ export function installationMarkerPath(env: NodeJS.ProcessEnv = process.env): st
 export function updateCheckCachePath(env: NodeJS.ProcessEnv = process.env): string {
   return join(xdgRoot(env.XDG_CACHE_HOME, env.HOME || (process.platform === "win32" ? env.USERPROFILE : undefined) || homedir(), ".cache"), "timber/update-check.json");
 }
+
+/** Timber's own directory for the shell completion files that setup writes. */
+export function completionDirectory(env: NodeJS.ProcessEnv = process.env): string {
+  return join(xdgRoot(env.XDG_DATA_HOME, env.HOME || (process.platform === "win32" ? env.USERPROFILE : undefined) || homedir(), ".local/share"), "timber");
+}

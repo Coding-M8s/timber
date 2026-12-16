@@ -1,6 +1,6 @@
 import type { LinearSetupSession } from "../setup/linear";
 import { safeDisplay } from "../display";
-import type { CommandHandlers } from "../services";
+import type { CommandHandlers, CommandIO } from "../services";
 import { runSetupHub } from "../setup/hub";
 import { renderConfig } from "../setup/render";
 import { SetupCancelled, SetupVisibilityError } from "../setup/types";
@@ -19,6 +19,8 @@ export interface SetupServices {
   checkExecutable(command: string): Promise<boolean>;
   save(target: SetupTarget, source: string, trackedApproved: boolean, signal?: AbortSignal): Promise<void>;
   jira?: (commonGitDir: string | null) => JiraSetupSession;
+  /** Runs after a successful save; reports its own failures instead of throwing. */
+  installCompletions?(io: CommandIO): Promise<void>;
 }
 
 /** Only repository setup changes a repository's credential selection. */
@@ -83,6 +85,7 @@ export function createSetupHandler(services: SetupServices): CommandHandlers["se
           continue;
         }
         done(`Saved ${target.scope === "global" ? "machine defaults" : "repository settings"} at ${safeDisplay(target.path)}\n`);
+        await services.installCompletions?.(context.io);
         return;
       }
     } catch (error) {

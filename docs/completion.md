@@ -1,92 +1,77 @@
 # Shell tab completion
 
-## Bash
+## Set it up once
 
-With Timber on PATH, activate completion in the current Bash session:
+On Linux and macOS, saving `timber setup` or `timber setup --global` writes one
+completion file per shell and prints the line that loads it. Timber never edits a
+startup file: add the line for your shell yourself, then open a new terminal.
 
-```bash
-source <(timber completion bash)
-```
+| Shell | Completion file | Startup file |
+| --- | --- | --- |
+| Bash | `~/.local/share/timber/completion.bash` | `~/.bashrc` |
+| Zsh | `~/.local/share/timber/_timber` | `~/.zshrc` |
+| Fish | `~/.local/share/timber/completion.fish` | `~/.config/fish/config.fish` |
 
-The command prints a script. It does not edit .bashrc, run setup, or write
-Timber's first-use marker. Source checkouts can generate the same script:
-
-```bash
-bun --no-env-file src/index.ts completion bash > /tmp/timber-completion.bash
-source /tmp/timber-completion.bash
-```
-
-Completion calls the timber executable on PATH, so install or link the checkout
-first when using the source-generated script. Standalone builds embed the script;
-no separate completion asset or Bun runtime is needed.
-
-To keep a copy and activate it manually:
+The printed lines use the full path and do nothing when the file is missing, for
+example after `timber uninstall --remove-settings`:
 
 ```bash
-mkdir -p "$HOME/.local/share/timber"
-timber completion bash > "$HOME/.local/share/timber/completion.bash"
-source "$HOME/.local/share/timber/completion.bash"
+[[ -r '/home/you/.local/share/timber/completion.bash' ]] && source '/home/you/.local/share/timber/completion.bash'
 ```
-
-For fresh interactive terminals, add this line to .bashrc yourself:
-
-```bash
-source "$HOME/.local/share/timber/completion.bash"
-```
-
-Regenerate the saved script after upgrading Timber. To deactivate it in the current
-session, run `complete -r timber`.
-
-## Zsh
-
-Initialize Zsh's completion system, then load Timber completion:
 
 ```zsh
-autoload -Uz compinit
-compinit
-source <(timber completion zsh)
+[[ -r '/home/you/.local/share/timber/_timber' ]] && source '/home/you/.local/share/timber/_timber'
 ```
 
-Most Zsh frameworks already run `compinit`; in that case only the `source` line
-is needed. Timber does not initialize Zsh completion or edit `.zshrc`.
+```fish
+test -r '/home/you/.local/share/timber/completion.fish'; and source '/home/you/.local/share/timber/completion.fish'
+```
 
-To keep a copy and activate it manually:
+On macOS, Terminal starts Bash as a login shell, which reads `~/.bash_profile`
+instead of `~/.bashrc`; add the Bash line there.
+
+An absolute `XDG_DATA_HOME` replaces `~/.local/share`. Cancelling setup writes
+nothing. A completion file that cannot be written, or that is a symlink, gives a
+warning and is left alone; your settings are still saved. Setup writes no
+completion files on Windows.
+
+Run setup again and save after upgrading Timber to refresh the files.
+
+### Zsh
+
+The line can go before or after `compinit`. When it comes first, completion
+starts working at the first prompt. Zsh's completion system must be started
+somewhere in `~/.zshrc`; most frameworks do this. If yours does not, also add:
 
 ```zsh
-mkdir -p "$HOME/.local/share/timber"
-timber completion zsh > "$HOME/.local/share/timber/_timber"
-source "$HOME/.local/share/timber/_timber"
+autoload -Uz compinit; compinit
 ```
 
-Regenerate the saved script after upgrading Timber. To deactivate it in the
-current session, run `compdef -d timber`.
+The file is also a standard completion file, so you can put its directory on
+`fpath` before `compinit` instead of sourcing it:
 
-## Fish
-
-With Timber on PATH, activate completion in the current Fish session:
-
-```fish
-timber completion fish | source
+```zsh
+fpath=(~/.local/share/timber $fpath)
 ```
 
-For automatic loading in new terminals, save the generated script yourself:
+## Try it in the current session
 
-```fish
-mkdir -p "$__fish_config_dir/completions"
-timber completion fish > "$__fish_config_dir/completions/timber.fish"
-source "$__fish_config_dir/completions/timber.fish"
+`timber completion <shell>` prints the same script without writing anything. It
+does not run setup or write Timber's first-use marker. Timber must be on PATH.
+
+```bash
+source <(timber completion bash)   # Bash
+source <(timber completion zsh)    # Zsh
+timber completion fish | source    # Fish
 ```
 
-Fish autoloads `timber.fish` from its completion search path. The example uses
-Fish's configuration directory, including an `XDG_CONFIG_HOME` override. You can
-instead choose another directory in `$fish_complete_path`. Regenerate the saved
-script after upgrading Timber. To deactivate it in the current session, run
-`complete -e -c timber`; remove the saved file yourself to disable autoloading.
+To turn completion off in the current session, run `complete -r timber` in Bash,
+`compdef -d timber` in Zsh, or `complete -e -c timber` in Fish.
 
-Source checkouts can generate the same script with
-`bun --no-env-file src/index.ts completion fish`. Install or link Timber first
+Source checkouts can generate the same scripts with
+`bun --no-env-file src/index.ts completion <shell>`. Install or link Timber first
 so completion can call the executable on PATH. Standalone builds embed every
-adapter. Generating a script never changes shell startup files or runs setup.
+script and need no Bun runtime.
 
 ## PowerShell
 
@@ -182,9 +167,11 @@ on Tab: 5.1.20348.6016 and 7.6.11 on Windows, and 7.6.10 on Linux. It has not
 been checked by hand. All
 adapters use the same shell-independent repository candidate service.
 
-The Bash suite in `bun test` loads the generated script in a controlling terminal
-and checks inserted argument bytes. The test suite does not start Zsh or Fish;
-unit tests cover the native-word and Fish transports those scripts call.
+`tests/completion-shells.test.ts` starts a new Bash, Zsh and Fish in a controlling
+terminal with the file and line from setup, presses Tab, and checks the resulting
+arguments. A shell that is not installed is skipped locally; in CI a missing shell fails.
+It was last run on Linux x86_64 with Zsh 5.9, Fish 4.6.0 and Bun 1.4.5.
+The Bash suite also checks inserted argument bytes for unusual paths.
 To test the standalone executable, set `TIMBER_COMPLETION_EXECUTABLE` to its
 absolute path when running `tests/completion-bash.test.ts`. See
 [release checks](releases.md).

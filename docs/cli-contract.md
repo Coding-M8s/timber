@@ -2285,7 +2285,10 @@ terminal input mode is restored. Editors and agents default to disabled; setup a
 checks do not launch anything; new custom executable selections must be program
 names on PATH or absolute paths, never relative paths that change meaning across
 workspaces. Setup never changes refs, creates worktrees, runs
-hooks, or edits shell startup files. Jira credentials are edited separately from configuration: repository and global
+hooks, or edits shell startup files. After a successful save in either scope, setup
+writes the Bash, Zsh and Fish completion files described under
+[shell completion](#shell-completion-tim-23-84-85-317-318) and prints the startup line for
+each. Cancelled setup writes none. Jira credentials are edited separately from configuration: repository and global
 setup share `${XDG_CONFIG_HOME:-$HOME/.config}/timber/credentials/jira.json`
 (absolute XDG paths only). The store is versioned JSON, plaintext with a private,
 user-owned 0700 credentials directory and user-owned 0600 regular file. Symlinks,
@@ -2392,10 +2395,10 @@ timber uninstall --yes              # confirm without a prompt
   removes nothing unless `--yes` is given. `--yes` covers only the items of the
   chosen mode.
 - `--remove-settings` also removes `config.toml`, `credentials/jira.json`,
-  `credentials/linear.json`, `credentials/bitbucket.json`, the `setup-hint-shown` marker and the
-  `update-check.json` cache, using the same XDG resolution as
-  `src/config-paths.ts`. The `timber/` config, credentials, state and cache
-  directories are then removed only if empty. Unknown files are never deleted;
+  `credentials/linear.json`, `credentials/bitbucket.json`, the `setup-hint-shown` marker, the
+  `update-check.json` cache and the three shell completion files, using the same XDG resolution as
+  `src/config-paths.ts`. The `timber/` config, credentials, state, cache
+  and data directories are then removed only if empty. Unknown files are never deleted;
   they are listed.
 - Before anything is removed, every target is checked. A symlink, a target
   not owned by the current user, a non-regular file, or a path inside a Git
@@ -2530,13 +2533,22 @@ replaces. `modified` is a stub someone edited, a file Timber did not write, or
 an unsafe `timber/` folder or `SKILL.md`; `install` leaves it alone without
 `--force`.
 
-## Shell completion (TIM-23, #84, #85, #318)
+## Shell completion (TIM-23, #84, #85, #317, #318)
 
 `timber completion bash`, `timber completion zsh`, `timber completion fish`, and
 `timber completion powershell` emit activation scripts without editing shell startup files. The generator and
 hidden completion transport bypass installation guidance, first-use state writes,
 and interactive selection. Unsupported shells produce an actionable error naming
 every supported command.
+
+`timber setup` writes the same scripts to `completion.bash`, `_timber` and
+`completion.fish` in `${XDG_DATA_HOME:-$HOME/.local/share}/timber` (absolute XDG
+paths only) and prints one startup line per shell. Each line is quiet when its file
+is missing. Existing regular files are replaced atomically; symlinks and other
+file types are kept. A write failure warns on stderr without failing setup or
+undoing saved settings. Windows writes none. The Zsh script starts with
+`#compdef timber` and works from `fpath`, or sourced before or after `compinit`;
+sourced first, it registers itself at the first prompt where `compdef` exists.
 
 Public command and flag suggestions derive from the same Commander definitions
 as dispatch and help. Repository suggestions read fresh Git worktree inventory

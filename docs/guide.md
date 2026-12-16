@@ -576,7 +576,7 @@ changed. A skill you edited is left alone unless you pass `--force`. Targets, ag
 
 ```bash
 timber uninstall                    # remove the executable; keep settings
-timber uninstall --remove-settings  # also remove settings, credentials and state
+timber uninstall --remove-settings  # also remove settings, credentials, state and completion files
 ```
 
 The command lists what it will remove and keep, then asks for confirmation. In a
@@ -592,8 +592,8 @@ or a PowerShell profile yourself.
 ### Manual removal
 
 Use this table if you already deleted the executable, or on Windows, where a
-running `.exe` cannot delete itself. Defaults shown; `XDG_CONFIG_HOME` and
-`XDG_STATE_HOME` and `XDG_CACHE_HOME` apply when set to absolute paths.
+running `.exe` cannot delete itself. Defaults shown; `XDG_CONFIG_HOME`,
+`XDG_STATE_HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME` apply when set to absolute paths.
 
 | Item | Linux and macOS | Windows |
 | --- | --- | --- |
@@ -607,14 +607,18 @@ running `.exe` cannot delete itself. Defaults shown; `XDG_CONFIG_HOME` and
 | Repository settings | `.timber.toml` in each primary worktree (optional) | same |
 | Repository metadata | `<git common dir>/timber/` and `timber-setup.lock` (optional) | same |
 | Worktrees and branches | `timber done`, or `git worktree remove` | same |
+| Completion files | `completion.bash`, `_timber` and `completion.fish` in `~/.local/share/timber/` | not written |
 | Completion lines | user-added lines in shell startup files | PowerShell profile, if added |
 
-## Bash tab completion
+## Tab completion
 
-Activate command, flag, and worktree completion in the current Bash session:
+Saving `timber setup` writes completion files for Bash, Zsh and Fish and prints the
+line to add to your shell's startup file. To try it in the current session instead:
 
 ```bash
-source <(timber completion bash)
+source <(timber completion bash)   # Bash
+source <(timber completion zsh)    # Zsh
+timber completion fish | source    # Fish
 ```
 
 `open` suggests worktrees and local/cached remote branches; `done` suggests

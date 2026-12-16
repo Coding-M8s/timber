@@ -1,6 +1,7 @@
 import { lstat, readdir, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { globalConfigPath, installationMarkerPath, updateCheckCachePath } from "../config-paths";
+import { completionFiles } from "../completion/install";
+import { completionDirectory, globalConfigPath, installationMarkerPath, updateCheckCachePath } from "../config-paths";
 import { safeDiagnostic, safeDisplay as display } from "../display";
 import { findExecutable } from "../platform/executable";
 import { gitLocation } from "../platform/git-location";
@@ -69,14 +70,15 @@ async function buildPlan(removeSettings: boolean, dependencies: Required<Pick<Un
   const stateDirectory = dirname(marker);
   const updateCache = updateCheckCachePath(dependencies.env);
   const cacheDirectory = dirname(updateCache);
-  const settings = [configFile, ...credentialFiles, marker, updateCache];
+  const settings = [configFile, ...credentialFiles, marker, updateCache,
+    ...completionFiles(dependencies.env).map(file => file.path)];
   if (!removeSettings) {
     for (const path of settings) if (await exists(path)) plan.keptSettings.push(path);
     return plan;
   }
   for (const path of settings) if (await exists(path)) plan.files.push(path);
   const known = new Set([...settings, credentialsDirectory]);
-  for (const directory of [configDirectory, credentialsDirectory, stateDirectory, cacheDirectory]) {
+  for (const directory of [configDirectory, credentialsDirectory, stateDirectory, cacheDirectory, completionDirectory(dependencies.env)]) {
     if (!await exists(directory)) continue;
     plan.directories.push(directory);
     for (const name of await entries(directory)) {
@@ -134,7 +136,7 @@ export function createUninstallHandler(dependencies: UninstallDependencies): Non
       }
     }
     out(`Removed ${display(dependencies.executablePath)}.\n`);
-    if (removeSettings) out("Removed machine settings, saved Jira, Linear and Bitbucket credentials, the setup hint marker and the update check cache.\n");
+    if (removeSettings) out("Removed machine settings, saved Jira, Linear and Bitbucket credentials, the setup hint marker, the update check cache and shell completion files.\n");
     const remaining = await findExecutable("timber", env);
     if (remaining !== null) {
       context.io.stderr(`warning: another timber is still on PATH at ${safeDiagnostic(remaining)}. Remove it separately.\n`);
