@@ -238,11 +238,17 @@ function summary(base: BitbucketRepository, node: PullRequestNode, read: PullReq
     checks: read, review, reviewers: listed, reviewersComplete,
     description: node.description ?? node.summary?.raw ?? "",
     author: node.author?.account_id ?? null,
-    // Reading the signed-in account needs a scope __app-pr does not ask for; review authorship compares author itself.
+    // Bitbucket does not say; callers that read the signed-in account compare it with openedBy().
     viewerIsAuthor: null,
     headCommit: headCommit(node),
   };
 }
+
+/**
+ * Whether the signed-in account, by its account ID, opened this pull request. A pull
+ * request whose author account is gone was opened by no one who can sign in.
+ */
+export const openedBy = (summary: PullRequestSummary, viewer: string): boolean => summary.author !== null && summary.author === viewer;
 
 /** Per head, its open pull request, otherwise its newest merged, declined or superseded one. */
 async function choose(base: BitbucketRepository, heads: readonly BitbucketHead[], runtime: BitbucketRuntime,

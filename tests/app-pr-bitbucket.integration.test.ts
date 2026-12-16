@@ -16,6 +16,8 @@ import { listWorktreeInventory } from "../src/git/worktrees";
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const email = "dev@example.invalid";
 const token = "ATATT_SECRET_TOKEN_7c2f";
+/** The account ID Bitbucket reports for the signed-in user. */
+const viewer = "id-dev";
 
 interface Seen { urls: URL[]; logins: number; authorization: string[] }
 
@@ -65,6 +67,7 @@ function services(seen: Seen, pulls: unknown[], statuses: Record<number, unknown
         seen.urls.push(parsed);
         // Bitbucket paths ignore case.
         const route = parsed.pathname.toLowerCase();
+        if (route === "/2.0/user") return Response.json({ account_id: viewer, display_name: "Dev" });
         const match = /^\/2\.0\/repositories\/acme\/widgets\/pullrequests\/(\d+)\/statuses$/u.exec(route);
         if (match) return Response.json({ pagelen: 100, values: statuses[Number(match[1])] ?? [] });
         expect(route).toBe("/2.0/repositories/acme/widgets/pullrequests");
@@ -132,7 +135,8 @@ test("a bitbucket.org remote is read from Bitbucket with state, checks, review a
     expect(byBranch["feature/open"]).toEqual({ path: paths[1]!, branch: "feature/open", isPrimary: false, outcome: "found",
       reason: null, diagnostic: null, pullRequest: { number: 1, url: "https://bitbucket.org/acme/widgets/pull-requests/1",
         title: "Change 1", state: "open", baseBranch: "trunk", description: "Body 1", review: "approved", reviewersComplete: true,
-        author: null, viewerIsAuthor: null, headCommit: "f6ff5828963e",
+        // An author whose account is gone is not the signed-in account.
+        author: null, viewerIsAuthor: false, headCommit: "f6ff5828963e",
         checks: { summary: "failing", runs: [
           { name: "test", status: "passing", url: "https://ci.example.invalid/1" },
           { name: "lint", status: "pending", url: null },
@@ -158,6 +162,8 @@ test("a bitbucket.org remote is read from Bitbucket with state, checks, review a
     expect(record.worktrees[0]).toMatchObject({ branch: "trunk", outcome: "none" });
 
     expect(seen.logins).toBe(1);
+    // The signed-in account is read once for every pull request found, with the same login.
+    expect(seen.urls.filter(url => url.pathname === "/2.0/user")).toHaveLength(1);
     expect(new Set(seen.authorization)).toEqual(new Set([`Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`]));
     const lists = seen.urls.filter(url => url.pathname.endsWith("/pullrequests"));
     // One open and one closed list cover every branch; the state sits inside q, never as a parameter.
@@ -194,6 +200,77 @@ test("participants missing from the list leave reviewers incomplete; a reviewer 
     ] })]));
     expect(waiting.worktrees[0]!.pullRequest).toMatchObject({ review: "review-required", reviewersComplete: false,
       reviewers: [{ kind: "user", name: "Rita", state: "requested" }] });
+  });
+});
+
+test("the signed-in account is compared with each author by account ID, and an unreadable account leaves the rest unchanged", async () => {
+  await withRepository(async (primary, directory) => {
+    await git(primary, "remote", "add", "origin", "https://bitbucket.org/acme/widgets.git");
+    for (const branch of ["theirs", "gone", "none"]) await git(primary, "worktree", "add", "-b", branch, join(directory, branch));
+    const pulls = [pr(1, "trunk", { author: { type: "user", uuid: "{dev-uuid}", account_id: viewer } }),
+      pr(2, "theirs", { author: { type: "user", uuid: "{other-uuid}", account_id: "id-other" } }),
+      pr(3, "gone", { author: null })];
+    const read = (seen: Seen, user?: () => Promise<Response>, timeoutMs = 5_000) => {
+      const plain = services(seen, pulls);
+      return readAppPullRequests(primary, user === undefined ? plain : { ...plain, bitbucket: { ...plain.bitbucket, timeoutMs,
+        fetch: async (url, init) => new URL(url).pathname === "/2.0/user" ? (seen.urls.push(new URL(url)), user()) : plain.bitbucket.fetch(url, init) } });
+    };
+    const seen = fresh();
+    const record = await read(seen);
+    const byBranch = (value: typeof record) => Object.fromEntries(value.worktrees.map(item => [item.branch, item]));
+    expect(byBranch(record).trunk!.pullRequest).toMatchObject({ author: viewer, viewerIsAuthor: true });
+    expect(byBranch(record).theirs!.pullRequest).toMatchObject({ author: "id-other", viewerIsAuthor: false });
+    expect(byBranch(record).gone!.pullRequest).toMatchObject({ author: null, viewerIsAuthor: false });
+    expect(byBranch(record).none).toMatchObject({ outcome: "none", pullRequest: null });
+    expect(seen.urls.filter(url => url.pathname === "/2.0/user")).toHaveLength(1);
+    expect(seen.logins).toBe(1);
+    expect(new Set(seen.authorization)).toEqual(new Set([`Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`]));
+
+    const unread = JSON.parse(JSON.stringify(record));
+    for (const item of unread.worktrees) if (item.pullRequest) item.pullRequest.viewerIsAuthor = null;
+    const answers: [string, () => Promise<Response>, number?][] = [
+      ["missing scope", async () => new Response(`no scope for ${email} ${token}`, { status: 403 })],
+      ["rejected", async () => new Response(`bad credentials ${token}`, { status: 401 })],
+      ["unreachable", async () => { throw new TypeError(`connect failed ${token}`); }],
+      ["unreadable", async () => Response.json({ account_id: "", display_name: token })],
+      // A slow account read gives up before the shared time limit, so the pull requests still stand.
+      ["slow", () => new Promise<Response>(() => {}), 2_000],
+    ];
+    for (const [name, answer, timeoutMs] of answers) {
+      const failing = fresh();
+      const result = await read(failing, answer, timeoutMs);
+      expect({ name, result }).toEqual({ name, result: unread });
+      expect(failing.urls.filter(url => url.pathname === "/2.0/user")).toHaveLength(1);
+      expect(JSON.stringify(result)).not.toContain(token);
+      expect(JSON.stringify(result)).not.toContain(email);
+    }
+  });
+});
+
+test("the signed-in account is not read when no pull request is found", async () => {
+  await withRepository(async primary => {
+    await git(primary, "remote", "add", "origin", "https://bitbucket.org/acme/widgets.git");
+    const seen = fresh();
+    const record = await readAppPullRequests(primary, services(seen, []));
+    expect(record.worktrees[0]).toMatchObject({ outcome: "none", pullRequest: null });
+    expect(seen.urls.length).toBeGreaterThan(0);
+    expect(seen.urls.filter(url => url.pathname === "/2.0/user")).toHaveLength(0);
+  });
+});
+
+test("the signed-in account is not asked for when too little of the time limit is left", async () => {
+  await withRepository(async primary => {
+    await git(primary, "remote", "add", "origin", "https://bitbucket.org/acme/widgets.git");
+    const seen = fresh();
+    const plain = services(seen, [pr(1, "trunk", { state: "MERGED", author: { account_id: viewer } })]);
+    // The list of merged pull requests takes most of the time limit, leaving too little for the account.
+    const record = await readAppPullRequests(primary, { ...plain, bitbucket: { ...plain.bitbucket, timeoutMs: 2_000,
+      fetch: async (url, init) => {
+        if (new URL(url).searchParams.get("q")?.includes("MERGED")) await new Promise(resolve => setTimeout(resolve, 1_700));
+        return plain.bitbucket.fetch(url, init);
+      } } });
+    expect(record.worktrees[0]).toMatchObject({ outcome: "found", pullRequest: { number: 1, author: viewer, viewerIsAuthor: null } });
+    expect(seen.urls.filter(url => url.pathname === "/2.0/user")).toHaveLength(0);
   });
 });
 
@@ -302,6 +379,7 @@ test("more than 20 branches are split, and branches pushed off a full page are a
       fetch: async url => {
         const parsed = new URL(url);
         seen.urls.push(parsed);
+        if (parsed.pathname === "/2.0/user") return Response.json({ account_id: viewer });
         const q = parsed.searchParams.get("q")!;
         if (parsed.pathname.endsWith("/statuses") || q.includes('state = "OPEN"')) return Response.json({ values: [] });
         // One busy branch fills the shared page of closed pull requests.
@@ -313,7 +391,8 @@ test("more than 20 branches are split, and branches pushed off a full page are a
     const lists = seen.urls.filter(url => url.pathname.endsWith("/pullrequests"));
     // Two chunks with an open and a closed list each, plus one list of the 19 branches the busy one crowded out.
     expect(lists).toHaveLength(5);
-    expect(seen.urls).toHaveLength(5);
+    // And one read of the signed-in account for all 23 pull requests found.
+    expect(seen.urls).toHaveLength(6);
     const again = lists.filter(url => !url.searchParams.get("q")!.includes('state = "OPEN"') && !url.searchParams.get("q")!.includes("trunk"));
     expect(again.map(url => url.searchParams.get("q")!.match(/source\.branch\.name/gu)!.length).sort()).toEqual([19, 3]);
     expect(record.worktrees.find(item => item.branch === "trunk")!.pullRequest).toMatchObject({ number: 149, state: "merged" });

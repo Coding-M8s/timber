@@ -786,7 +786,7 @@ object:
 
 ## Native cleanup approval (experimental v1)
 
-`timber __ide-done preview [--keep-branch] [--keep-ignored] [--delete-review | --keep-review] [--base <ref>] -- <absolute-registered-path>` writes one JSON preview to stdout without hooks or deletion. It includes `schemaVersion: 1`, `repository`, `worktree`, normalized `options`, `review`, `snapshot` and `expiresAt` (Unix milliseconds, ten minutes). The consumer must show the exact target, loss of modified/untracked and ignored content, local branch effect, and remote refs before its single Remove confirmation. `review` is `{remote, ref, when}` for the branch's review on the review remote that apply may delete, or null when it is kept whatever happens (with `--keep-branch`, `--keep-review`, `delete_review_after_merge = false`, a detached worktree, or no review remote); the snapshot binds it and the options. With `when: "always"` (from `--delete-review`, refused with `--keep-branch`, `--keep-review`, on a detached worktree, or without a review remote) the consumer must show that the review and every reviewer's decisions are deleted for everyone. With `when: "merged-author"` (the default) apply deletes them for everyone only if the branch's GitHub or Bitbucket pull request merged, was opened by the signed-in login or account, and merged the branch's last commit; the consumer must show that condition, and offer `--keep-review`. A consumer must never pass `--delete-review` for a user who is not the pull request's author; `viewerIsAuthor` from `timber review list --json` tells it on both hosts (`__app-pr` reports it on GitHub only). All other remote refs are unchanged. Unsaved editors and live sessions require independent IDE handling. `--keep-ignored` refuses while ignored content exists; it does not copy files.
+`timber __ide-done preview [--keep-branch] [--keep-ignored] [--delete-review | --keep-review] [--base <ref>] -- <absolute-registered-path>` writes one JSON preview to stdout without hooks or deletion. It includes `schemaVersion: 1`, `repository`, `worktree`, normalized `options`, `review`, `snapshot` and `expiresAt` (Unix milliseconds, ten minutes). The consumer must show the exact target, loss of modified/untracked and ignored content, local branch effect, and remote refs before its single Remove confirmation. `review` is `{remote, ref, when}` for the branch's review on the review remote that apply may delete, or null when it is kept whatever happens (with `--keep-branch`, `--keep-review`, `delete_review_after_merge = false`, a detached worktree, or no review remote); the snapshot binds it and the options. With `when: "always"` (from `--delete-review`, refused with `--keep-branch`, `--keep-review`, on a detached worktree, or without a review remote) the consumer must show that the review and every reviewer's decisions are deleted for everyone. With `when: "merged-author"` (the default) apply deletes them for everyone only if the branch's GitHub or Bitbucket pull request merged, was opened by the signed-in login or account, and merged the branch's last commit; the consumer must show that condition, and offer `--keep-review`. A consumer must never pass `--delete-review` for a user who is not the pull request's author; `viewerIsAuthor` from `timber review list --json` or `__app-pr` tells it on both hosts (`__app-pr` gives null on Bitbucket when the signed-in account cannot be read). All other remote refs are unchanged. Unsaved editors and live sessions require independent IDE handling. `--keep-ignored` refuses while ignored content exists; it does not copy files.
 
 After that confirmation, save the unchanged preview into a private temporary file and invoke `timber __ide-done apply --approval-file <path> --result-file <new-path> -- <same-absolute-path>`. Apply never asks a terminal question. It validates preview expiry, repository, reciprocal target identity, root inode, HEAD/branch, base, options, hooks and changed-file/index content before entering cleanup, and again at cleanup's ordinary discard decision. The native snapshot is checked unconditionally again immediately before Git removal, including after cleanup hooks. When discarding ignored files, approval covers all ignored paths and bytes, including ignored runtime files changed by cleanup hooks; those bytes are deliberately excluded from the changed-file fingerprint, matching ordinary Done semantics. The UI must explicitly describe this scope. Existing post-hook checks and primary, operation, ignored-file and ref protections remain. A changed snapshot is an error requiring an updated preview; it never silently broadens approval or retries. Approval is scoped to one target state, not a general noninteractive force flag.
 
@@ -1052,7 +1052,7 @@ type PullRequest = {
   reviewersComplete: boolean; // false when some reviewers could not be read
   description: string;        // the pull request body as written; may be empty
   author: string | null;      // GitHub login, or Bitbucket account ID, that opened it; null when the account is gone
-  viewerIsAuthor: boolean | null; // the signed-in GitHub login opened it; null on Bitbucket, where it is not read
+  viewerIsAuthor: boolean | null; // the signed-in login or account opened it; null when the Bitbucket account cannot be read
   headCommit: string | null;  // the head commit the host holds; on Bitbucket often abbreviated to 12 hex characters, so compare by prefix
 };
 
@@ -1080,10 +1080,14 @@ type Reviewer = {
   ten most recently created pull requests for that branch name. A pull request
   from another owner's branch of the same name is not matched.
 - `author` is GitHub's `author.login`, or the Bitbucket author's account ID.
-  `viewerIsAuthor` is GitHub's `viewerDidAuthor` for the login Timber read;
-  Bitbucket does not report it, and reading the signed-in account needs a scope
-  `__app-pr` does not ask for, so it is null there; `timber review list --json`
-  compares account IDs and reports it on Bitbucket too. An app uses it to decide
+  `viewerIsAuthor` is GitHub's `viewerDidAuthor` for the login Timber read.
+  Bitbucket does not report it, so once any pull request is found Timber reads
+  the signed-in account once and compares its account ID with `author`; a pull
+  request whose author account is gone gives false. When the account cannot be
+  read for any reason (the token lacks `read:user:bitbucket`, Bitbucket refused
+  or did not answer, or too little of the time limit is left), it is null and
+  the rest of the entry is unchanged. The account read waits at most three
+  seconds, within the same time limit. An app uses it to decide
   whether to offer deleting the branch's review: `timber done` deletes the review
   of a merged pull request only for its author, and `timber review delete`
   ([CLI contract](cli-contract.md#delete-a-merged-authors-review-289)) refuses
@@ -1123,7 +1127,8 @@ type Reviewer = {
   `BITBUCKET_API_TOKEN` when either is set (they must form a complete pair),
   otherwise the login saved by `timber setup` or by
   [settings for app consumers](#settings-for-app-consumers-experimental-v1).
-  The token needs only pull request read access. The app needs no separate
+  The token needs only pull request read access; on Bitbucket,
+  `read:user:bitbucket` also lets Timber fill `viewerIsAuthor`. The app needs no separate
   sign-in, and sign-in is not part of this interface. Tokens never appear in
   stdout, stderr or diagnostics, and neither does the text of a host's error
   response.
@@ -1161,8 +1166,9 @@ On Bitbucket Cloud the fields are filled as follows:
   does not reflect the repository's merge checks.
 - `description` is the pull request description in Bitbucket's raw markup.
 - Each refresh costs up to two requests per 20 branch worktrees, one more
-  for each busy branch that fills a page, and one per open or draft pull
-  request found. Bitbucket allows a user about 1,000 API requests
+  for each busy branch that fills a page, one per open or draft pull
+  request found, and one read of the signed-in account when any pull request
+  is found. Bitbucket allows a user about 1,000 API requests
   an hour, shared with `timber pr` and anything else using the token, and a
   rate-limited refresh fails every entry. Refresh Bitbucket repositories no
   more than once a minute.

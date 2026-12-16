@@ -1,7 +1,7 @@
 import { headsFor, lookupBitbucketLogin, withLookupDeadline } from "../app-pr/read";
 import { accountTimeout, BitbucketAccountRefused, readBitbucketAccount } from "../bitbucket/account";
 import type { BitbucketRuntime } from "../bitbucket/client";
-import { readBitbucketPullRequests } from "../bitbucket/pull-requests";
+import { openedBy, readBitbucketPullRequests } from "../bitbucket/pull-requests";
 import type { GithubRuntime } from "../github/client";
 import { PullRequestLookupFailure, readPullRequests, readPullRequestToken } from "../github/pull-requests";
 import type { PullRequestFailureReason, PullRequestSummary } from "../github/pull-requests";
@@ -81,7 +81,7 @@ async function bitbucketPullRequests(runtime: BitbucketRuntime, base: PullReques
   if (found.every(summary => summary === null)) return found.map(() => null);
   const viewer = await bitbucketViewer(signedIn, signal);
   return found.map(summary => summary === null ? null : { number: summary.number, url: summary.url, state: summary.state,
-    author: summary.author, viewerIsAuthor: summary.author !== null && summary.author === viewer, headCommit: summary.headCommit });
+    author: summary.author, viewerIsAuthor: openedBy(summary, viewer), headCommit: summary.headCommit });
 }
 
 /**

@@ -322,8 +322,10 @@ pair is sent as HTTP Basic credentials to the fixed `https://api.bitbucket.org/2
 origin. The token is an Atlassian API token with the scopes
 `read:pullrequest:bitbucket` and `write:pullrequest:bitbucket`; pushing still
 uses the user's own Git login. `read:workspace:bitbucket` and `read:user:bitbucket`
-are optional: only [`__app-reviewers`](ide-contract.md#reviewers-for-app-consumers-experimental-v1)
-uses them, to list workspace members and leave out the signed-in user.
+are optional: [`__app-reviewers`](ide-contract.md#reviewers-for-app-consumers-experimental-v1)
+uses them to list workspace members and leave out the signed-in user, and
+`read:user:bitbucket` lets `timber review list`, `timber done`, `timber review delete`
+and `__app-pr` tell whether the signed-in account opened a pull request.
 
 After the push, list `GET /repositories/<workspace>/<repo>/pullrequests` with
 `state=OPEN`, `pagelen=50` and a `q` filter on `state = "OPEN"` and the source
