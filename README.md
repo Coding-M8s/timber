@@ -118,7 +118,7 @@ Use `timber <command> --help` for flags. To remove Timber, see [Remove Timber](d
 - [Multiple credentials](docs/credentials.md): several Linear keys or Jira logins, selected per repository
 - [Arena](docs/guide.md#arena-multiple-isolated-attempts): create, resume, compare, and pick isolated attempts
 - [Bot files](docs/bots.md): `.timber/bots/*.md` settings and templates for the Timber app's bots
-- [Shell completion](docs/completion.md): Bash, Zsh, and Fish
+- [Shell completion](docs/completion.md): Bash, Zsh, Fish, and PowerShell
 - [Editor terminals (Orca and VS Code)](docs/editor-terminals.md)
 - [Building and releasing](docs/releases.md)
 - [Contributing](CONTRIBUTING.md), [development guidance](AGENTS.md), and [code map](docs/shared-contracts.md)
