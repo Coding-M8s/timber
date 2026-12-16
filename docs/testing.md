@@ -2,7 +2,8 @@
 
 Use pinned Bun 1.4.5 and locked dependencies. Git, Python 3, and Bash are needed
 for real-repository, PTY, and Bash completion fixtures. The suite does not start
-Zsh or Fish.
+Zsh or Fish. PowerShell completion runs where `pwsh` is installed, and in both
+Windows PowerShell 5.1 and PowerShell 7 in Windows CI.
 
 ```bash
 bun run test                             # all files, isolated workers

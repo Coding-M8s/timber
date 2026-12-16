@@ -2530,10 +2530,10 @@ replaces. `modified` is a stub someone edited, a file Timber did not write, or
 an unsafe `timber/` folder or `SKILL.md`; `install` leaves it alone without
 `--force`.
 
-## Shell completion (TIM-23, #84, #85)
+## Shell completion (TIM-23, #84, #85, #318)
 
-`timber completion bash`, `timber completion zsh`, and `timber completion fish`
-emit activation scripts without editing shell startup files. The generator and
+`timber completion bash`, `timber completion zsh`, `timber completion fish`, and
+`timber completion powershell` emit activation scripts without editing shell startup files. The generator and
 hidden completion transport bypass installation guidance, first-use state writes,
 and interactive selection. Unsupported shells produce an actionable error naming
 every supported command.
@@ -2561,8 +2561,15 @@ command line for Readline; Zsh passes its native parsed words and lets `compadd`
 quote insertion. Fish feeds native tokenized arguments to the same candidate
 service and uses native literal insertion. Fish omits tab-containing selectors
 because its completion API treats tabs as description separators; it must never
-offer a truncated path. See [shell completion](completion.md) for activation,
-this Fish limitation, and the actually verified Linux shell environments.
+offer a truncated path. PowerShell sends its parsed words through the same
+transport as Fish, starts Timber directly so Windows PowerShell 5.1 keeps empty
+arguments and UTF-8 paths, and single-quotes words that are not plain. With no
+candidates it returns an empty string so the prompt does not offer file names;
+versions before 7.7 reject that string internally, with the same visible result.
+It declines when `timber` is a batch file and a typed word contains `"` or `%`.
+`timber setup` writes no PowerShell completion file, because PowerShell has no
+autoload folder and a file would still need a profile line. See [shell completion](completion.md) for activation,
+this Fish limitation, and the actually verified shell environments.
 
 ## Arena creation (post-1.0, TIM-20)
 

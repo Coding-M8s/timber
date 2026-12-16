@@ -8,7 +8,7 @@ import { candidates } from "./helpers/completion";
 test("completion discovers commands and filters their prefix outside Git", async () => {
   expect(await candidates("timber ")).toEqual(["arena", "backup", "base", "completion", "done", "help", "ls", "new", "open", "pr", "publish", "rebase", "review", "setup", "skills", "uninstall", "update"]);
   expect(await candidates("timber o")).toEqual(["open"]);
-  expect(await candidates("timber completion ")).toEqual(["bash", "fish", "zsh"]);
+  expect(await candidates("timber completion ")).toEqual(["bash", "fish", "powershell", "zsh"]);
   expect(await candidates("timber help o")).toEqual(["open"]);
 });
 
@@ -67,11 +67,21 @@ test("hidden transport is absent from public help and unsupported shells fail cl
   expect(stdout).toContain("complete -c timber");
   expect(stderr).toBe("");
   stdout = "";
-  expect(await runCli(["completion", "powershell"], dependencies)).toBe(1);
+  expect(await runCli(["completion", "powershell"], dependencies)).toBe(0);
+  expect(stdout).toContain("Register-ArgumentCompleter -Native -CommandName timber");
+  expect(stdout).toContain("'__complete', '--fish', '--'");
+  expect(stdout).toMatch(/^[\n\x20-\x7e]+$/u);
+  expect(stderr).toBe("");
+  stdout = "";
+  expect(await runCli(["completion", "--help"], dependencies)).toBe(0);
+  expect(stdout).toContain("bash, zsh, fish, or powershell");
+  stdout = "";
+  expect(await runCli(["completion", "tcsh"], dependencies)).toBe(1);
   expect(stdout).toBe("");
   expect(stderr).toContain("timber completion bash");
   expect(stderr).toContain("timber completion zsh");
   expect(stderr).toContain("timber completion fish");
+  expect(stderr).toContain("timber completion powershell");
 });
 
 test("Fish argv transport matches shared candidate requests", async () => {

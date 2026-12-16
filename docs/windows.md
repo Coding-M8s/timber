@@ -131,6 +131,8 @@ timber open windows-test --no-editor --no-agent
 its branch; commit or preserve any work you want to keep first. See the
 [CLI contract](cli-contract.md) for cleanup rules.
 
+For Tab completion in PowerShell, see [shell completion](completion.md#powershell).
+
 ## Configuration and tools
 
 Configuration defaults to `%USERPROFILE%\.config\timber\config.toml`.

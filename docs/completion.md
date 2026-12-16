@@ -85,8 +85,40 @@ script after upgrading Timber. To deactivate it in the current session, run
 
 Source checkouts can generate the same script with
 `bun --no-env-file src/index.ts completion fish`. Install or link Timber first
-so completion can call the executable on PATH. Standalone builds embed both
-adapters. Generating a script never changes shell startup files or runs setup.
+so completion can call the executable on PATH. Standalone builds embed every
+adapter. Generating a script never changes shell startup files or runs setup.
+
+## PowerShell
+
+With Timber on PATH, activate completion in the current session of Windows
+PowerShell 5.1 or PowerShell 7:
+
+```powershell
+timber completion powershell | Out-String | Invoke-Expression
+```
+
+For new terminals, add that line to your profile yourself. This creates the
+profile if it is missing, then opens it:
+
+```powershell
+if (-not (Test-Path $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force }
+notepad $PROFILE
+```
+
+Windows PowerShell 5.1 and PowerShell 7 have separate `$PROFILE` files; add the
+line to each one you use. If PowerShell says running scripts is disabled, allow
+local scripts for your account with
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+Windows PowerShell 5.1 does not ask for suggestions after `-`, `-x` or a bare
+`--`. Type at least one letter there, such as `timber open --n<Tab>`. PowerShell 7
+completes all of them.
+
+The profile line runs Timber once per new terminal, so the script always matches
+the installed version. `timber setup` does not write a PowerShell file:
+PowerShell has no folder it loads completions from, so a file would still need a
+profile line, and Timber never edits startup files. To turn completion off,
+remove the line and open a new terminal.
 
 ## What Tab suggests
 
@@ -122,7 +154,10 @@ completion words and quoting. Fish uses its native tokenizer and insertion rules
 without evaluating candidate text. Fish omits selectors containing tabs because
 its completion API treats a tab as a description separator; select such
 worktrees by branch name where available, or enter the quoted path manually.
-Newlines in candidate paths remain supported.
+Newlines in candidate paths remain supported. PowerShell uses its own parsed
+command line, single-quotes suggestions that are not plain words, and declines
+a word containing a variable or other expression. It uses the same request as
+Fish, so it omits selectors containing tabs too.
 Completion does not evaluate candidate text. It does not parse
 the ls display, scan dirty-file status, load configuration, run hooks, open
 editors, or launch agents. Outside a repository, command and flag suggestions
@@ -141,8 +176,11 @@ verified on Ubuntu 24.04 Linux x86_64 with GNU Bash 5.2.21, Fish 3.7.0,
 Git 2.43.0, Python 3.12.3, and Bun 1.4.2 in an offline Ubuntu container.
 Verification loaded each generated script and pressed Tab in a controlling
 terminal, checking the resulting argument bytes. Other shell versions and operating
-systems have not been verified. All adapters use the same shell-independent
-repository candidate service.
+systems have not been verified. The PowerShell script is checked in Windows CI
+in Windows PowerShell 5.1 and PowerShell 7, through the same call the prompt makes
+on Tab: 5.1.20348.6016 and 7.6.11 on Windows, and 7.6.10 on Linux. It has not
+been checked by hand. All
+adapters use the same shell-independent repository candidate service.
 
 The Bash suite in `bun test` loads the generated script in a controlling terminal
 and checks inserted argument bytes. The test suite does not start Zsh or Fish;

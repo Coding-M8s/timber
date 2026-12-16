@@ -20,7 +20,7 @@ export interface UninstallDependencies {
 }
 
 const repositoryLine = "Repositories, worktrees, branches, .timber.toml and <git common dir>/timber/ are never touched; remove per-repository data by hand if wanted.";
-const completionReminder = "If you added Timber completion lines to .bashrc, .zshrc or fish config, remove them yourself; Timber does not edit shell startup files.";
+const completionReminder = "If you added Timber completion lines to .bashrc, .zshrc, fish config or a PowerShell profile, remove them yourself; Timber does not edit shell startup files.";
 
 function code(error: unknown): string | undefined {
   return typeof error === "object" && error !== null && "code" in error ? String((error as { code: unknown }).code) : undefined;

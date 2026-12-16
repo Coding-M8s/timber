@@ -662,13 +662,14 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
   program.command("__update-check", { hidden: true })
     .action(async () => { onExitCode(await (handlers.updateCheck?.(context) ?? 0)); });
 
-  program.command("completion <shell>")
-    .description("Print a completion script for Bash, Zsh, or Fish; does not modify shell startup files")
+  program.command("completion")
+    .argument("<shell>", "bash, zsh, fish, or powershell")
+    .description("Print a completion script for Bash, Zsh, Fish, or PowerShell; does not modify shell startup files")
     .action(async (shell: string) => {
       const { completionScript } = await import("./completion/shells");
       const script = completionScript(shell);
       if (script === undefined) {
-        throw new Error("Supported completion shells: Bash, Zsh, and Fish. Run timber completion bash, timber completion zsh, or timber completion fish.");
+        throw new Error("Supported completion shells: Bash, Zsh, Fish, and PowerShell. Run timber completion bash, timber completion zsh, timber completion fish, or timber completion powershell.");
       }
       context.io.stdout(script);
     });
