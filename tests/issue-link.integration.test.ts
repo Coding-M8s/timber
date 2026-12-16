@@ -9,7 +9,7 @@ import { createOpenHandler } from "../src/commands/open";
 import { readBaseAssociation, writeBaseAssociation } from "../src/git/base-metadata";
 import { resolveBase } from "../src/git/branches";
 import { createWorktree } from "../src/git/create-worktree";
-import { IssueLinkConflict, readIssueLink, writeIssueLink, type IssueLink } from "../src/git/issue-link";
+import { IssueLinkConflict, readIssueLink, relocateIssueLink, writeIssueLink, type IssueLink } from "../src/git/issue-link";
 import { resolveOpenTarget } from "../src/git/open-target";
 import { discoverRepository } from "../src/git/repository";
 import { listWorktrees, worktreeGitDirectory } from "../src/git/worktrees";
@@ -283,3 +283,33 @@ test("new retains the worktree and skips setup when saving the link fails", asyn
     expect(await readIssueLink(await discoverRepository(primary), await tree(primary, created))).toEqual({ kind: "none" });
   });
 }, 30_000);
+
+test("relocateIssueLink rewrites a moved worktree's link and refuses another worktree's record", async () => {
+  await withRepository(async (primary, directory) => {
+    const repository = await discoverRepository(primary);
+    const settings = config(directory);
+    const base = await resolveBase(repository, settings, "trunk");
+    const from = join(directory, "trees", "moved");
+    const created = await createWorktree(repository, { kind: "new", branch: "moved", base, expectedPath: from }, settings);
+    // No link: nothing to move.
+    expect(await relocateIssueLink(repository, created)).toBeNull();
+    const link: IssueLink = { tracker: "jira", key: "ABU-1", url: jiraUrl("ABU-1") };
+    await writeIssueLink(repository, created, link);
+    expect(await relocateIssueLink(repository, created)).toEqual(link);
+    const to = join(directory, "trees", "destination");
+    await git(primary, "worktree", "move", from, to);
+    const moved = await tree(primary, to);
+    expect(await readIssueLink(repository, moved)).toEqual({ kind: "invalid", reason: "stale" });
+    expect(await relocateIssueLink(repository, moved)).toEqual(link);
+    expect(await readIssueLink(repository, moved)).toEqual({ kind: "linked", ...link });
+    // A record copied from another worktree is never adopted.
+    const other = await createWorktree(repository, { kind: "new", branch: "other", base,
+      expectedPath: join(directory, "trees", "other") }, settings);
+    const file = await issueFile(primary, other.path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, await readFile(await issueFile(primary, to)));
+    await expect(relocateIssueLink(repository, other)).rejects.toThrow(/belongs to another worktree/);
+    await writeFile(file, "{not json");
+    await expect(relocateIssueLink(repository, other)).rejects.toThrow(/malformed/);
+  });
+});

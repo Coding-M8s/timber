@@ -1,5 +1,6 @@
 import { safeDiagnostic } from "../display";
 import { isNativeArenaTool } from "./tools";
+import { issueSelector } from "../git/issue-link";
 import type { ArenaPlan, ArenaReview, PlannedAttempt, ArenaResumeOptions } from "./types";
 
 import { terminalStyle as arenaStyle } from "../terminal-style";
@@ -33,6 +34,7 @@ function arenaOverview(plan: ArenaReview, style: ArenaStyle): string {
     `  ${style.label("Commit")}  ${safeDiagnostic(commit)}`,
     `  ${style.label("Runs")}    ${plan.attempts.length} · sequential in this terminal`,
     ...(plan.ticket ? [`  ${style.label("Ticket")}  ${safeDiagnostic(plan.ticket)}`] : []),
+    ...(plan.issue ? [`  ${style.label("Issue")}   ${safeDiagnostic(`${issueSelector(plan.issue)} ${plan.issue.url}`)}`] : []),
   ].join("\n");
 }
 

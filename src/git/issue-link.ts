@@ -1,5 +1,6 @@
 import { isAbsolute, join } from "node:path";
 import { samePath } from "../platform/paths";
+import { shellQuoteForDisplay } from "../display";
 import { isJiraTicketKey } from "../jira/branch";
 import type { IssueTracker, RepositoryContext, Worktree } from "../types";
 import { preparePrivateDirectory, readPrivateRecord, replacePrivateFile } from "./private-record";
@@ -139,4 +140,34 @@ export async function writeIssueLink(
     throw new Error("Could not save the issue link; the worktree was retained. Fix Git directory permissions, then retry.");
   }
   return "saved";
+}
+
+/**
+ * After `git worktree move`, rewrite a saved link at the worktree's new path. Git keeps the
+ * worktree's admin directory, so a record whose Git directories still match and whose only
+ * difference is the path belongs to this worktree. A missing or current record is left
+ * alone; any other mismatch or damage refuses. Returns the link, if any.
+ */
+export async function relocateIssueLink(repository: RepositoryContext, worktree: Worktree): Promise<IssueLink | null> {
+  let place: Location;
+  try { place = await location(repository, worktree); }
+  catch { throw new Error("Cannot verify this Git worktree; its issue link was not moved."); }
+  const read = await readPrivateRecord(place.directory, place.file, maxRecordBytes);
+  if (read.kind === "missing") return null;
+  const record = read.kind === "found" && validRecord(read.value) ? read.value : null;
+  if (record === null || !samePath(record.commonGitDir, place.commonGitDir)
+    || !samePath(record.worktreeGitDir, place.worktreeGitDir)) {
+    throw new Error("Issue link metadata is malformed, unreadable, or belongs to another worktree; inspect the worktree's private Git metadata.");
+  }
+  const link: IssueLink = { tracker: record.tracker, key: record.key, url: record.url };
+  if (samePath(record.worktreePath, place.worktreePath)) return link;
+  const moved = JSON.stringify({ ...record, worktreePath: place.worktreePath }) + "\n";
+  if (Buffer.byteLength(moved) > maxRecordBytes) throw new Error("Issue link is too large to save at the new path.");
+  await preparePrivateDirectory(place.directory, "issue link");
+  try {
+    await replacePrivateFile(place.directory, place.file, "issue", moved);
+  } catch {
+    throw new Error(`Could not save the issue link at the new path. Fix Git directory permissions, then retry with: timber open --issue ${shellQuoteForDisplay(issueSelector(link))} --no-editor --no-agent -- ${shellQuoteForDisplay(worktree.path)}`);
+  }
+  return link;
 }

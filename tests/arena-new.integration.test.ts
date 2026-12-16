@@ -2,6 +2,8 @@ import { resolveArenaSource, finalizeArenaSource } from "../src/arena/source";
 import { expect, test } from "bun:test";
 import { readFile, writeFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { execa } from "execa";
 import { withRepository, git } from "./helpers/git";
 import { discoverRepository } from "../src/git/repository";
 import { createWorktree } from "../src/git/create-worktree";
@@ -14,9 +16,14 @@ import {
 import { collectArenaInput } from "../src/arena/input";
 import { runSetup } from "../src/hooks";
 import { readBaseAssociation, writeBaseAssociation } from "../src/git/base-metadata";
+import { readIssueLink, writeIssueLink } from "../src/git/issue-link";
+import { resolveArenaIssue } from "../src/arena/issue";
+import { JiraLookupFailure } from "../src/jira/client";
+import { GithubLookupFailure } from "../src/github/client";
 import type { RepositoryConfig } from "../src/types";
 import type { ArenaServices } from "../src/arena/services";
 
+const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const config: RepositoryConfig = {
   baseBranch: null,
   remote: null,
@@ -67,6 +74,10 @@ async function fixture(
       },
       createWorktree,
       writeBaseAssociation,
+      writeIssueLink,
+      resolveIssue: async () => {
+        throw new Error("unexpected tracker lookup");
+      },
       planDraft: planArenaDraft,
       reserveArena,
       validateArenaAttempt,
@@ -712,6 +723,151 @@ test("a failed base save stops the arena like a failed creation and names the re
     expect(output()).toContain(`Arena creation failed for ${second!.label}`);
     expect(output()).toContain(`timber base --set 'refs/heads/trunk' -- '${second!.path}'`);
     expect(output()).not.toContain("Inspect any partial Git creation");
+    expect(output()).not.toContain("SECRET");
+  });
+});
+
+/** Synthetic trackers that record every lookup; `fail` makes the next lookup throw. */
+function trackers(lookups: string[], fail?: () => Error) {
+  const check = (name: string) => { lookups.push(name); if (fail) throw fail(); };
+  return {
+    resolveGithubRepository: async () => ({ owner: "team", name: "project" }),
+    resolveGithubTicket: async (_repository: unknown, number: number) => {
+      check(`github:${number}`);
+      return { key: `GH-${number}`, title: "Synthetic", url: `https://github.com/team/project/issues/${number}` };
+    },
+    resolveJiraTicket: async (_config: unknown, key: string) => {
+      check(`jira:${key}`);
+      return { key, title: "Synthetic", url: `https://example.atlassian.net/browse/${key}` };
+    },
+    resolveLinearTicket: async (key: string) => {
+      check(`linear:${key}`);
+      return { key, title: "Synthetic", url: `https://linear.app/team/issue/${key.toLowerCase()}/synthetic` };
+    },
+  };
+}
+const trackerConfig = (defaultTracker: NonNullable<RepositoryConfig["defaultTracker"]>): RepositoryConfig => ({
+  ...config, baseBranch: "trunk", defaultTracker, jira: { siteUrl: "https://example.atlassian.net" },
+});
+
+/** The issue each attempt reports, as ls --json reads it. */
+async function attemptLinks(primary: string, name: string) {
+  const repo = await discoverRepository(primary);
+  const { manifest } = await readArena(repo, name);
+  return Promise.all(manifest.attempts.map(async attempt =>
+    readIssueLink(repo, await validateArenaAttempt(repo, manifest, attempt))));
+}
+
+for (const [input, tracker, link, name] of [
+  ["ABU-1148", "jira", { tracker: "jira", key: "ABU-1148", url: "https://example.atlassian.net/browse/ABU-1148" }, "abu-1148"],
+  ["ENG-42", "linear", { tracker: "linear", key: "ENG-42", url: "https://linear.app/team/issue/eng-42/synthetic" }, "eng-42"],
+  ["github:12", "none", { tracker: "github", key: "12", url: "https://github.com/team/project/issues/12" }, "gh-12"],
+  ["jira:abu-7", "linear", { tracker: "jira", key: "ABU-7", url: "https://example.atlassian.net/browse/ABU-7" }, "abu-7"],
+] as const)
+test(`arena new ${input} saves the issue link on every attempt`, async () => {
+  const { createArenaNewHandler } = await import("../src/commands/arena-new");
+  await fixture(async ({ primary, taskFile, services, context, output }) => {
+    const lookups: string[] = [];
+    const settings = trackerConfig(tracker);
+    const handler = createArenaNewHandler({
+      ...services,
+      loadConfig: async () => settings,
+      resolveIssue: (repository, loaded, request) => resolveArenaIssue(trackers(lookups), repository, loaded, request),
+    });
+    expect(await handler(input, { taskFile, participants: ["manual:2"], agent: false }, context)).toBe(0);
+    expect(lookups).toHaveLength(1);
+    expect(await attemptLinks(primary, name)).toEqual([{ kind: "linked", ...link }, { kind: "linked", ...link }]);
+    expect(output()).toContain(`Issue   ${link.tracker}:${link.key} ${link.url}`);
+    // ls --json reports the link for every attempt.
+    const listed = await execa(process.execPath, [entry, "ls", "--json"], { cwd: primary, reject: false, env: { CI: "true" } });
+    expect(listed.exitCode).toBe(0);
+    const rows = JSON.parse(listed.stdout).worktrees as { branch: string | null; issue: unknown }[];
+    const attempts = rows.filter(row => row.branch?.startsWith(`arena/${name}/`));
+    expect(attempts).toHaveLength(2);
+    for (const row of attempts) expect(row.issue).toMatchObject({ kind: "linked", tracker: link.tracker, key: link.key });
+  });
+});
+
+for (const [input, tracker] of [
+  ["demo", "jira"], ["abu-1148", "jira"], ["ABU-1148", "none"], ["ABU-1148", "github"],
+] as const)
+test(`arena new ${input} with default tracker ${tracker} looks nothing up and saves no link`, async () => {
+  const { createArenaNewHandler } = await import("../src/commands/arena-new");
+  await fixture(async ({ primary, taskFile, services, context }) => {
+    const settings = trackerConfig(tracker);
+    const handler = createArenaNewHandler({ ...services, loadConfig: async () => settings });
+    expect(await handler(input, { taskFile, participants: ["manual:2"], agent: false }, context)).toBe(0);
+    expect(await attemptLinks(primary, input.toLowerCase())).toEqual([{ kind: "none" }, { kind: "none" }]);
+  });
+});
+
+test("a default-tracker key the tracker does not know saves no link; the arena goes on", async () => {
+  const { createArenaNewHandler } = await import("../src/commands/arena-new");
+  await fixture(async ({ primary, taskFile, services, context, output }) => {
+    const lookups: string[] = [];
+    const missing = trackers(lookups, () => new JiraLookupFailure("Jira issue not found.", "not-found"));
+    const handler = createArenaNewHandler({
+      ...services,
+      loadConfig: async () => trackerConfig("jira"),
+      resolveIssue: (repository, loaded, request) => resolveArenaIssue(missing, repository, loaded, request),
+    });
+    expect(await handler("ABU-9", { taskFile, participants: ["manual:2"], agent: false }, context)).toBe(0);
+    expect(lookups).toEqual(["jira:ABU-9"]);
+    expect(output()).toContain("jira:ABU-9 was not found; attempts save no issue link.");
+    expect(await attemptLinks(primary, "abu-9")).toEqual([{ kind: "none" }, { kind: "none" }]);
+  });
+});
+
+for (const [input, error] of [
+  ["github:404", () => new GithubLookupFailure("GitHub issue not found.", "not-found")],
+  ["ABU-9", () => new JiraLookupFailure("Jira is unreachable.")],
+] as const)
+test(`a failed lookup for ${input} stops the arena before anything is created`, async () => {
+  const { createArenaNewHandler } = await import("../src/commands/arena-new");
+  await fixture(async ({ primary, taskFile, services, context }) => {
+    const before = await git(primary, "show-ref");
+    let prompted = false;
+    const handler = createArenaNewHandler({
+      ...services,
+      loadConfig: async () => trackerConfig("jira"),
+      collectInput: async (...args) => { prompted = true; return services.collectInput(...args); },
+      resolveIssue: (repository, loaded, request) => resolveArenaIssue(trackers([], error), repository, loaded, request),
+    });
+    await expect(handler(input, { taskFile, participants: ["manual:2"], agent: false }, context)).rejects.toThrow();
+    // The lookup comes before any prompt, so no input is lost.
+    expect(prompted).toBe(false);
+    expect(await git(primary, "show-ref")).toBe(before);
+    expect((await git(primary, "worktree", "list", "--porcelain")).split("worktree ")).toHaveLength(2);
+    expect(await stat(join(primary, ".git/timber/arenas")).catch(() => null)).toBeNull();
+  });
+});
+
+test("a failed link save stops the arena like a failed creation and names the open --issue retry", async () => {
+  const { createArenaNewHandler } = await import("../src/commands/arena-new");
+  await fixture(async ({ primary, taskFile, services, context, output }) => {
+    let saves = 0;
+    const handler = createArenaNewHandler({
+      ...services,
+      loadConfig: async () => trackerConfig("jira"),
+      resolveIssue: (repository, loaded, request) => resolveArenaIssue(trackers([]), repository, loaded, request),
+      writeIssueLink: async (...args) => {
+        if (++saves === 2) throw new Error("SECRET permission detail");
+        return writeIssueLink(...args);
+      },
+    });
+    expect(await handler("ABU-3", { taskFile, participants: ["manual:3"], agent: false }, context)).toBe(1);
+    const repo = await discoverRepository(primary);
+    const { manifest } = await readArena(repo, "abu-3");
+    const [first, second, third] = manifest.attempts;
+    expect(await readIssueLink(repo, await validateArenaAttempt(repo, manifest, first!))).toMatchObject({ kind: "linked", key: "ABU-3" });
+    expect(second).toMatchObject({ stage: "failed", failedStage: "creation" });
+    // The base was saved before the link; the failed attempt has no link and the next one was never created.
+    const failed = await validateArenaAttempt(repo, manifest, second!);
+    expect(await readBaseAssociation(repo, failed)).toEqual({ kind: "assigned", ref: "refs/heads/trunk" });
+    expect(await readIssueLink(repo, failed)).toEqual({ kind: "none" });
+    expect(third!.stage).toBe("planned");
+    expect(output()).toContain("its issue link was not saved");
+    expect(output()).toContain(`timber open --issue 'jira:ABU-3' --no-editor --no-agent -- '${second!.path}'`);
     expect(output()).not.toContain("SECRET");
   });
 });

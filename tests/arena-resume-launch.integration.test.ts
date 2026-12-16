@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { withArena, arenaConfig } from "./helpers/arena";
 import { git } from "./helpers/git";
 import { evolve, harness, snapshot, withWorker, workerConfig } from "./helpers/arena-resume";
-import { readArena } from "../src/arena/storage";
+import { readArena, validateArenaAttempt } from "../src/arena/storage";
 import type { AgentResult } from "../src/types";
+import { readIssueLink, writeIssueLink } from "../src/git/issue-link";
 
 test("resume preserves evolved HEAD, all file classes and other attempts; exact task/argv/environment reach agent", async () => {
   await withWorker(async f => {
@@ -142,5 +143,17 @@ test("manual revisit requires no executable/agent config or terminal and keeps p
     h.context.interactive = false;
     expect(await h.run()).toBe(0); expect(h.calls).toEqual(["editor"]);
     expect(await readFile(f.manifestPath)).toEqual(before);
+  });
+});
+
+test("resume leaves an attempt's issue link valid", async () => {
+  await withWorker(async f => {
+    const link = { tracker: "jira", key: "ABU-1", url: "https://example.atlassian.net/browse/ABU-1" } as const;
+    const tree = await validateArenaAttempt(f.repository, f.manifest, f.manifest.attempts[0]!);
+    await writeIssueLink(f.repository, tree, link);
+    const h = await harness(f);
+    expect(await h.run()).toBe(0);
+    expect(await readIssueLink(f.repository, await validateArenaAttempt(f.repository, f.manifest, f.manifest.attempts[0]!)))
+      .toEqual({ kind: "linked", ...link });
   });
 });

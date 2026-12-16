@@ -39,6 +39,14 @@ export async function resolveIssueOption(
       if (!replace) throw new IssueLinkConflict({ tracker: current.tracker, key: current.key, url: current.url });
     }
   }
+  return lookUpIssue(services, repository, config, requested);
+}
+
+/** Look an issue up once to confirm it and read its URL. Closed or completed issues are accepted. */
+export async function lookUpIssue(
+  services: Omit<IssueOptionServices, "readIssueLink">, repository: RepositoryContext, config: RepositoryConfig,
+  requested: RequestedIssue,
+): Promise<IssueLink> {
   // Attaching records existing work, so closed or completed issues are accepted.
   let ticket: { key: string; url: string };
   if (requested.tracker === "github") {
