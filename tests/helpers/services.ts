@@ -44,6 +44,7 @@ export function createServiceDouble(overrides: Partial<CommandServices> = {}): C
     launchEditor: unexpected("launchEditor"),
     runSetup: unexpected("runSetup"),
     launchAgent: unexpected("launchAgent"),
+    preflightEditorTerminals: async () => {},
     launchEditorTerminals: unexpected("launchEditorTerminals"),
     ...overrides,
   };

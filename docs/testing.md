@@ -56,8 +56,10 @@ Code and record the VS Code version and results:
    open at a shell prompt after their task ends.
 4. Repeat with `wait_for_setup = true` and a failing hook: no agent terminal
    starts, and Timber prints the setup retry.
-5. Uninstall or disable the extension: Timber stops before creating terminals
-   and prints the install hint and a retry.
+5. Uninstall the extension: Timber prints the install hint before creating a
+   branch or worktree. Disable it instead: VS Code still lists it, so
+   Timber opens the window, then stops after 30 seconds without an answer and
+   creates no terminal.
 6. Open a new worktree in an untrusted folder: Timber stops at readiness with
    the Restricted Mode message and creates no terminal. Add the worktrees
    folder with Manage, then Add Folder, and check that a brand-new worktree
@@ -65,6 +67,9 @@ Code and record the VS Code version and results:
    share trust across profiles, so this also trusts the folder in your normal
    VS Code; remove it afterwards from Workspaces: Manage Workspace Trust.
 7. Check `/tmp/timber-vscode-$(id -u)` is mode 0700 and empty afterwards.
+
+[Exact commands for an isolated, headless run](editor-terminals.md#timber-052-smoke-with-exact-commands)
+are recorded with their results.
 
 ## CI
 

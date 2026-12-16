@@ -1,10 +1,11 @@
 import { createServiceDouble } from "./helpers/services";
 import { readBaseAssociation, writeBaseAssociation } from "../src/git/base-metadata";
 import { expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { execa } from "execa";
 import { createNewHandler } from "../src/commands/new";
+import { createOpenHandler } from "../src/commands/open";
 import { loadRepositoryConfig } from "../src/config";
 import { listBranches, resolveBase } from "../src/git/branches";
 import { createWorktree } from "../src/git/create-worktree";
@@ -12,6 +13,7 @@ import { discoverRepository } from "../src/git/repository";
 import { resolveOpenTarget } from "../src/git/open-target";
 import { listWorktrees } from "../src/git/worktrees";
 import { createEditorTerminalLauncher } from "../src/editor-terminals/launch";
+import { preflightEditorTerminals } from "../src/editor-terminals/preflight";
 import { createVscodeSession } from "../src/editor-terminals/vscode";
 import { createBridge } from "../vscode-extension/src/bridge";
 import { withRepository, git } from "./helpers/git";
@@ -42,7 +44,7 @@ test.each([false, true])("real VS Code bridge runs setup and agent terminals wit
         run: async () => ({ exitCode: 0, stdout: "coding-m8s.timber-terminals@0.1.0\n" }),
         open: async path => { expect(path).not.toBe(primary); folders.push(path); } }) });
     const services = { ...createServiceDouble(), discoverRepository, loadConfig: loadRepositoryConfig, resolveBase, createWorktree, writeBaseAssociation,
-      resolveOpenTarget, listBranches, readBaseAssociation,
+      resolveOpenTarget, listBranches, readBaseAssociation, preflightEditorTerminals: async () => {},
       resolveJiraTicket: async () => { throw new Error("unexpected Jira"); }, findJiraSuggestions: async () => [],
       runSetup: async () => { throw new Error("foreground fallback"); },
       launchEditor: async () => { throw new Error("generic fallback"); },
@@ -73,5 +75,25 @@ test.each([false, true])("real VS Code bridge runs setup and agent terminals wit
       await Promise.all(children);
       await rm(spool, { recursive: true, force: true });
     }
+  });
+});
+
+test.each(["new", "open"] as const)("%s without the extension leaves refs, worktrees and files untouched", async command => {
+  await withRepository(async primary => {
+    const bin = await mkdtemp("/tmp/timber-vscode-preflight-");
+    try {
+      const code = join(bin, "code");
+      await writeFile(code, "#!/bin/sh\necho ms-python.python@2024.1.0\n");
+      await chmod(code, 0o755);
+      await writeFile(join(primary, ".timber.toml"), `[editor]\ncommand = ${JSON.stringify(code)}\nenabled = true\nintegration = "vscode"\n`);
+      await git(primary, "branch", "existing");
+      const before = [await git(primary, "show-ref"), await git(primary, "worktree", "list", "--porcelain"), await git(primary, "status", "--porcelain")];
+      const services = { ...createServiceDouble(), discoverRepository, loadConfig: loadRepositoryConfig, resolveBase, createWorktree,
+        resolveOpenTarget, preflightEditorTerminals };
+      const ctx = { cwd: primary, interactive: true, io: { stdout: () => {}, stderr: () => {} } };
+      const run = command === "new" ? createNewHandler(services)("review", { base: "trunk" }, ctx) : createOpenHandler(services)("existing", {}, ctx);
+      await expect(run).rejects.toThrow(/extension is not installed.*No worktree was created\./);
+      expect([await git(primary, "show-ref"), await git(primary, "worktree", "list", "--porcelain"), await git(primary, "status", "--porcelain")]).toEqual(before);
+    } finally { await rm(bin, { recursive: true, force: true }); }
   });
 });

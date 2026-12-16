@@ -12,6 +12,9 @@ const config: RepositoryConfig = { baseBranch: null, remote: null, worktreeDir: 
 const ordinaryConfig = { ...config };
 delete ordinaryConfig.workflows;
 const ctx: CommandContext = { cwd: "/repo", interactive: true, io: { stdout: () => {}, stderr: () => {} } };
+const integrations = ["orca", "vscode"] as const;
+const editorFor = (integration: (typeof integrations)[number]) => integration === "orca"
+  ? { command: "orca-ide", args: [] as string[], integration } : { command: "code", args: ["--new-window"], integration };
 function harness(existing = false, loaded = config) {
   const calls: string[] = [];
   const launches: EditorTerminalLaunch[] = [];
@@ -65,12 +68,12 @@ for (const command of ["new", "open"] as const) {
         : { command: "claude", args: [], waitForSetup: true });
     });
   }
-  test(`${command} noninteractive hosting follows workflow selection and explicit editor enable`, async () => {
+  for (const integration of integrations) test(`${command} noninteractive hosting follows workflow selection and explicit editor enable (${integration})`, async () => {
     const workflowConfig: RepositoryConfig = { ...config, editor: { command: "zed", args: [], enabled: true },
-      workflows: { review: { postCreate: [], editor: { command: "orca-ide", args: [], integration: "orca" },
+      workflows: { review: { postCreate: [], editor: editorFor(integration),
         agent: { command: "codex", args: ["review"] } } } };
-    const disabledConfig: RepositoryConfig = { ...ordinaryConfig, editor: { ...config.editor!, enabled: false } };
-    const suppressedConfig: RepositoryConfig = { ...config, workflows: { quiet: { postCreate: [], editor: false } } };
+    const disabledConfig: RepositoryConfig = { ...ordinaryConfig, editor: { ...editorFor(integration), enabled: false } };
+    const suppressedConfig: RepositoryConfig = { ...config, editor: { ...editorFor(integration), enabled: true }, workflows: { quiet: { postCreate: [], editor: false } } };
     for (const [loaded, options] of [
       [workflowConfig, { workflow: "review", agent: true }],
       [workflowConfig, { workflow: "review" }],
@@ -83,10 +86,10 @@ for (const command of ["new", "open"] as const) {
       expect(h.calls).not.toContain("foreground-agent");
       expect(h.launches).toHaveLength(1);
       expect(h.launches[0]?.agent?.command).toBe(loaded === workflowConfig ? "codex" : "claude");
-      expect(h.launches[0]?.config.editor).toMatchObject({ enabled: true, integration: "orca" });
+      expect(h.launches[0]?.config.editor).toMatchObject({ enabled: true, integration });
     }
   });
-  test(`${command} noninteractive agents require an effective Orca editor`, async () => {
+  test(`${command} noninteractive agents require an effective editor integration`, async () => {
     for (const [loaded, options] of [
       [{ ...ordinaryConfig, editor: { command: "zed", args: [], enabled: true } }, {}],
       [{ ...ordinaryConfig, editor: { ...config.editor!, enabled: false } }, {}],
@@ -115,9 +118,12 @@ for (const command of ["new", "open"] as const) {
   });
 }
 
-test.each([false, true])("existing Orca open preserves explicit-only agent policy with interactive=%s", async interactive => {
+test.each(integrations.flatMap(integration => [false, true].map(interactive => [interactive, integration] as const)))(
+  "existing editor terminal open preserves explicit-only agent policy with interactive=%s (%s)", async (interactive, integration) => {
   const context = { ...ctx, interactive };
-  const h = harness(true);
+  const h = harness(true, { ...config, editor: { ...editorFor(integration), enabled: true } });
+  // Nothing is created, so readiness alone reports a missing prerequisite with a retry.
+  h.services.preflightEditorTerminals = async () => { throw new Error("must not check before opening"); };
   const open = createOpenHandler(h.services);
   await open("main", {}, context);
   expect(h.launches[0]).toMatchObject({ setup: false, agent: null });
@@ -128,6 +134,25 @@ test.each([false, true])("existing Orca open preserves explicit-only agent polic
   await open("main", { agent: false }, context);
   expect(h.launches[3]?.agent).toBeNull();
 });
+
+for (const command of ["new", "open"] as const) {
+  test(`${command} checks an owning editor's prerequisites before creating anything`, async () => {
+    const h = harness(false, { ...ordinaryConfig, editor: { ...editorFor("vscode"), enabled: true } });
+    const checked: unknown[] = [];
+    h.services.preflightEditorTerminals = async (editor, cwd) => {
+      checked.push([editor.integration, cwd, [...h.calls]]);
+      throw new Error("The Timber VS Code extension is not installed.");
+    };
+    const handler = command === "new" ? createNewHandler(h.services) : createOpenHandler(h.services);
+    await expect(handler("feature", {}, ctx)).rejects.toThrow(/not installed/);
+    expect(checked).toEqual([["vscode", "/repo", []]]);
+    expect(h.calls).toEqual([]);
+    // The foreground path needs no extension.
+    await handler("feature", { editor: false }, ctx);
+    expect(checked).toHaveLength(1);
+    expect(h.calls).toContain("create");
+  });
+}
 
 test("handoff failures propagate without calling a foreground launcher", async () => {
   const h = harness();
@@ -200,9 +225,9 @@ test("--no-editor with the VS Code integration keeps sequential foreground behav
   expect(h.launches).toHaveLength(0);
 });
 
-test("noninteractive open uses the named workflow editor and agent for that invocation only", async () => {
+test.each(integrations)("noninteractive open uses the named workflow editor and agent for that invocation only (%s)", async integration => {
   const loaded: RepositoryConfig = { ...config, editor: { command: "zed", args: [], enabled: true },
-    workflows: { review: { postCreate: [], editor: { command: "orca-ide", args: [], integration: "orca" },
+    workflows: { review: { postCreate: [], editor: editorFor(integration),
       agent: { command: "codex", args: ["saved review"] } } } };
   const h = harness(true, loaded);
   const open = createOpenHandler(h.services);

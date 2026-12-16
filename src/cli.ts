@@ -56,7 +56,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
   function agentOptions(command: Command): Command {
     const choices = new Set<string>();
     return command
-      .option("--agent", "Run the configured agent in this terminal")
+      .option("--agent", "Run the configured agent in this terminal, or in an editor terminal with an enabled Orca or VS Code integration")
       .option("--no-agent", "Skip the configured agent")
       .on("option:agent", () => { choices.add("enable"); })
       .on("option:no-agent", () => { choices.add("disable"); })

@@ -82,7 +82,9 @@ saves none. `--base` is refused for a worktree that already exists; use
 
 You are already the agent. Pass `--no-agent` so Timber does not start another
 one, and `--no-editor` unless the person asked for their editor. `--agent`
-starts the configured agent in the invoking terminal and fails without one.
+starts the configured agent in the invoking terminal and fails when that is not
+interactive. With an enabled Orca or VS Code editor integration, the agent runs in
+an editor terminal instead.
 
 ## Inside the Timber app (`TIMBER_APP_HANDOFF`)
 

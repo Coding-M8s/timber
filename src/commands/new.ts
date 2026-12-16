@@ -19,7 +19,7 @@ import type { TrackerUser } from "../types";
 export type NewServices = Pick<CommandServices,
   "discoverRepository" | "loadConfig" | "resolveBase" | "resolveJiraTicket" |
   "resolveGithubRepository" | "resolveGithubTicket" | "resolveLinearTicket" | "inspectNewBranchCollision" |
-  "createWorktree" | "writeBaseAssociation" | "writeIssueLink" | "runSetup" | "launchEditor" | "launchAgent" | "launchEditorTerminals" |
+  "createWorktree" | "writeBaseAssociation" | "writeIssueLink" | "runSetup" | "launchEditor" | "launchAgent" | "preflightEditorTerminals" | "launchEditorTerminals" |
   "readTrackerUser" | "assignIssue"> & {
   /** The `open` handler; the only way `new` may materialize an existing remote branch. */
   openExisting?: CommandHandlers["open"];
@@ -284,6 +284,10 @@ export function createNewHandler(services: NewServices): CommandHandlers["new"] 
       }
       // A failed handoff, like a failed agent, sets the exit status.
       return status;
+    }
+    if (selectedEditor && editorOwnsTerminals(selectedEditor)) {
+      if (!services.preflightEditorTerminals) throw new Error("Editor terminal integration is unavailable; no worktree was created.");
+      await services.preflightEditorTerminals(selectedEditor, repository.currentWorktreeRoot);
     }
     const worktree = await services.createWorktree(repository, { kind: "new", branch: selectedBranch, base }, config);
     await context.machine?.worktree(worktree, true);

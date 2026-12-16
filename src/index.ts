@@ -47,6 +47,7 @@ const appHandoff = (process.argv[2] === "new" || process.argv[2] === "open")
       { stderr: text => { process.stderr.write(text); } });
   })()
   : null;
+const preflightEditorTerminals = lazy(async () => (await import("./editor-terminals/preflight")).preflightEditorTerminals);
 const launchEditorTerminals = lazy(async () => {
   const { createEditorTerminalLauncher } = await import("./editor-terminals/launch");
   return createEditorTerminalLauncher({ self: { executable: process.execPath,
@@ -112,7 +113,7 @@ const openHandler = lazy(async () => {
   return createOpenHandler({
     ...shared, ...launch, ...tracked, resolveOpenTarget,
     readIssueLink: issueLink.readIssueLink, writeIssueLink: issueLink.writeIssueLink,
-    createWorktree, resolveBase, writeBaseAssociation, launchEditorTerminals,
+    createWorktree, resolveBase, writeBaseAssociation, preflightEditorTerminals, launchEditorTerminals,
   });
 });
 
@@ -198,7 +199,7 @@ const handlers: CommandHandlers = {
     ]);
     return createNewHandler({
       ...shared, ...launch, ...tracked, resolveBase,
-      createWorktree, inspectNewBranchCollision, writeBaseAssociation, writeIssueLink, launchEditorTerminals,
+      createWorktree, inspectNewBranchCollision, writeBaseAssociation, writeIssueLink, preflightEditorTerminals, launchEditorTerminals,
       readTrackerUser: assignment.readTrackerUser, assignIssue: assignment.assignIssue,
       openExisting: openHandler,
     });

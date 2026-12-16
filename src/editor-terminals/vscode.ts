@@ -42,8 +42,8 @@ function tooOld(version: string): Error {
   return new Error(`The Timber VS Code extension ${version} is older than the required ${MIN_EXTENSION_VERSION}. ${install}`);
 }
 
-/** Every request is written once; a timeout fences it with the same rename the extension uses to claim it. */
-export async function createVscodeSession(editor: EditorConfig, worktree: Worktree, options: Options = {}) {
+/** Everything that can be checked without the worktree: platform, local routing, installed extension and private spool. */
+export async function checkVscode(editor: EditorConfig, cwd: string, options: Pick<Options, "run" | "spool"> = {}): Promise<void> {
   if (!supportsEditorTerminals(process.platform, process.arch)) {
     throw new Error("VS Code terminal integration requires Linux x86_64 or experimental macOS arm64/x86_64.");
   }
@@ -52,23 +52,29 @@ export async function createVscodeSession(editor: EditorConfig, worktree: Worktr
   }
   const run: VscodeRun = options.run ?? (async (args, timeoutMs) => {
     const result = await execa(editor.command, [...editor.args, ...args], {
-      cwd: worktree.path, timeout: timeoutMs, reject: false, stdin: "ignore", maxBuffer: 2 * 1024 * 1024,
+      cwd, timeout: timeoutMs, reject: false, stdin: "ignore", maxBuffer: 2 * 1024 * 1024,
     });
     return { exitCode: result.exitCode, stdout: typeof result.stdout === "string" ? result.stdout : "" };
   });
   let listed: Awaited<ReturnType<VscodeRun>>;
   try { listed = await run(["--list-extensions", "--show-versions"], 10_000); }
-  catch { throw new Error("Could not run VS Code to check its extensions. Check the editor executable and PATH; workspace retained."); }
-  if (listed.exitCode !== 0) throw new Error("VS Code could not list its extensions. Check the editor executable and args; workspace retained.");
+  catch { throw new Error("Could not run VS Code to check its extensions. Check the editor executable and PATH."); }
+  if (listed.exitCode !== 0) throw new Error("VS Code could not list its extensions. Check the editor executable and args.");
   const installed = listed.stdout.split(/\r?\n/u).map(line => line.trim())
     .find(line => line.toLowerCase().startsWith(`${EXTENSION_ID}@`));
   if (installed === undefined) throw new Error(`The Timber VS Code extension is not installed. ${install}`);
   const listedVersion = installed.slice(EXTENSION_ID.length + 1);
   if ((compareVersions(listedVersion, MIN_EXTENSION_VERSION) ?? -1) < 0) throw tooOld(listedVersion);
+  const uid = process.getuid!();
+  await ensureSpool(options.spool ?? spoolDirectory(uid), uid);
+}
 
+/** Every request is written once; a timeout fences it with the same rename the extension uses to claim it. */
+export async function createVscodeSession(editor: EditorConfig, worktree: Worktree, options: Options = {}) {
+  // Runs again after the check before creation: opening an existing worktree has no earlier check.
+  await checkVscode(editor, worktree.path, options);
   const uid = process.getuid!();
   const spool = options.spool ?? spoolDirectory(uid);
-  await ensureSpool(spool, uid);
   const pollMs = options.pollMs ?? 50;
 
   async function readOutcome(id: string): Promise<{ ack: SpoolAck } | { error: SpoolErrorCode } | null> {
