@@ -87,7 +87,7 @@ test("open materializes an unchecked branch with the default base, and ls shows 
     expect(await readFile(join(tree!.path, "tracked.txt"), "utf8")).toBe("original\n");
     const listed = await cli(primary, "ls");
     expect(listed.exitCode).toBe(0);
-    expect(listed.stdout.split("\n").find(line => line.includes(tree!.path))).toContain("refs/heads/main");
+    expect(listed.stdout.split("\n").find(line => line.includes(tree!.path))).toMatch(/linked\s+feature\s+main\s+/);
   });
 });
 

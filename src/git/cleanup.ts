@@ -13,6 +13,7 @@ import { readCleanupEvidence, readCleanupPublication, readCleanupTarget } from "
 import { discoverRepository } from "./repository";
 import { listWorktreeInventory } from "./worktrees";
 import { gitCommand } from "../platform/git-command";
+import { baseRefDisplay } from "../display";
 import type {
   CleanupInspection, CleanupOptions, CleanupPolicy, CleanupResult, ConfirmCleanupDiscard, RepositoryConfig, RepositoryContext, ValidatedBase, Worktree,
 } from "../types";
@@ -100,7 +101,7 @@ function hardRefusal(inspection: CleanupInspection, options: CleanupOptions): st
   return null;
 }
 
-function refusal(inspection: CleanupInspection): string | null {
+function refusal(inspection: CleanupInspection, remotes: RepositoryContext["remotes"]): string | null {
   const worktree = inspection.worktree;
   if (worktree.status.kind === "unknown") {
     return `Cannot clean up worktree at ${worktree.path} because file status is unknown: ${worktree.status.reason}.`;
@@ -116,7 +117,7 @@ function refusal(inspection: CleanupInspection): string | null {
   if (inspection.ancestry.kind === "contained" || inspection.integration.kind === "equivalent") return null;
   if (inspection.publication.kind === "published") return null;
   const ancestry = inspection.ancestry.kind === "unknown" ? inspection.ancestry.reason
-    : `Commits not contained in ${inspection.ancestry.base.ref}: ${inspection.ancestry.commits.join(", ")}.`;
+    : `Commits not contained in ${baseRefDisplay(inspection.ancestry.base.ref, remotes)}: ${inspection.ancestry.commits.join(", ")}.`;
   if (inspection.publication.kind === "unpublished") {
     return `Cannot remove this worktree because it has unpublished commits: ${inspection.publication.commits.join(", ")}. ${ancestry} Publish them or select their merge target with --base <ref> and retry.`;
   }
@@ -248,7 +249,7 @@ export async function cleanupWorktree(
   let discard = upstreamDeleted;
   // Capture before the prompt so an answer cannot authorize newly edited content.
   let fingerprint: string | null = null;
-  const initialFailure = refusal(evidence.inspection);
+  const initialFailure = refusal(evidence.inspection, primaryRepository.remotes);
   if (discard || (initialFailure && confirmDiscard)) fingerprint = await discardFingerprint(evidence.inspection.worktree, options.discardIgnored);
   if (!discard && initialFailure) {
     if (!confirmDiscard) throw new Error(`${initialFailure} Rerun in an interactive terminal to choose whether to delete anyway.`);
@@ -304,7 +305,7 @@ export async function cleanupWorktree(
     ancestry: finalEvidence.inspection.ancestry,
     integration: finalEvidence.inspection.integration,
   };
-  const finalFailure = hardRefusal(finalInspection, options) ?? (discard ? null : refusal(finalInspection));
+  const finalFailure = hardRefusal(finalInspection, options) ?? (discard ? null : refusal(finalInspection, primaryRepository.remotes));
   if (finalFailure) throw new Error(finalFailure);
 
   if (fingerprint !== null && await discardFingerprint(finalInspection.worktree, options.discardIgnored) !== fingerprint) {

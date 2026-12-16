@@ -3,6 +3,7 @@ import { mapWithLimit, WORKTREE_INSPECTION_LIMIT } from "../git/worktrees";
 import type { CommandHandlers, CommandServices } from "../services";
 import type { Worktree } from "../types";
 import { alignedRows } from "../columns";
+import { baseRefDisplay } from "../display";
 
 /** Keep each worktree on one row, including paths with terminal control characters. */
 function display(value: string): string {
@@ -63,7 +64,7 @@ export function createListHandler(
         cells: [
           tree.isPrimary ? "primary" : "linked",
           tree.branch === null ? "(detached HEAD)" : display(tree.branch),
-          base.kind === "assigned" ? display(base.ref.replace(/^refs\/remotes\//u, ""))
+          base.kind === "assigned" ? display(baseRefDisplay(base.ref, repository.remotes))
             : base.kind === "commit" ? base.commit.slice(0, 12) : base.kind === "unassigned" ? "-" : "?",
           statusSummary(tree),
           display(tree.path),

@@ -71,13 +71,14 @@ test("sets a base on a dirty worktree with none, replaces it, and clears it with
     let replaced!: Awaited<ReturnType<typeof cli>>;
     await unchanged(primary, target, async () => { replaced = await cli(primary, "base", target, "--set", "refs/heads/trunk"); });
     expect(replaced.exitCode).toBe(0);
+    expect(replaced.stdout).toContain("Saved base trunk for ");
     expect(replaced.stdout).toContain("(was origin/main)");
     expect(await listed(primary, target)).toEqual({ kind: "assigned", ref: "refs/heads/trunk" });
 
     let cleared!: Awaited<ReturnType<typeof cli>>;
     await unchanged(primary, target, async () => { cleared = await cli(primary, "base", branch, "--clear"); });
     expect(cleared.exitCode).toBe(0);
-    expect(cleared.stdout).toContain("(was refs/heads/trunk)");
+    expect(cleared.stdout).toContain("(was trunk)");
     expect(await listed(primary, target)).toEqual({ kind: "unassigned" });
     expect((await cli(primary, "base", branch, "--clear")).exitCode).toBe(0);
     const record = join(directory, "record.json");
@@ -213,5 +214,28 @@ test("a detached worktree is eligible and keeps its detached HEAD", async () => 
     expect(await savedRef(target)).toBe("refs/heads/trunk");
     expect(await git(target, "rev-parse", "HEAD")).toBe(head);
     expect((await execa("git", ["symbolic-ref", "-q", "HEAD"], { cwd: target, reject: false })).exitCode).toBe(1);
+  });
+});
+
+test("a local base whose name starts with a remote keeps its full ref in people's text, and JSON keeps full refs", async () => {
+  await withRepository(async (primary, directory) => {
+    const { target } = await fixture(primary, directory);
+    await git(primary, "branch", "origin/main", "trunk");
+    const set = await cli(primary, "base", branch, "--set", "refs/heads/origin/main");
+    expect(set.exitCode).toBe(0);
+    expect(set.stdout).toContain("Saved base refs/heads/origin/main for ");
+    expect(await listed(primary, target)).toEqual({ kind: "assigned", ref: "refs/heads/origin/main" });
+    const ambiguous = (await cli(primary, "ls")).stdout.split("\n").find(line => line.includes(branch))!;
+    expect(ambiguous).toMatch(/TIM-28-feature\s+refs\/heads\/origin\/main\s+/);
+
+    const replaced = await cli(primary, "base", branch, "--set", "refs/heads/trunk");
+    expect(replaced.stdout).toContain("Saved base trunk for ");
+    expect(replaced.stdout).toContain("(was refs/heads/origin/main)");
+    expect(await listed(primary, target)).toEqual({ kind: "assigned", ref: "refs/heads/trunk" });
+    expect((await cli(primary, "ls")).stdout.split("\n").find(line => line.includes(branch))).toMatch(/TIM-28-feature\s+trunk\s+/);
+
+    expect((await cli(primary, "base", branch, "--set", "origin/main")).exitCode).toBe(0);
+    expect(await listed(primary, target)).toEqual({ kind: "assigned", ref: "refs/remotes/origin/main" });
+    expect((await cli(primary, "ls")).stdout.split("\n").find(line => line.includes(branch))).toMatch(/TIM-28-feature\s+origin\/main\s+/);
   });
 });

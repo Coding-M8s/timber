@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { constants } from "node:os";
 import { execa } from "execa";
-import { bashAnsiCQuote, shellQuoteForDisplay, jsonDisplay, safeDisplay, FormattedError } from "../display";
+import { baseRefDisplay, bashAnsiCQuote, shellQuoteForDisplay, jsonDisplay, safeDisplay, FormattedError } from "../display";
 import type { CommandIO } from "../services";
 import type { OpenTarget, RepositoryConfig, RepositoryContext, ResolveOpenTargetOptions, Resolution, Worktree } from "../types";
 import { inspectWorktree, listWorktreeInventory } from "./worktrees";
@@ -299,7 +299,7 @@ async function rebaseSelected(
   } else if (localRef !== null) {
     ref = localRef;
     commit = await localBase(selected.path, ref);
-    label = ref;
+    label = baseRefDisplay(ref, repository.remotes);
     report.base = ref;
     io.stderr(`warning: Using local branch '${safeDisplay(ref.slice("refs/heads/".length))}' as the base. Timber will not fetch or pull it. Make sure it is up to date before rebasing.\n`);
   } else {

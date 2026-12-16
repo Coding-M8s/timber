@@ -67,6 +67,8 @@ export interface ArenaDraft {
   name: string;
   attempts: readonly PlannedAttempt[];
   source: ArenaSourceSelection;
+  /** The source as people read it, such as `main` for `refs/heads/main`; display only, never saved. */
+  sourceLabel?: string;
 }
 export type ArenaReview = ArenaDraft | ArenaPlan;
 export interface ArenaPlan {

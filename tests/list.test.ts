@@ -11,7 +11,7 @@ import type { InventoryEntry, MachineReporter } from "../src/machine";
 import { expectColumnPositions } from "./helpers/columns";
 
 async function list(trees: readonly Worktree[], overrides: Partial<CommandServices> = {}) {
-  const repository = repositoryFixture({ currentWorktreeRoot: "/repo-worktrees/feature" });
+  const repository = repositoryFixture({ currentWorktreeRoot: "/repo-worktrees/feature", remotes: [{ name: "origin", defaultBranchRef: null }] });
   let stdout = "";
   let stderr = "";
   const services = createServiceDouble({
@@ -141,7 +141,7 @@ test("every list column aligns for full mixed status, Unicode, base, and escaped
   });
   const cells = [
     ["WORKTREE", "BRANCH", "BASE", "STATUS", "PATH"],
-    ["primary", "very-long-primary-branch-name", "refs/heads/long_base_name", "clean", "/repo"],
+    ["primary", "very-long-primary-branch-name", "long_base_name", "clean", "/repo"],
     ["linked", "(detached HEAD)", "-", "clean", "/a detached"],
     ["linked", "界e\u0301", "?", "unknown (path missing); missing; locked; prunable", "/b 界e\u0301"],
     ["linked", '"control\\nbranch"', "-", 'unknown ("failure\\n\\u001b[2J")', '"/c\\n\\t\\u001b[2J"'],
@@ -293,6 +293,6 @@ test.each([false, true])("saved metadata is read a few rows at a time with uncha
   } else {
     expect(stdout.split("\n").slice(1, -1).map(line => line.trim().split(/\s+/u)[4]!)).toEqual(sorted.map(tree => tree.path));
     expect(stdout.split("\n").slice(1, -1).map(line => line.trim().split(/\s+/u)[2]!))
-      .toEqual(sorted.map((_, index) => index % 3 === 1 ? "?" : `refs/heads/base-${index}`));
+      .toEqual(sorted.map((_, index) => index % 3 === 1 ? "?" : `base-${index}`));
   }
 });

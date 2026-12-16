@@ -46,8 +46,11 @@ timber rebase my-feature --base refs/heads/main
 Local bases work offline, including repositories without remotes. Timber uses the
 local branch's current commit and checks that it has not changed before starting.
 It warns on every invocation that the branch must be up to date. Timber does not
-fetch, pull, or advance the local base branch. `ls` shows local bases as
-`refs/heads/main` to distinguish them from `origin/main`.
+fetch, pull, or advance the local base branch. `ls`, `base` and `rebase` show a
+local base by its branch name, such as `main`; a name with no remote in front is
+local, and remote bases show as `origin/main`. When a local name could be misread,
+such as a local branch named `origin/main`, Timber shows its full ref instead.
+`ls --json` and result files always report full refs.
 
 ## Commit bases
 

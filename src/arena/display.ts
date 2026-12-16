@@ -24,10 +24,16 @@ export function arenaRunBlock(attempt: PlannedAttempt, number: number, total: nu
   ].join("\n");
 }
 
-function arenaOverview(plan: ArenaReview, style: ArenaStyle): string {
+/** The saved selector, or a draft's label for people; a plan's caller passes its own label. */
+function overviewSource(plan: ArenaReview): string {
+  if ("base" in plan) return plan.source?.selector ?? plan.base.ref;
+  return plan.sourceLabel ?? plan.source.selector;
+}
+
+function arenaOverview(plan: ArenaReview, style: ArenaStyle, sourceLabel?: string): string {
   const commit = "base" in plan ? plan.base.commit
     : plan.source.kind === "local" ? plan.source.base.commit : plan.source.advertisedCommit;
-  const source = "base" in plan ? plan.source?.selector ?? plan.base.ref : plan.source.selector;
+  const source = sourceLabel ?? overviewSource(plan);
   return [
     style.heading(`Arena ${plan.name}`),
     `  ${style.label("Source")}  ${safeDiagnostic(source)}`,
@@ -51,8 +57,9 @@ export function arenaReviewText(plan: ArenaReview): string {
   ].join("\n");
 }
 
-export function arenaStartText(plan: ArenaPlan, taskPath: string, style: ArenaStyle): string {
-  return `\n${arenaOverview(plan, style)}\n  ${style.label("Task")}    ${safeDiagnostic(taskPath)} (private snapshot)\n\n`;
+/** `sourceLabel` is the source as people read it; without it the saved selector is shown. */
+export function arenaStartText(plan: ArenaPlan, taskPath: string, style: ArenaStyle, sourceLabel?: string): string {
+  return `\n${arenaOverview(plan, style, sourceLabel)}\n  ${style.label("Task")}    ${safeDiagnostic(taskPath)} (private snapshot)\n\n`;
 }
 
 export function arenaResumeRetry(name: string, label: string, setup = false, options: Pick<ArenaResumeOptions, "agent" | "editor"> = {}): string {

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { arenaRunBlock, arenaReviewText } from "../src/arena/display";
+import { arenaRunBlock, arenaReviewText, arenaStartText } from "../src/arena/display";
 import { terminalStyle as arenaStyle } from "../src/terminal-style";
-import type { ArenaPlan, PlannedAttempt } from "../src/arena/types";
+import type { ArenaDraft, ArenaPlan, PlannedAttempt } from "../src/arena/types";
 
 const attempt: PlannedAttempt = {
   id: "run-id", label: "codex-1", preset: "codex", tool: "codex", model: "gpt-6-luna",
@@ -40,4 +40,18 @@ test("Arena review keeps full source commit and destinations without exposing ex
   expect(text).not.toContain("PRIVATE_COMMAND");
   expect(text).not.toContain("PRIVATE_ARGUMENT");
   expect(text).not.toContain("\u001b");
+});
+
+test("Arena overview shows the source label people read, and the saved selector without one", () => {
+  const base = { ref: "refs/heads/trunk", commit: "a".repeat(40), source: "explicit" } as const;
+  const draft: ArenaDraft = {
+    name: "demo", attempts: [attempt], sourceLabel: "trunk",
+    source: { kind: "local", selector: "refs/heads/trunk", base,
+      provenance: "explicit", knownRemoteBranches: [], ticketBranchMissing: false },
+  };
+  expect(arenaReviewText(draft)).toMatch(/^  Source  trunk$/mu);
+  const { sourceLabel: _label, ...unlabeled } = draft;
+  expect(arenaReviewText(unlabeled)).toMatch(/^  Source  refs\/heads\/trunk$/mu);
+  const plan: ArenaPlan = { name: "demo", attempts: [attempt], base };
+  expect(arenaStartText(plan, "/task", arenaStyle(false, {}), "trunk")).toMatch(/^  Source  trunk$/mu);
 });

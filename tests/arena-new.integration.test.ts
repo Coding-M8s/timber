@@ -670,7 +670,7 @@ test("each attempt saves the arena's base: the configured default without --base
   const { createArenaNewHandler } = await import("../src/commands/arena-new");
   // The configured default is trunk either way, so --base release must save release instead.
   for (const base of [undefined, "release"]) {
-    await fixture(async ({ primary, taskFile, services, context }) => {
+    await fixture(async ({ primary, taskFile, services, context, output }) => {
       await git(primary, "branch", "release");
       const handler = createArenaNewHandler({
         ...services,
@@ -686,6 +686,9 @@ test("each attempt saves the arena's base: the configured default without --base
       const repo = await discoverRepository(primary);
       const saved = await readArena(repo, "demo");
       expect(saved.manifest.attempts).toHaveLength(2);
+      // People read the short name; the saved record keeps the full ref.
+      expect(output()).toMatch(new RegExp(`^  Source  ${base ?? "trunk"}$`, "mu"));
+      expect("source" in saved.manifest ? saved.manifest.source?.selector : null).toBe(`refs/heads/${base ?? "trunk"}`);
       for (const attempt of saved.manifest.attempts) {
         const tree = await validateArenaAttempt(repo, saved.manifest, attempt);
         expect(await readBaseAssociation(repo, tree)).toEqual({ kind: "assigned", ref: `refs/heads/${base ?? "trunk"}` });
