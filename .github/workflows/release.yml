@@ -27,6 +27,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
+      - name: Install the shells the completion tests start
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zsh fish
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - name: Lint the installer
