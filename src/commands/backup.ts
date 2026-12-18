@@ -1,3 +1,4 @@
+import { backupProgressFor } from "../backup/progress";
 import { backupSettings } from "../backup/retention";
 import { createBackupCreateReport, createBackupRestoreReport } from "../backup/service";
 import type { BackupCreateReport } from "../backup/service";
@@ -28,7 +29,7 @@ export function createBackupCreateHandler(
     if (selected === null) return cancelled(report, context);
     // The service fills the report in once the backup is published, and only then.
     const status = await services.createBackup(repository, selected, context.io,
-      { keep: options.keep, settings: backupSettings(config), ask: context.ask, pausedRebase, report });
+      { keep: options.keep, settings: backupSettings(config), ask: context.ask, pausedRebase, report, progress: backupProgressFor(context) });
     // Declining the storage warning returns without publishing anything.
     if (report.result !== "created" && status === 0) return cancelled(report, context, false);
     return status;

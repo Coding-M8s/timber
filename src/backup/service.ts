@@ -9,6 +9,7 @@ import { assertWorktreeIdentity, listWorktreeInventory } from "../git/worktrees"
 import { samePath } from "../platform/paths";
 import type { CommandIO } from "../services";
 import type { TerminalTextPrompt } from "../selection";
+import type { BackupProgress } from "./progress";
 import { cleanupExpiredBackups, readInventory, reviewBackupDeletion } from "./lifecycle";
 import { describeRetention, isExpired, type BackupSettings } from "./retention";
 import type { RepositoryContext, Worktree, WorktreeInventory } from "../types";
@@ -144,6 +145,8 @@ export interface BackupCreateOptions {
    * branch read from the worktree's rebase state once its identity is checked.
    */
   pausedRebase?: boolean;
+  /** Present only on a terminal: shows copy and verification progress, cleared before any later output. */
+  progress?: BackupProgress | undefined;
   /** Filled in once the backup is published, and only then. */
   report?: { id: string | null } & Partial<Omit<BackupCreateReport, "id" | "pausedRebase">>;
 }
@@ -236,6 +239,11 @@ export async function createBackup(
   const now = options.now ?? (() => new Date());
   const source = await preflight(repository, selected, options.pausedRebaseBranch ?? (options.pausedRebase ? readPausedRebase : undefined));
   const paused = source.pausedBranch;
+  // Copying a large ignored folder can take a while; say so before any slow step starts.
+  io.stdout(`Backing up ${safeDisplay(source.tree.path)}, including ignored files...\n`);
+  const progress = options.progress;
+  // Erasing the progress line is output only; it must never stop the cleanup of private copies.
+  const clearProgress = () => { try { progress?.clear(); } catch { /* Output only. */ } };
   // Expired, unprotected backups go first; a partial deletion is reported and makes the run exit 1.
   let cleanup;
   try { cleanup = await cleanupExpiredBackups(repository, io, now(), { quietWhenNone: true }); }
@@ -256,6 +264,7 @@ export async function createBackup(
   let record: BackupRecord;
   // An interrupt must not leave a private copy of ignored secrets behind.
   const interrupted = (signal: NodeJS.Signals) => {
+    clearProgress();
     rmSync(working, { recursive: true, force: true });
     if (refCreated) { try { execaSync(gitCommand(), ["-c", `core.hooksPath=${disabledHooks}`, "update-ref", "-d", ref, commit], { cwd: source.tree.path, stdin: "ignore", reject: false, env: environment }); } catch { /* Best effort. */ } }
     process.removeListener("SIGINT", onInterrupt); process.removeListener("SIGTERM", onTerminate);
@@ -268,14 +277,16 @@ export async function createBackup(
     const before = await walkWorktree(source.tree.path, source.others);
     const bytes = snapshotBytes(before);
     await assertStorageSpace(root, bytes);
-    const manifest = await copySnapshot(source.tree.path, before, working);
+    const total = { entries: before.size, bytes };
+    const manifest = await copySnapshot(source.tree.path, before, working, done => progress?.update("Copying", done, total));
     const after = await walkWorktree(source.tree.path, source.others);
     if (!sameListing(before, after)) {
       throw new SnapshotError("The worktree changed while it was being backed up; no backup was created. Stop editing the worktree and retry.");
     }
     const recheck = await preflight(repository, source.tree, paused);
     if (!samePath(recheck.gitDirectory, source.gitDirectory)) throw new Error("Selected worktree Git identity changed; no backup was created.");
-    await verifyBlobs(working, manifest);
+    await verifyBlobs(working, manifest, done => progress?.update("Verifying", done, total));
+    clearProgress();
     const manifestText = JSON.stringify(manifest) + "\n";
     record = {
       version: 2, id, createdAt: now().toISOString(), commonGitDir,
@@ -302,6 +313,7 @@ export async function createBackup(
     summary = { entries: manifest.length, bytes };
     if (options.report) Object.assign(options.report, { result: "created", id, worktree: source.tree.path, branch: paused ?? source.tree.branch, commit });
   } catch (error) {
+    clearProgress();
     await rm(working, { recursive: true, force: true }).catch(() => {});
     if (refCreated) await git(source.tree.path, ["update-ref", "-d", ref, commit]).catch(() => {});
     if (error instanceof SnapshotError || error instanceof BackupRecordError) throw new Error(error.message);
