@@ -2440,7 +2440,7 @@ else as `timber`, and to run `timber skills get timber` before acting, or
 `timber skills get review` for any review of a branch, pull request or diff,
 and to publish or apply a Timber review. Timber only names `TIMBER_CLI` in the
 stub; it never reads it. `install` replaces an unedited stub of an earlier
-release (#311 reworded it); `status` reports such a stub as `outdated`.
+release (#311 and #331 reworded it); `status` reports such a stub as `outdated`.
 
 ### Review mode (#311)
 

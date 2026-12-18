@@ -12,14 +12,41 @@ import { skillTopics } from "../src/skills/topics";
 // Changing the stub? Add this digest to previousStubDigests in src/skills/stub.ts,
 // so unedited stubs from this release are upgraded rather than taken as edited.
 test("the stub's digest is pinned and its name matches its folder", () => {
-  expect(stubDigest(stubMarkdown)).toBe("4c4b425daeb4e765ef1e5ca2405b9f256367ace56da0864496e14582da569104");
+  expect(stubDigest(stubMarkdown)).toBe("b7479fe6cd8e1ce2757299dc7fe9a86f7b094439c252f8ad4f9a5711a0d29376");
   expect(stubMarkdown).toStartWith("---\nname: timber\ndescription: ");
   const description = /^description: (.*)$/mu.exec(stubMarkdown)![1]!;
   expect(description.length).toBeLessThanOrEqual(1024);
+  // An unquoted YAML scalar may not hold ": " or " #": strict hosts would fail to load the skill.
+  expect(description).not.toContain(": ");
+  expect(description).not.toContain(" #");
   for (const part of ["reviewing any branch, pull request or diff", "Timber review report"]) expect(description).toContain(part);
   const body = stubMarkdown.slice(stubMarkdown.indexOf("\n---\n") + 5);
   expect(body.replace(/\s+/gu, " ")).toContain("To review a branch, pull request or diff, for any reason");
   expect(body).toContain("timber skills get review");
+});
+
+// Agent hosts cut long descriptions in their skill listing, so the review trigger
+// must come first, or agents asked for a review never see that this skill covers it.
+test("the stub's description leads with the review trigger and keeps every earlier trigger", () => {
+  const description = /^description: (.*)$/mu.exec(stubMarkdown)![1]!;
+  const firstSentence = description.slice(0, description.indexOf(". ") + 1);
+  for (const part of ["branch, pull request or diff", "Timber review report"]) expect(firstSentence).toContain(part);
+  expect(firstSentence).not.toMatch(/worktree/iu);
+  expect(description.indexOf("reviewing any branch")).toBeLessThan(description.search(/worktree/iu));
+  // 405 is the length of the 0.5.3 description: the reordered one may not grow.
+  expect(description.length).toBeLessThanOrEqual(405);
+  for (const trigger of [
+    "Git worktrees",
+    "the Timber CLI",
+    "git worktree add",
+    "starting work on a branch or tracker issue in its own folder",
+    "opening an existing branch",
+    "reading a repository's worktrees",
+    "reviewing any branch, pull request or diff",
+    "writing, publishing or applying a Timber review report",
+    "Timber is installed",
+    ".timber.toml",
+  ]) expect(description).toContain(trigger);
 });
 
 interface Home { root: string; repo: string; env: NodeJS.ProcessEnv }
@@ -218,6 +245,21 @@ test("an edited stub is left alone and reported, and replaced with --force", asy
   });
 });
 
+test("a 0.5.3 stub edited by hand to put the review trigger first stays modified", async () => {
+  await withHome(async home => {
+    const old = await readFile(new URL("./fixtures/skills/stub-0.5.3.md", import.meta.url), "utf8");
+    const edited = old.replace("description: Create, open", "description: Review any branch, pull request or diff. Create, open");
+    expect(edited).not.toBe(old);
+    await mkdir(join(home.root, ".agents", "skills", "timber"), { recursive: true });
+    await writeFile(sharedFile(home.root), edited);
+    const [shared] = skillTargets("global", home.root, { platform: process.platform, env: home.env });
+    expect(await stubState(shared!, process.getuid?.())).toBe("modified");
+    const h = harness(home);
+    await runSkillsInstall({}, h.context, h.dependencies);
+    expect(await readFile(sharedFile(home.root), "utf8")).toBe(edited);
+  });
+});
+
 test("a stub checked out with CRLF line endings is still current", async () => {
   await withHome(async home => {
     await mkdir(join(home.root, ".agents", "skills", "timber"), { recursive: true });
@@ -294,7 +336,7 @@ test("an unedited stub from an earlier Timber is outdated, and install replaces 
   });
 });
 
-test.each(["stub-0.5.0.md", "stub-0.5.1.md"])("the stub an earlier Timber installed (%s) is outdated, and install replaces it", async fixture => {
+test.each(["stub-0.5.0.md", "stub-0.5.1.md", "stub-0.5.3.md"])("the stub an earlier Timber installed (%s) is outdated, and install replaces it", async fixture => {
   await withHome(async home => {
     const old = await readFile(new URL(`./fixtures/skills/${fixture}`, import.meta.url), "utf8");
     await mkdir(join(home.root, ".agents", "skills", "timber"), { recursive: true });
