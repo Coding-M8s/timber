@@ -118,8 +118,9 @@ paths launches nothing and gives native guidance.
 Before launch, revalidate registration, Git identity, `rebase-merge/head-name`
 (the branch must not be checked out elsewhere), `orig-head` and `onto`, and
 require unmerged paths. Then create and verify a recovery backup of the paused
-worktree (files including ignored files; not the index or rebase state). Backup
-failure, or a rebase that changed while it was made, stops the run before the
+worktree (files including ignored files; not the index or rebase state), which
+prints its start line and, on a terminal, its progress as `backup create` does.
+Backup failure, or a rebase that changed while it was made, stops the run before the
 assistant with native guidance and a nonzero exit.
 
 The built-in task is written to `<worktree git dir>/timber-rebase-resolve-task.txt`
@@ -878,6 +879,16 @@ possibly its ref; neither is a usable backup. Sequential reads cannot lock out
 concurrent writers, and a writer that restores identical metadata can evade
 detection; do not edit the target during a backup. Creation never changes the
 source worktree, its index or its refs, and never runs hooks, editors or agents.
+
+Once the worktree's registration and identity are checked, and before expiry
+cleanup, the storage check or the copy, print `Backing up <worktree>, including
+ignored files...` so the terminal is never empty during a long copy (#330). For a
+person at a terminal (interactive, no `--result-file`, `TERM` not `dumb`), a backup
+still running after about a second redraws one status line in place, at most four
+times a second, with entries and bytes copied, then verified, out of the totals. It
+never names a file and is erased before any later output, including errors and an
+interrupt; a line wider than the terminal is not drawn. Other output stays
+line-based, with no redraws.
 
 Report the ID, worktree, branch, commit, entry count, size, storage directory, that
 ignored files were copied, and the restore command.

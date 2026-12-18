@@ -3,6 +3,9 @@ import { chmod, lstat, mkdir, readdir, readFile, readlink, symlink, writeFile } 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
+import { createBackup } from "../src/backup/service";
+import { discoverRepository } from "../src/git/repository";
+import { listWorktrees } from "../src/git/worktrees";
 import { git, withRepository } from "./helpers/git";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
@@ -367,5 +370,47 @@ test("a failed recovery worktree creation reports any branch Git left behind", a
       else expect(failed.stderr).toContain("nothing was restored");
     } finally { await chmod(locked, 0o700); }
     expect(await backupIds(primary)).toEqual([id]);
+  });
+});
+
+test("backup create says it is starting before the slow copy, and stays line-based without a terminal", async () => {
+  await withRepository(async (primary, directory) => {
+    const { target } = await populated(primary, directory);
+    const created = await cli(primary, "backup", "create", "TIM-119-feature");
+    expect(created.exitCode).toBe(0);
+    expect(created.stdout.startsWith(`Backing up ${target}, including ignored files...\n`)).toBe(true);
+    expect(created.stdout).toContain("Backup created: ");
+    expect(created.stdout).not.toMatch(/[\r\u001b]/u);
+    expect(created.stderr).toBe("");
+  });
+});
+
+test("a backup reports copy then verification progress up to its totals, then clears it", async () => {
+  await withRepository(async (primary, directory) => {
+    const { target } = await populated(primary, directory);
+    const repository = await discoverRepository(primary);
+    const selected = (await listWorktrees(repository)).find(tree => tree.path === target)!;
+    const events: string[] = [];
+    const output: string[] = [];
+    const status = await createBackup(repository, selected, { stdout: text => { output.push(text); }, stderr: text => { output.push(text); } }, {
+      keep: false, settings: { retentionDays: 7, warningBytes: null },
+      progress: {
+        update: (phase, done, total) => { events.push(`${phase} ${done.entries}/${total.entries} ${done.bytes}/${total.bytes}`); },
+        clear: () => { events.push("clear"); },
+      },
+    });
+    expect(status).toBe(0);
+    const copying = events.filter(event => event.startsWith("Copying"));
+    const verifying = events.filter(event => event.startsWith("Verifying"));
+    expect(copying.length).toBeGreaterThan(0);
+    expect(verifying.length).toBeGreaterThan(0);
+    const last = (list: string[]) => list[list.length - 1]!.split(" ").slice(1);
+    // Each phase ends with every entry and byte counted.
+    for (const [done, total] of [last(copying), last(verifying)].flatMap(([entries, bytes]) => [entries!.split("/"), bytes!.split("/")])) {
+      expect(done).toBe(total);
+    }
+    expect(events.indexOf(verifying[0]!)).toBeGreaterThan(events.indexOf(copying[copying.length - 1]!));
+    expect(events[events.length - 1]).toBe("clear");
+    expect(output[0]).toBe(`Backing up ${target}, including ignored files...\n`);
   });
 });

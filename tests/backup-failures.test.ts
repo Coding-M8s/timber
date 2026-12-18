@@ -33,6 +33,7 @@ test("concurrent source edits during backup remove all incomplete storage withou
     const status = await git(target, "status", "--porcelain=v1", "--ignored");
     const root = join(primary, ".git/timber/backups");
     const output: string[] = [];
+    const events: string[] = [];
     const actualOpen = fs.open;
     let edited = false;
     // Change an already copied file when the copier opens a later source file.
@@ -52,11 +53,18 @@ test("concurrent source edits during backup remove all incomplete storage withou
     try {
       await expect(createBackup(repository, selected, {
         stdout: text => { output.push(text); }, stderr: text => { output.push(text); },
-      })).rejects.toThrow("The worktree changed while it was being backed up");
+      }, { keep: false, settings: { retentionDays: 7, warningBytes: null }, progress: {
+        update: phase => { events.push(phase); },
+        // A failing terminal write must not stop the cleanup of the private copy.
+        clear: () => { events.push("clear"); throw new Error("terminal gone"); },
+      } })).rejects.toThrow("The worktree changed while it was being backed up");
     } finally { intercept.mockRestore(); }
 
     expect(edited).toBe(true);
-    expect(output).toEqual([]);
+    expect(events).toContain("Copying");
+    expect(events[events.length - 1]).toBe("clear");
+    // Only the start line: the progress-free failure says nothing that names a file.
+    expect(output).toEqual([`Backing up ${target}, including ignored files...\n`]);
     expect(await fs.readdir(root)).toEqual([]);
     expect(await git(primary, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(refs);
     expect(await git(primary, "worktree", "list", "--porcelain")).toBe(registration);

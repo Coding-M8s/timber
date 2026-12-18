@@ -4,6 +4,7 @@ import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, readlink, statfs, symlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { samePath } from "../platform/paths";
+import type { BackupCount } from "./progress";
 import type { ManifestEntry } from "./storage";
 
 /**
@@ -144,13 +145,22 @@ function storageFailure(error: unknown): SnapshotError {
   return new SnapshotError("Could not write backup storage; check Git directory permissions and free space. No backup was created.");
 }
 
+/** Called after each entry and each chunk of file bytes with the totals so far. */
+type SnapshotProgress = (done: BackupCount) => void;
+
 /** Copy file bytes into numbered private blobs, hashing exactly what was read. */
-export async function copySnapshot(root: string, listing: SnapshotListing, storage: string): Promise<ManifestEntry[]> {
+export async function copySnapshot(
+  root: string, listing: SnapshotListing, storage: string, progress: SnapshotProgress = () => {},
+): Promise<ManifestEntry[]> {
   const manifest: ManifestEntry[] = [];
   let counter = 0;
+  let bytes = 0;
   for (const [path, entry] of listing) {
-    if (entry.type === "directory") { manifest.push({ path, type: "directory", mode: entry.mode }); continue; }
-    if (entry.type === "symlink") { manifest.push({ path, type: "symlink", target: entry.target! }); continue; }
+    if (entry.type !== "file") {
+      manifest.push(entry.type === "directory" ? { path, type: "directory", mode: entry.mode } : { path, type: "symlink", target: entry.target! });
+      progress({ entries: manifest.length, bytes });
+      continue;
+    }
     const blob = String(++counter).padStart(6, "0");
     let source;
     // Nonblocking so a regular file swapped for a FIFO cannot hang the open.
@@ -181,6 +191,7 @@ export async function copySnapshot(root: string, listing: SnapshotListing, stora
           hash.update(chunk);
           try { await writeAll(destination, chunk); }
           catch (error) { throw error instanceof SnapshotError ? error : storageFailure(error); }
+          progress({ entries: manifest.length, bytes: bytes + copied });
         }
         try { await destination.sync(); }
         catch (error) { throw storageFailure(error); }
@@ -189,12 +200,14 @@ export async function copySnapshot(root: string, listing: SnapshotListing, stora
         throw concurrentChange();
       }
       manifest.push({ path, type: "file", mode: entry.mode, size: copied, sha256: hash.digest("hex"), blob });
+      bytes += copied;
+      progress({ entries: manifest.length, bytes });
     } finally { await source.close().catch(() => {}); }
   }
   return manifest;
 }
 
-async function digestBlob(path: string): Promise<{ size: number; sha256: string }> {
+async function digestBlob(path: string, chunkRead: (bytes: number) => void): Promise<{ size: number; sha256: string }> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const hash = createHash("sha256");
@@ -205,24 +218,31 @@ async function digestBlob(path: string): Promise<{ size: number; sha256: string 
       if (bytesRead === 0) break;
       hash.update(buffer.subarray(0, bytesRead));
       size += bytesRead;
+      chunkRead(size);
     }
     return { size, sha256: hash.digest("hex") };
   } finally { await handle.close(); }
 }
 
 /** Every blob must be a private regular file whose bytes match the manifest. */
-export async function verifyBlobs(storage: string, manifest: readonly ManifestEntry[]): Promise<void> {
-  for (const entry of manifest) {
-    if (entry.type !== "file") continue;
-    const path = join(storage, entry.blob);
-    try {
-      const info = await lstat(path);
-      if (!info.isFile() || (process.platform !== "win32" && (info.mode & 0o077) !== 0)) throw new Error("unsafe");
-      const actual = await digestBlob(path);
-      if (actual.size !== entry.size || actual.sha256 !== entry.sha256) throw new Error("mismatch");
-    } catch {
-      throw new SnapshotError("Backup snapshot is incomplete or does not match its manifest; it cannot be used.");
+export async function verifyBlobs(
+  storage: string, manifest: readonly ManifestEntry[], progress: SnapshotProgress = () => {},
+): Promise<void> {
+  let bytes = 0;
+  for (const [index, entry] of manifest.entries()) {
+    if (entry.type === "file") {
+      const path = join(storage, entry.blob);
+      try {
+        const info = await lstat(path);
+        if (!info.isFile() || (process.platform !== "win32" && (info.mode & 0o077) !== 0)) throw new Error("unsafe");
+        const actual = await digestBlob(path, read => progress({ entries: index, bytes: bytes + read }));
+        if (actual.size !== entry.size || actual.sha256 !== entry.sha256) throw new Error("mismatch");
+      } catch {
+        throw new SnapshotError("Backup snapshot is incomplete or does not match its manifest; it cannot be used.");
+      }
+      bytes += entry.size;
     }
+    progress({ entries: index + 1, bytes });
   }
 }
 

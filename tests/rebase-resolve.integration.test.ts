@@ -82,6 +82,11 @@ test("assistant resolves, stages and continues; task carries config then CLI not
     expect(result.stderr).toBe("");
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("AI assistance requested with --resolve.");
+    // The terminal is never empty while the backup is made.
+    const starting = result.stdout.indexOf(`Backing up ${s.target}, including ignored files...\n`);
+    expect(starting).toBeGreaterThanOrEqual(0);
+    expect(starting).toBeLessThan(result.stdout.indexOf("Backup created: "));
+    expect(result.stdout.indexOf("Backup created: ")).toBeLessThan(result.stdout.indexOf("AI assistance requested"));
     expect(result.stdout).toContain("cannot enforce");
     expect(result.stdout).toContain("Rebase completed.");
     expect(result.stdout).not.toContain("CONFIG-NOTE");
@@ -100,6 +105,24 @@ test("assistant resolves, stages and continues; task carries config then CLI not
     expect(record).toMatchObject({ origin: "rebase", branch: "TIM-28-feature" });
     expect(Date.parse(record.retentionStartedAt as string)).toBeGreaterThanOrEqual(Date.parse(record.createdAt as string));
     expect(result.stdout).toContain(`Retention started for backup ${record.id as string}`);
+  });
+});
+
+test("the recovery backup gets terminal progress in an interactive run", async () => {
+  await withRepository(async (primary, directory) => {
+    const s = await conflicted(primary, directory, "exit 1");
+    const progress: unknown[] = [];
+    const previous = process.env.TERM;
+    process.env.TERM = "xterm-256color";
+    try {
+      await invoke(primary, [s.target, "--resolve"], { services: {
+        createBackup: (repository, worktree, io, options) => { progress.push(options.progress); return createBackup(repository, worktree, io, options); },
+      } });
+    } finally {
+      if (previous === undefined) delete process.env.TERM; else process.env.TERM = previous;
+    }
+    expect(progress).toHaveLength(1);
+    expect(progress[0]).toBeDefined();
   });
 });
 

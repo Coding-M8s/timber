@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { execa } from "execa";
+import { backupProgressFor } from "../backup/progress";
 import { backupSettings } from "../backup/retention";
 import { FormattedError, jsonDisplay, safeDisplay, shellQuoteForDisplay } from "../display";
 import { samePath } from "../platform/paths";
@@ -248,7 +249,8 @@ async function assist(
   let backupFailure: string | null = null;
   try {
     const status = await services.createBackup(repository, worktree, io,
-      { keep: false, settings: backupSettings(config), ask: context.ask, pausedRebaseBranch: branch, report: backupReport });
+      { keep: false, settings: backupSettings(config), ask: context.ask, pausedRebaseBranch: branch, report: backupReport,
+        progress: backupProgressFor(context) });
     if (status === 0 && backupReport.id === null) backupFailure = "The backup was cancelled.";
     else if (status !== 0 || backupReport.id === null) backupFailure = "The backup command did not finish.";
   } catch (error) {
