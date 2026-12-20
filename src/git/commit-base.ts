@@ -59,3 +59,77 @@ async function namesBranch(cwd: string, input: string): Promise<boolean> {
 export async function refuseAbbreviatedHash(cwd: string, input: string, flag: string): Promise<void> {
   if (isAbbreviatedCommitHash(input) && !await namesBranch(cwd, input)) throw abbreviatedHashError(flag);
 }
+
+async function revParse(cwd: string, arg: string): Promise<string | null> {
+  try {
+    const result = await execa(gitCommand(), ["rev-parse", "--verify", "--quiet", arg], {
+      cwd, reject: false, stdin: "ignore", env: { GIT_OPTIONAL_LOCKS: "0" },
+    });
+    return result.exitCode === 0 ? result.stdout.trim() : null;
+  } catch {
+    throw new Error("Could not run Git to read the tag base.");
+  }
+}
+
+/** Local and remote-tracking branch refs, read offline. */
+async function branchRefs(cwd: string): Promise<ReadonlySet<string>> {
+  try {
+    const result = await execa(gitCommand(), ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"], {
+      cwd, reject: false, stdin: "ignore", env: { GIT_OPTIONAL_LOCKS: "0" },
+    });
+    if (result.exitCode !== 0) throw new Error("for-each-ref failed");
+    return new Set(result.stdout.split("\n").filter(Boolean));
+  } catch {
+    throw new Error("Could not read branches to check the tag base.");
+  }
+}
+
+/** The tag name `input` may give, or null when it can never be a tag: another full ref or a remote-qualified name. */
+function tagCandidate(input: string, remotes: readonly { name: string }[]): { name: string; explicit: boolean } | null {
+  if (input.startsWith("refs/tags/")) return { name: input.slice("refs/tags/".length), explicit: true };
+  if (input.startsWith("refs/") || remotes.some(remote => input.startsWith(`${remote.name}/`))) return null;
+  return { name: input, explicit: false };
+}
+
+/** True when `ref` is a valid ref name that exists exactly, without Git's ref search rules. */
+async function tagExists(cwd: string, ref: string): Promise<boolean> {
+  try {
+    const options = { cwd, reject: false, stdin: "ignore", env: { GIT_OPTIONAL_LOCKS: "0" } } as const;
+    if ((await execa(gitCommand(), ["check-ref-format", ref], options)).exitCode !== 0) return false;
+    return (await execa(gitCommand(), ["show-ref", "--verify", "--quiet", ref], options)).exitCode === 0;
+  } catch {
+    throw new Error("Could not run Git to check the tag base.");
+  }
+}
+
+async function namesBranchOnRemotes(cwd: string, name: string, remotes: readonly { name: string }[]): Promise<boolean> {
+  const branches = await branchRefs(cwd);
+  return branches.has(`refs/heads/${name}`) || remotes.some(remote => branches.has(`refs/remotes/${remote.name}/${name}`));
+}
+
+/**
+ * The commit an explicit tag base names, or null when `input` is not a tag base. `refs/tags/<name>`
+ * is always a tag and must exist. A plain name is a tag only when a local tag has that name and no
+ * local or remote-tracking branch does; a remote-qualified name or another full ref is never a tag.
+ * Tags are read offline and never fetched. A tag that names no commit is refused.
+ */
+export async function resolveTagBase(
+  cwd: string, input: string, remotes: readonly { name: string }[], flag: string,
+): Promise<string | null> {
+  const candidate = tagCandidate(input, remotes);
+  if (candidate === null) return null;
+  const { name, explicit } = candidate;
+  const ref = `refs/tags/${name}`;
+  if (!name) throw new Error(`Give a tag name after refs/tags/ with ${flag}.`);
+  if (!await tagExists(cwd, ref)) {
+    if (explicit) throw new Error(`Tag ${name} does not exist in this repository; Timber does not fetch tags. Give an existing tag with ${flag}.`);
+    return null;
+  }
+  if (!explicit && await namesBranchOnRemotes(cwd, name, remotes)) return null;
+  // The exact ref exists, and Git tries a full ref name before its search rules, so this peels that tag.
+  const commit = await revParse(cwd, `${ref}^{commit}`);
+  if (commit === null || !fullHash.test(commit)) {
+    throw new Error(`Tag ${name} does not point to a commit; give a tag of a commit with ${flag}.`);
+  }
+  return commit;
+}

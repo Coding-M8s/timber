@@ -35,7 +35,8 @@ conflicts, see [assisted resolution](rebase-resolve.md).
 
 `--base main` means the selected remote's `main`, matching existing rebase behavior.
 Use `origin/main` to select the remote explicitly. Remote bases are fetched and
-validated before rebasing; a stale cache never substitutes for a failed fetch.
+validated before rebasing; a stale cache never substitutes for a failed fetch. `timber new --base origin/release` also fetches that branch first, even
+if it was never fetched before; `open --base` does not fetch.
 
 Select a local branch with its full ref:
 
@@ -59,12 +60,14 @@ release commit that no branch marks. Give its full hash:
 
 ```sh
 timber new hotfix --base 3f2c9e1d0b7a4c6e8f1a2b3c4d5e6f708192a3b4
-timber base my-feature --set "$(git rev-parse v1.2.0^{commit})"
+timber base my-feature --set v1.2.0
 ```
 
 Timber checks offline that the hash names a commit in the repository. It refuses
 abbreviated hashes and never guesses which commit you meant. A branch whose name
-looks like a short hash, such as `1234567`, still works as long as it exists. `ls` shows the first 12 characters of the hash, and
+looks like a short hash, such as `1234567`, still works as long as it exists. A tag
+name, such as `v1.2.0` or `refs/tags/v1.2.0`, is saved as the commit it points to;
+a branch with the same name wins over a plain tag name. Tags are never fetched. `ls` shows the first 12 characters of the hash, and
 `ls --json` reports `{ "kind": "commit", "commit": "<hash>" }`.
 
 A commit base never moves. `rebase` onto it needs no network and does not fetch.

@@ -2,7 +2,7 @@ import { execa } from "execa";
 import type {
   Branch, GitReadOptions, RemoteBranch, RepositoryConfig, RepositoryContext, Resolution, ValidatedBase,
 } from "../types";
-import { isFullCommitHash, refuseAbbreviatedHash, verifyCommitBase } from "./commit-base";
+import { isFullCommitHash, refuseAbbreviatedHash, resolveTagBase, verifyCommitBase } from "./commit-base";
 import { gitCommand } from "../platform/git-command";
 import { baseRefDisplay } from "../display";
 
@@ -229,30 +229,82 @@ async function unbornRepository(repository: RepositoryContext, rows: readonly Re
   }
 }
 
-/** Select exactly one existing branch and pin its current commit, or verify an explicit full commit hash. */
+/** The remote branch a remote-qualified input (`<remote>/<name>` or `refs/remotes/<remote>/<name>`) names, or null. */
+function qualifiedRemoteBranch(repository: RepositoryContext, input: string): RemoteBranch | null {
+  if (input.startsWith("refs/") && !input.startsWith("refs/remotes/")) return null;
+  return remoteFromRef(repository, input.startsWith("refs/remotes/") ? input : `refs/remotes/${input}`);
+}
+
+export interface ResolveBaseOptions {
+  /**
+   * Fetch an explicit remote base before pinning it: a remote-qualified input is fetched even when it
+   * was never fetched before, and a plain name that resolves to a remote-tracking branch is refreshed.
+   */
+  fetchRemote?: boolean;
+}
+
+function selectedRemoteName(repository: RepositoryContext, config: RepositoryConfig): string | null {
+  return config.remote ?? (repository.remotes.length === 1 ? repository.remotes[0]!.name : null);
+}
+
+/** Resolve an explicit --base: a full commit hash, a tag, or a branch, fetching a remote one when asked. */
+async function resolveExplicitBase(
+  repository: RepositoryContext, config: RepositoryConfig, input: string, fetch: boolean,
+): Promise<ValidatedBase> {
+  const cwd = repository.primaryWorktreeRoot;
+  if (isFullCommitHash(input)) {
+    const commit = await verifyCommitBase(cwd, input, "--base");
+    return { ref: commit, commit, source: "explicit" };
+  }
+  await refuseAbbreviatedHash(cwd, input, "--base");
+  if (input.startsWith("refs/tags/")) {
+    // A refs/tags/ input is always a tag: it resolves to a commit or throws, never falls back to a branch.
+    const commit = (await resolveTagBase(cwd, input, repository.remotes, "--base"))!;
+    return { ref: commit, commit, source: "explicit" };
+  }
+  let rows = await refs(repository);
+  const qualified = fetch ? qualifiedRemoteBranch(repository, input) : null;
+  if (qualified !== null) {
+    // A fetch could create the first ref of an unborn repository; refuse before it.
+    if (await unbornRepository(repository, rows)) throw new Error(noCommits);
+    await refreshRemoteBranch(repository, qualified, { unattended: true });
+    rows = await refs(repository);
+  }
+  const branches = branchRows(repository, rows);
+  const ref = exactBaseRef(repository, branches, input, selectedRemoteName(repository, config));
+  if (!ref) {
+    if (await unbornRepository(repository, rows)) throw new Error(noCommits);
+    const tag = await resolveTagBase(cwd, input, repository.remotes, "--base");
+    if (tag !== null) return { ref: tag, commit: tag, source: "explicit" };
+    throw new Error(`Base branch ${input} is missing or ambiguous. Select an exact branch.`);
+  }
+  const remote = fetch && qualified === null
+    ? branches.find((branch): branch is RemoteBranch => branch.kind === "remote" && branch.ref === ref) : undefined;
+  if (remote) await refreshRemoteBranch(repository, remote, { unattended: true });
+  return validatedBase(repository, ref, "explicit");
+}
+
+/**
+ * Select exactly one existing branch and pin its current commit, verify an explicit full commit hash,
+ * or peel an explicit tag to its commit.
+ */
 export async function resolveBase(
-  repository: RepositoryContext, config: RepositoryConfig, explicitBase?: string,
+  repository: RepositoryContext, config: RepositoryConfig, explicitBase?: string, options: ResolveBaseOptions = {},
 ): Promise<ValidatedBase> {
   if (config.remote !== null && !repository.remotes.some(remote => remote.name === config.remote)) {
     throw new Error(`Configured remote ${config.remote} does not exist in this repository.`);
   }
+  if (explicitBase !== undefined) return resolveExplicitBase(repository, config, explicitBase, options.fetchRemote === true);
   const rows = await refs(repository);
   const branches = branchRows(repository, rows);
-  const selectedRemote = config.remote ?? (repository.remotes.length === 1 ? repository.remotes[0]!.name : null);
-  if (explicitBase !== undefined && isFullCommitHash(explicitBase)) {
-    const commit = await verifyCommitBase(repository.primaryWorktreeRoot, explicitBase, "--base");
-    return { ref: commit, commit, source: "explicit" };
-  }
-  if (explicitBase !== undefined) await refuseAbbreviatedHash(repository.primaryWorktreeRoot, explicitBase, "--base");
-  if (explicitBase !== undefined || config.baseBranch !== null) {
-    const input = explicitBase ?? config.baseBranch!;
-    const source = explicitBase !== undefined ? "explicit" : "config";
-    const ref = exactBaseRef(repository, branches, input, selectedRemote);
+  const selectedRemote = selectedRemoteName(repository, config);
+  if (config.baseBranch !== null) {
+    const ref = exactBaseRef(repository, branches, config.baseBranch, selectedRemote);
     if (!ref) {
       if (await unbornRepository(repository, rows)) throw new Error(noCommits);
-      throw new Error(`Base branch ${input} is missing or ambiguous. Select an exact branch.`);
+      throw new Error(`Base branch ${config.baseBranch} is missing or ambiguous. Select an exact branch.`);
     }
-    return validatedBase(repository, ref, source);
+    return validatedBase(repository, ref, "config");
   }
 
   const remote = repository.remotes.find(candidate => candidate.name === selectedRemote);

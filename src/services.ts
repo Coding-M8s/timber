@@ -9,6 +9,7 @@ import type {
   ResolveOpenTargetOptions, ValidatedBase, Worktree,
 } from "./types";
 import type { BaseAssociationRead } from "./git/base-metadata";
+import type { ResolveBaseOptions } from "./git/branches";
 import type { NewBranchInspection } from "./git/new-collision";
 import type { IssueLink, IssueLinkRead, IssueLinkWrite } from "./git/issue-link";
 import type { BackupListRecord, ObservedRebase } from "./backup/lifecycle";
@@ -51,7 +52,9 @@ export interface CommandServices {
   /** Exact local, exact remote, then delimiter-boundary prefix; no guessing. */
   resolveBranch(repository: RepositoryContext, input: string, config: RepositoryConfig): Promise<Resolution<Branch>>;
   /** Explicit > config > selected remote default > unambiguous main/master. */
-  resolveBase(repository: RepositoryContext, config: RepositoryConfig, explicitBase?: string): Promise<ValidatedBase>;
+  resolveBase(
+    repository: RepositoryContext, config: RepositoryConfig, explicitBase?: string, options?: ResolveBaseOptions,
+  ): Promise<ValidatedBase>;
   /** Existing worktree > local branch > remote branch; existing worktrees work offline. */
   resolveOpenTarget(
     repository: RepositoryContext,

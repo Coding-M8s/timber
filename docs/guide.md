@@ -891,7 +891,8 @@ bun run dev new agent-smoke-test --base main --agent --no-editor
 ```
 
 Use an existing exact base branch in your repository instead of `main` when
-needed. `--base` accepts branch names, not `HEAD` or commit IDs. The command
+needed. `--base` accepts branch names, tags and full commit hashes, not `HEAD` or
+abbreviated commit IDs. The command
 creates the workspace, prints its path, then starts the agent there. After
 exiting the agent, reopen that same workspace with:
 
