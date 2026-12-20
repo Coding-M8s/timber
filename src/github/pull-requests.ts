@@ -10,6 +10,7 @@ export interface PullRequestHead { owner: string; branch: string }
 export type ChecksSummary = "passing" | "failing" | "pending" | "none";
 export type CheckStatus = "passing" | "failing" | "pending" | "skipped";
 export type ReviewDecision = "approved" | "changes-requested" | "review-required" | "none";
+export type Mergeable = "mergeable" | "conflicting" | "unknown";
 
 export interface PullRequestCheck { name: string; status: CheckStatus; url: string | null }
 
@@ -32,6 +33,8 @@ export interface PullRequestSummary {
   viewerIsAuthor: boolean | null;
   /** The head commit the host holds for it, abbreviated on Bitbucket; null when the host does not say. */
   headCommit: string | null;
+  /** Whether it merges into its base without conflicts; `unknown` while the host cannot say, null once merged or closed. */
+  mergeable: Mergeable | null;
 }
 
 export type PullRequestFailureReason = "offline" | "sign-in-needed" | "not-github" | "failed";
@@ -65,6 +68,7 @@ const pullRequestSchema = z.object({
   reviewDecision: z.enum(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]).nullable(),
   headRefName: z.string(),
   headRefOid: z.string(),
+  mergeable: z.string(),
   author: z.object({ login: z.string() }).nullable(),
   viewerDidAuthor: z.boolean(),
   headRepositoryOwner: z.object({ login: z.string() }).nullable(),
@@ -83,7 +87,7 @@ const responseSchema = z.object({
 });
 
 const fragment = (teams: boolean) => `fragment pr on PullRequest {
-  number url title state isDraft baseRefName body reviewDecision headRefName headRefOid viewerDidAuthor
+  number url title state isDraft baseRefName body reviewDecision headRefName headRefOid viewerDidAuthor mergeable
   author { login }
   headRepositoryOwner { login }
   commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: ${checksPerPullRequest}) { nodes {
@@ -113,6 +117,12 @@ function checkStatus(node: z.infer<typeof checkRunSchema> | z.infer<typeof statu
   return "failing";
 }
 
+/** GitHub works the answer out after a push and says UNKNOWN meanwhile; a value it adds later is unknown too. */
+function mergeable(node: PullRequestNode, state: PullRequestSummary["state"]): Mergeable | null {
+  if (state === "merged" || state === "closed") return null;
+  return node.mergeable === "MERGEABLE" ? "mergeable" : node.mergeable === "CONFLICTING" ? "conflicting" : "unknown";
+}
+
 function summary(node: PullRequestNode): PullRequestSummary {
   const rollup = node.commits.nodes.at(-1)?.commit.statusCheckRollup ?? null;
   const runs = (rollup?.contexts.nodes ?? []).flatMap(check => {
@@ -126,9 +136,9 @@ function summary(node: PullRequestNode): PullRequestSummary {
   const checks: ChecksSummary = rollup === null ? "none"
     : rollup.state === "SUCCESS" ? "passing"
       : rollup.state === "PENDING" || rollup.state === "EXPECTED" ? "pending" : "failing";
+  const state = node.state === "MERGED" ? "merged" : node.state === "CLOSED" ? "closed" : node.isDraft ? "draft" : "open";
   return {
-    number: node.number, url: node.url, title: node.title,
-    state: node.state === "MERGED" ? "merged" : node.state === "CLOSED" ? "closed" : node.isDraft ? "draft" : "open",
+    number: node.number, url: node.url, title: node.title, state,
     baseBranch: node.baseRefName, checks: { summary: checks, runs },
     review: node.reviewDecision === "APPROVED" ? "approved"
       : node.reviewDecision === "CHANGES_REQUESTED" ? "changes-requested"
@@ -138,6 +148,7 @@ function summary(node: PullRequestNode): PullRequestSummary {
     author: node.author?.login ?? null,
     viewerIsAuthor: node.viewerDidAuthor,
     headCommit: node.headRefOid,
+    mergeable: mergeable(node, state),
   };
 }
 

@@ -8,7 +8,7 @@ import type { ReviewAuthorshipReader } from "../../src/review/authorship";
 export function pr(number: number, branch: string, extra: Record<string, unknown> = {}, owner = "acme") {
   return {
     number, url: `https://github.com/acme/widgets/pull/${number}`, title: `Change ${number}`, state: "OPEN", isDraft: false,
-    baseRefName: "trunk", body: `Body ${number}`, reviewDecision: null, headRefName: branch, headRefOid: "0".repeat(40),
+    baseRefName: "trunk", body: `Body ${number}`, reviewDecision: null, headRefName: branch, headRefOid: "0".repeat(40), mergeable: "MERGEABLE",
     author: { login: "alice" }, viewerDidAuthor: false,
     headRepositoryOwner: { login: owner }, commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
     reviewRequests: { pageInfo: { hasNextPage: false }, nodes: [] }, reviews: { pageInfo: { hasPreviousPage: false }, nodes: [] }, ...extra,

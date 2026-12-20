@@ -1056,6 +1056,8 @@ type PullRequest = {
   author: string | null;      // GitHub login, or Bitbucket account ID, that opened it; null when the account is gone
   viewerIsAuthor: boolean | null; // the signed-in login or account opened it; null when the Bitbucket account cannot be read
   headCommit: string | null;  // the head commit the host holds; on Bitbucket often abbreviated to 12 hex characters, so compare by prefix
+  mergeable: "mergeable" | "conflicting" | "unknown" | null;
+                              // merges into baseBranch without conflicts; null when merged or closed, or from a Timber before 0.5.5
 };
 
 type Reviewer = {
@@ -1094,6 +1096,16 @@ type Reviewer = {
   of a merged pull request only for its author, and `timber review delete`
   ([CLI contract](cli-contract.md#delete-a-merged-authors-review-289)) refuses
   anyone else.
+- `mergeable` says whether an open or draft pull request merges into its base
+  branch without conflicts: `mergeable`, `conflicting`, or `unknown` when the
+  host cannot say yet. It is null for a merged or closed pull request. It is
+  an additive v1 field, first reported by Timber 0.5.5: `schemaVersion` stays
+  1, and a consumer must treat a record without it, from an older Timber, like
+  `null`. On GitHub it is the pull request's `mergeable` field, read in the
+  same query, so it costs no extra request. GitHub works it out in the
+  background after a push to either branch and says `unknown` meanwhile, so
+  the refresh after a push often reports `unknown` and a later one settles;
+  any value GitHub adds later is `unknown` too.
 - `none` means no pull request was found, and is always the outcome for a
   detached worktree. It does not mean the branch was pushed.
 - On GitHub, `checks.summary` is GitHub's combined state for the head commit;
@@ -1167,13 +1179,31 @@ On Bitbucket Cloud the fields are filled as follows:
   otherwise any reviewer gives `review-required`, and otherwise `none`. It
   does not reflect the repository's merge checks.
 - `description` is the pull request description in Bitbucket's raw markup.
+- `mergeable` comes from the Git check in the pull request's mergeability
+  checks (`/pullrequests/{id}/mergeability/checks`), read for each open or
+  draft pull request, four at a time, without the costly
+  `maximum_commits_behind` check. A passed check with reason `clean` is
+  `mergeable` and a failed one with reason `conflicts` is `conflicting`;
+  anything else is `unknown`, including `merge_impossible`, a check Bitbucket
+  could not evaluate in time, a pull request in a merge queue, and a read that
+  failed for any reason. Like the account read, these reads together get half
+  the time left, at most three seconds, so a slow answer leaves the rest of the
+  entry standing. Bitbucket also rate limits these reads on their own; after a
+  rate-limited answer the remaining ones are not asked, so `unknown` on every
+  open pull request can mean that limit rather than a pending check. The same
+  pull request read scope is enough. This was built against
+  Bitbucket's published API description, not tested against a real Bitbucket
+  workspace.
 - Each refresh costs up to two requests per 20 branch worktrees, one more
-  for each busy branch that fills a page, one per open or draft pull
-  request found, and one read of the signed-in account when any pull request
-  is found. Bitbucket allows a user about 1,000 API requests
-  an hour, shared with `timber pr` and anything else using the token, and a
-  rate-limited refresh fails every entry. Refresh Bitbucket repositories no
-  more than once a minute.
+  for each busy branch that fills a page, two per open or draft pull request
+  found (build statuses and mergeability), and one read of the signed-in
+  account when any pull request is found. Bitbucket allows a user about 1,000
+  API requests an hour, shared with `timber pr` and anything else using the
+  token, and a rate-limited refresh fails every entry. Keep a refresh interval
+  of at least one minute, and stretch it so requests per refresh times
+  refreshes per hour stays well under that limit: with ten open pull requests a
+  refresh costs about 23 requests, so refresh no more than once every two
+  minutes.
 
 Other hosts, Bitbucket Data Center and pull request actions are not part of
 this interface. Review comments are read with

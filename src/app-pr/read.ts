@@ -3,14 +3,15 @@ import { knownSecrets, safeAppDiagnostic } from "../app-config/input";
 import { readGithubToken } from "../github/auth";
 import type { GithubRuntime } from "../github/client";
 import { PullRequestLookupFailure, readPullRequests, readPullRequestToken } from "../github/pull-requests";
-import type { PullRequestFailureReason, PullRequestHead, PullRequestSummary } from "../github/pull-requests";
+import type { Mergeable, PullRequestFailureReason, PullRequestHead, PullRequestSummary } from "../github/pull-requests";
 import { pullRequestRepositoryOfRemote } from "../github/repository";
 import type { GithubRepository, PullRequestRepository, RemoteReader } from "../github/repository";
 import { readBitbucketLogin } from "../bitbucket/auth";
 import type { BitbucketRuntime } from "../bitbucket/client";
 import type { BitbucketLogin } from "../bitbucket/credentials";
 import { readBitbucketAccount } from "../bitbucket/account";
-import { openedBy, readBitbucketPullRequests } from "../bitbucket/pull-requests";
+import type { BitbucketRepository } from "../bitbucket/repository";
+import { openedBy, readBitbucketMergeability, readBitbucketPullRequests } from "../bitbucket/pull-requests";
 import type { Branch, RepositoryConfig, RepositoryContext, WorktreeInventory } from "../types";
 
 export interface AppPullRequestEntry {
@@ -104,33 +105,73 @@ export async function lookupBitbucketLogin(runtime: BitbucketRuntime, signal: Ab
   }
 }
 
-/** The account read gets half the time left, at least this much or it is skipped, and at most `mostAccountMs`. */
-const leastAccountMs = 250;
-/** A slow account read never holds back pull requests already read for longer than this. */
-const mostAccountMs = 3_000;
+/** An optional read gets half the time left, at least this much or it is skipped, and at most `mostOptionalMs`. */
+const leastOptionalMs = 250;
+/** A slow optional read never holds back pull requests already read for longer than this. */
+const mostOptionalMs = 3_000;
+
+/**
+ * Half the time left before `deadline`, at most three seconds, so a slow optional read
+ * still leaves the pull requests already read standing; null when too little is left.
+ */
+function optionalBudget(deadline: number): number | null {
+  const left = Math.floor((deadline - Date.now()) / 2);
+  return left < leastOptionalMs ? null : Math.min(left, mostOptionalMs);
+}
 
 /**
  * The signed-in Bitbucket account ID, or null when it cannot be read: the token lacks
  * read:user:bitbucket, Bitbucket refused or did not answer, or too little time is left.
- * It gets half the time left before `deadline`, at most three seconds, so a slow answer
- * still leaves the pull requests already read standing.
  */
 async function optionalBitbucketViewer(runtime: BitbucketRuntime, deadline: number, signal: AbortSignal): Promise<string | null> {
-  const left = Math.floor((deadline - Date.now()) / 2);
-  if (left < leastAccountMs) return null;
-  try { return (await readBitbucketAccount({ ...runtime, timeoutMs: Math.min(left, mostAccountMs) }, signal)).accountId; }
+  const budget = optionalBudget(deadline);
+  if (budget === null) return null;
+  try { return (await readBitbucketAccount({ ...runtime, timeoutMs: budget }, signal)).accountId; }
   catch { return null; }
 }
 
 /**
- * Bitbucket does not say whether the login opened a pull request, so once any is found the
- * signed-in account is read and compared by account ID; null when it cannot be read.
+ * Whether each open or draft pull request merges cleanly, read within one optional budget;
+ * null where nothing was read, so the list's own `unknown` stands.
  */
-async function withBitbucketViewer(found: (PullRequestSummary | null)[], runtime: BitbucketRuntime, deadline: number,
-  signal: AbortSignal): Promise<(PullRequestSummary | null)[]> {
+async function optionalBitbucketMergeability(base: BitbucketRepository, found: readonly (PullRequestSummary | null)[],
+  runtime: BitbucketRuntime, deadline: number, signal: AbortSignal): Promise<(Mergeable | null)[]> {
+  const open = found.flatMap((summary, index) => summary?.state === "open" || summary?.state === "draft" ? [index] : []);
+  const read: (Mergeable | null)[] = found.map(() => null);
+  const budget = open.length === 0 || signal.aborted ? null : optionalBudget(deadline);
+  if (budget === null) return read;
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  signal.addEventListener("abort", stop, { once: true });
+  const timer = setTimeout(stop, budget);
+  const ended = new Promise<void>(resolve => controller.signal.addEventListener("abort", () => resolve(), { once: true }));
+  try {
+    // The race returns at the budget even if a request ignores its abort signal; answers read by then stand.
+    await Promise.race([ended, readBitbucketMergeability(base, open.map(index => found[index]!.number),
+      { ...runtime, timeoutMs: budget }, controller.signal, (at, value) => {
+        if (!controller.signal.aborted) read[open[at]!] = value;
+      })]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+    controller.abort();
+  }
+  return read;
+}
+
+/**
+ * Bitbucket says neither whether the login opened a pull request nor whether it merges
+ * cleanly, so once any is found the signed-in account and each open pull request's Git
+ * check are read side by side, each within its optional budget.
+ */
+async function withBitbucketExtras(base: BitbucketRepository, found: (PullRequestSummary | null)[], runtime: BitbucketRuntime,
+  deadline: number, signal: AbortSignal): Promise<(PullRequestSummary | null)[]> {
   if (found.every(summary => summary === null)) return found;
-  const viewer = await optionalBitbucketViewer(runtime, deadline, signal);
-  return viewer === null ? found : found.map(summary => summary && { ...summary, viewerIsAuthor: openedBy(summary, viewer) });
+  const [viewer, mergeable] = await Promise.all([optionalBitbucketViewer(runtime, deadline, signal),
+    optionalBitbucketMergeability(base, found, runtime, deadline, signal)]);
+  return found.map((summary, index) => summary && { ...summary,
+    ...(viewer === null ? {} : { viewerIsAuthor: openedBy(summary, viewer) }),
+    ...(mergeable[index] ? { mergeable: mergeable[index] } : {}) });
 }
 
 /**
@@ -161,7 +202,8 @@ function failure(error: unknown, signal: AbortSignal, host: string): PullRequest
 /**
  * One read-only answer for every worktree in the repository containing `cwd`.
  * Never prompts, writes, fetches or changes a ref. On Bitbucket the signed-in account is
- * read once, only when a pull request was found. No host is contacted and no login
+ * read once, only when a pull request was found, and each open or draft pull request's
+ * mergeability once. No host is contacted and no login
  * read when the selected remote is on neither github.com nor bitbucket.org, or no
  * worktree has a branch.
  */
@@ -218,7 +260,8 @@ export async function readAppPullRequests(cwd: string, services: AppPullRequestS
       const login = await lookupBitbucketLogin(services.bitbucket, signal);
       read.push(login.token, login.email);
       const signedIn: BitbucketRuntime = { ...services.bitbucket, login: async () => login };
-      answers = await withBitbucketViewer(await readBitbucketPullRequests({ owner: base.owner, name: base.name },
+      const bitbucket: BitbucketRepository = { owner: base.owner, name: base.name };
+      answers = await withBitbucketExtras(bitbucket, await readBitbucketPullRequests(bitbucket,
         unique.map(head => ({ repository: { owner: head.owner, name: head.name }, branch: head.branch })), signedIn, signal),
       signedIn, deadline, signal);
     }

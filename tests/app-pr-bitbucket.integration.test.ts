@@ -39,13 +39,18 @@ function pr(id: number, branch: string, extra: Record<string, unknown> = {}, sou
 }
 
 const status = (name: string, state: string, url: string | null = null) => ({ type: "build", key: `key-${name}`, name, state, url });
+/** Bitbucket's Git check, as the mergeability checks list gives it; `reason` only when PASSED or FAILED. */
+const gitCheck = (status: string, reason?: string) => ({ type: "git_mergeability_check", status, required: true,
+  blocking: status === "FAILED", ...(reason === undefined ? {} : { reason }) });
+const stateCheck = { type: "pullrequest_state_check", status: "PASSED", required: true, blocking: false };
 
 /**
  * Real Git reads; Bitbucket answers every list request with all of `pulls`, ignoring the
- * query, so the reader's own filtering is what is tested. Statuses come from `statuses` by id.
+ * query, so the reader's own filtering is what is tested. Statuses come from `statuses` by id,
+ * and mergeability checks from `checks` by id (a number answers that status), clean by default.
  */
 function services(seen: Seen, pulls: unknown[], statuses: Record<number, unknown[]> = {},
-  overrides: Partial<BitbucketRuntime> = {}): AppPullRequestServices {
+  overrides: Partial<BitbucketRuntime> = {}, checks: Record<number, unknown[] | number> = {}): AppPullRequestServices {
   return {
     discoverRepository: cwd => discoverRepository(cwd),
     loadConfig: repository => loadRepositoryConfig(repository),
@@ -70,6 +75,11 @@ function services(seen: Seen, pulls: unknown[], statuses: Record<number, unknown
         if (route === "/2.0/user") return Response.json({ account_id: viewer, display_name: "Dev" });
         const match = /^\/2\.0\/repositories\/acme\/widgets\/pullrequests\/(\d+)\/statuses$/u.exec(route);
         if (match) return Response.json({ pagelen: 100, values: statuses[Number(match[1])] ?? [] });
+        const mergeability = /^\/2\.0\/repositories\/acme\/widgets\/pullrequests\/(\d+)\/mergeability\/checks$/u.exec(route);
+        if (mergeability) {
+          const answer = checks[Number(mergeability[1])] ?? [stateCheck, gitCheck("PASSED", "clean")];
+          return typeof answer === "number" ? new Response(`refused ${token}`, { status: answer }) : Response.json({ size: answer.length, values: answer });
+        }
         expect(route).toBe("/2.0/repositories/acme/widgets/pullrequests");
         return Response.json({ pagelen: 50, values: pulls });
       },
@@ -125,7 +135,7 @@ test("a bitbucket.org remote is read from Bitbucket with state, checks, review a
         status("deploy", "STOPPED", "javascript:alert(1)"), status("e2e", "FAILED")],
       2: [status("test", "SUCCESSFUL")],
       3: [status("test", "FAILED")],
-    }));
+    }, {}, { 1: [stateCheck, gitCheck("FAILED", "conflicts")] }));
     expect(await snapshot(directory, paths)).toBe(before);
     expect(record.diagnostic).toBeNull();
     expect(record.pullRequestRepository).toEqual({ host: "bitbucket", owner: "acme", name: "widgets" });
@@ -136,7 +146,7 @@ test("a bitbucket.org remote is read from Bitbucket with state, checks, review a
       reason: null, diagnostic: null, pullRequest: { number: 1, url: "https://bitbucket.org/acme/widgets/pull-requests/1",
         title: "Change 1", state: "open", baseBranch: "trunk", description: "Body 1", review: "approved", reviewersComplete: true,
         // An author whose account is gone is not the signed-in account.
-        author: null, viewerIsAuthor: false, headCommit: "f6ff5828963e",
+        author: null, viewerIsAuthor: false, headCommit: "f6ff5828963e", mergeable: "conflicting",
         checks: { summary: "failing", runs: [
           { name: "test", status: "passing", url: "https://ci.example.invalid/1" },
           { name: "lint", status: "pending", url: null },
@@ -151,12 +161,12 @@ test("a bitbucket.org remote is read from Bitbucket with state, checks, review a
           { kind: "user", name: "Mallory", state: "commented", url: null },
         ] } });
     expect(byBranch["feature/draft"]!.pullRequest).toMatchObject({ number: 2, state: "draft", description: "From summary",
-      review: "none", reviewers: [], reviewersComplete: true, checks: { summary: "passing" } });
+      review: "none", reviewers: [], reviewersComplete: true, checks: { summary: "passing" }, mergeable: "mergeable" });
     // Build statuses are read only for open and draft pull requests.
     expect(byBranch["feature/merged"]!.pullRequest).toMatchObject({ number: 3, state: "merged", review: "changes-requested",
-      reviewers: [{ name: "Bob", state: "changes-requested" }], checks: { summary: "none", runs: [] } });
-    expect(byBranch["feature/declined"]!.pullRequest).toMatchObject({ number: 4, state: "closed" });
-    expect(byBranch["feature/superseded"]!.pullRequest).toMatchObject({ number: 5, state: "closed" });
+      reviewers: [{ name: "Bob", state: "changes-requested" }], checks: { summary: "none", runs: [] }, mergeable: null });
+    expect(byBranch["feature/declined"]!.pullRequest).toMatchObject({ number: 4, state: "closed", mergeable: null });
+    expect(byBranch["feature/superseded"]!.pullRequest).toMatchObject({ number: 5, state: "closed", mergeable: null });
     expect(byBranch["feature/none"]).toMatchObject({ outcome: "none", pullRequest: null, reason: null });
     expect(byBranch["(detached)"]).toMatchObject({ branch: null, outcome: "none" });
     expect(record.worktrees[0]).toMatchObject({ branch: "trunk", outcome: "none" });
@@ -185,7 +195,86 @@ test("a bitbucket.org remote is read from Bitbucket with state, checks, review a
       '(state = "MERGED" OR state = "DECLINED" OR state = "SUPERSEDED")', '(state = "OPEN")']);
     expect(seen.urls.filter(url => url.pathname.endsWith("/statuses")).map(url => url.pathname).sort()).toEqual([
       "/2.0/repositories/acme/widgets/pullrequests/1/statuses", "/2.0/repositories/acme/widgets/pullrequests/2/statuses"]);
+    // Mergeability too, once per open or draft pull request, skipping the costly ancestry check.
+    const mergeability = seen.urls.filter(url => url.pathname.endsWith("/mergeability/checks"));
+    expect(mergeability.map(url => url.pathname).sort()).toEqual([
+      "/2.0/repositories/acme/widgets/pullrequests/1/mergeability/checks", "/2.0/repositories/acme/widgets/pullrequests/2/mergeability/checks"]);
+    for (const url of mergeability) expect([...url.searchParams]).toEqual([["q", 'check.kind!="maximum_commits_behind"']]);
     expect(JSON.stringify(record)).not.toContain(token);
+  });
+});
+
+test("mergeable is read from Bitbucket's Git check; anything it cannot settle, or a failed read, is unknown", async () => {
+  await withRepository(async (primary, directory) => {
+    await git(primary, "remote", "add", "origin", "https://bitbucket.org/acme/widgets.git");
+    const answers: [string, unknown[] | number, string][] = [
+      ["clean", [gitCheck("PASSED", "clean")], "mergeable"],
+      ["conflicts", [stateCheck, gitCheck("FAILED", "conflicts")], "conflicting"],
+      ["impossible", [gitCheck("FAILED", "merge_impossible")], "unknown"],
+      ["timed-out", [gitCheck("UNKNOWN")], "unknown"],
+      ["pending", [gitCheck("PENDING")], "unknown"],
+      // A queued pull request has no Git check; a blocking state check is not a conflict.
+      ["queued", [{ ...stateCheck, status: "FAILED", blocking: true }], "unknown"],
+      ["odd", [{ type: "git_mergeability_check" }, gitCheck("PASSED", "clean")], "mergeable"],
+      ["custom-failed", 500, "unknown"],
+      ["denied", 403, "unknown"],
+    ];
+    const branches = answers.map(([name]) => name);
+    for (const branch of branches) await git(primary, "worktree", "add", "-b", branch, join(directory, branch));
+    const seen = fresh();
+    const record = await readAppPullRequests(primary, services(seen, branches.map((branch, index) => pr(index + 1, branch)), {}, {},
+      Object.fromEntries(answers.map(([, answer], index) => [index + 1, answer]))));
+    expect(record.diagnostic).toBeNull();
+    for (const [index, [branch, , mergeable]] of answers.entries()) {
+      expect({ branch, entry: record.worktrees.find(item => item.branch === branch) }).toMatchObject(
+        { branch, entry: { outcome: "found", pullRequest: { number: index + 1, mergeable } } });
+    }
+    expect(seen.urls.filter(url => url.pathname.endsWith("/mergeability/checks"))).toHaveLength(answers.length);
+    expect(JSON.stringify(record)).not.toContain(token);
+  });
+});
+
+test("a rate-limited mergeability read stops the rest, and a slow one leaves the pull requests standing", async () => {
+  await withRepository(async (primary, directory) => {
+    await git(primary, "remote", "add", "origin", "https://bitbucket.org/acme/widgets.git");
+    const branches = Array.from({ length: 8 }, (_, index) => `b${index + 1}`);
+    for (const branch of branches) await git(primary, "worktree", "add", "-b", branch, join(directory, branch));
+    const pulls = branches.map((branch, index) => pr(index + 1, branch));
+    const seen = fresh();
+    const limited = await readAppPullRequests(primary, services(seen, pulls, {}, {},
+      Object.fromEntries(branches.map((_, index) => [index + 1, 429]))));
+    expect(limited.worktrees.filter(item => item.branch?.startsWith("b")).map(item => [item.outcome, item.pullRequest?.mergeable]))
+      .toEqual(branches.map(() => ["found", "unknown"]));
+    // Four run at once; after the first answer limits the rate, no more are asked.
+    expect(seen.urls.filter(url => url.pathname.endsWith("/mergeability/checks")).length).toBeLessThanOrEqual(4);
+
+    const slowSeen = fresh();
+    const plain = services(slowSeen, pulls);
+    const slow = await readAppPullRequests(primary, { ...plain, bitbucket: { ...plain.bitbucket, timeoutMs: 2_000,
+      fetch: async (url, init) => url.includes("/mergeability/checks") && !url.includes("/pullrequests/1/")
+        ? (slowSeen.urls.push(new URL(url)), new Promise<Response>(() => {})) : plain.bitbucket.fetch(url, init) } });
+    // Half the time left, so the shared limit is never reached; the one answered before that stands.
+    expect(slow.worktrees.filter(item => item.branch?.startsWith("b")).map(item => [item.outcome, item.pullRequest?.mergeable]))
+      .toEqual(branches.map((_, index) => ["found", index === 0 ? "mergeable" : "unknown"]));
+    // Four at a time: the four still hanging when the budget ends hold back the last three, which are never asked.
+    expect(slowSeen.urls.filter(url => url.pathname.endsWith("/mergeability/checks")).map(url => url.pathname.split("/")[6]).sort())
+      .toEqual(["1", "2", "3", "4", "5"]);
+  });
+});
+
+test("mergeability is not asked for when too little of the time limit is left", async () => {
+  await withRepository(async primary => {
+    await git(primary, "remote", "add", "origin", "https://bitbucket.org/acme/widgets.git");
+    const seen = fresh();
+    const plain = services(seen, [pr(1, "trunk")]);
+    // The open list takes most of the time limit, leaving too little for mergeability.
+    const record = await readAppPullRequests(primary, { ...plain, bitbucket: { ...plain.bitbucket, timeoutMs: 2_000,
+      fetch: async (url, init) => {
+        if (new URL(url).searchParams.get("q")?.includes("OPEN")) await new Promise(resolve => setTimeout(resolve, 1_700));
+        return plain.bitbucket.fetch(url, init);
+      } } });
+    expect(record.worktrees[0]).toMatchObject({ outcome: "found", pullRequest: { number: 1, state: "open", mergeable: "unknown" } });
+    expect(seen.urls.filter(url => url.pathname.endsWith("/mergeability/checks"))).toHaveLength(0);
   });
 });
 
@@ -269,8 +358,10 @@ test("the signed-in account is not asked for when too little of the time limit i
         if (new URL(url).searchParams.get("q")?.includes("MERGED")) await new Promise(resolve => setTimeout(resolve, 1_700));
         return plain.bitbucket.fetch(url, init);
       } } });
-    expect(record.worktrees[0]).toMatchObject({ outcome: "found", pullRequest: { number: 1, author: viewer, viewerIsAuthor: null } });
+    expect(record.worktrees[0]).toMatchObject({ outcome: "found", pullRequest: { number: 1, author: viewer, viewerIsAuthor: null, mergeable: null } });
     expect(seen.urls.filter(url => url.pathname === "/2.0/user")).toHaveLength(0);
+    // A merged pull request never needs its mergeability.
+    expect(seen.urls.filter(url => url.pathname.endsWith("/mergeability/checks"))).toHaveLength(0);
   });
 });
 
