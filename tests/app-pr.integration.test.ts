@@ -81,7 +81,7 @@ test("open, draft, merged and closed pull requests report state, checks and revi
         { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SKIPPED", detailsUrl: null },
         { __typename: "StatusContext", context: "ci/legacy", state: "SUCCESS", targetUrl: "https://example.invalid/2" },
       ]) })],
-      "feature/draft": [pr(2, "feature/draft", { isDraft: true, reviewDecision: "REVIEW_REQUIRED", ...rollup("PENDING", [
+      "feature/draft": [pr(2, "feature/draft", { isDraft: true, mergeable: "CONFLICTING", reviewDecision: "REVIEW_REQUIRED", ...rollup("PENDING", [
         { __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: null, detailsUrl: "https://example.invalid/3" },
       ]) })],
       "feature/merged": [pr(3, "feature/merged", { state: "MERGED", reviewDecision: "APPROVED", ...rollup("SUCCESS", []) })],
@@ -103,24 +103,40 @@ test("open, draft, merged and closed pull requests report state, checks and revi
     expect(byBranch["feature/open"]).toEqual({ path: paths[1]!, branch: "feature/open", isPrimary: false, outcome: "found",
       reason: null, diagnostic: null, pullRequest: { number: 1, url: "https://github.com/acme/widgets/pull/1", title: "Change 1",
         state: "open", baseBranch: "trunk", review: "approved", reviewers: [], reviewersComplete: true, description: "Body 1",
-        author: "alice", viewerIsAuthor: false, headCommit: "0".repeat(40), checks: { summary: "passing", runs: [
+        author: "alice", viewerIsAuthor: false, headCommit: "0".repeat(40), mergeable: "mergeable", checks: { summary: "passing", runs: [
           { name: "test", status: "passing", url: "https://example.invalid/1" },
           { name: "lint", status: "skipped", url: null },
           { name: "ci/legacy", status: "passing", url: "https://example.invalid/2" },
         ] } } });
-    expect(byBranch["feature/draft"]!.pullRequest).toMatchObject({ number: 2, state: "draft", review: "review-required",
+    expect(byBranch["feature/draft"]!.pullRequest).toMatchObject({ number: 2, state: "draft", review: "review-required", mergeable: "conflicting",
       checks: { summary: "pending", runs: [{ name: "test", status: "pending", url: "https://example.invalid/3" }] } });
-    expect(byBranch["feature/merged"]!.pullRequest).toMatchObject({ number: 3, state: "merged", review: "approved", checks: { summary: "passing", runs: [] } });
-    expect(byBranch["feature/closed"]!.pullRequest).toMatchObject({ number: 4, state: "closed", review: "changes-requested",
+    expect(byBranch["feature/merged"]!.pullRequest).toMatchObject({ number: 3, state: "merged", review: "approved", mergeable: null, checks: { summary: "passing", runs: [] } });
+    expect(byBranch["feature/closed"]!.pullRequest).toMatchObject({ number: 4, state: "closed", review: "changes-requested", mergeable: null,
       checks: { summary: "failing", runs: [{ name: "test", status: "failing", url: null }, { name: "ci/legacy", status: "failing", url: null }] } });
     expect(byBranch["feature/none"]).toMatchObject({ outcome: "none", pullRequest: null, reason: null, diagnostic: null });
     expect(byBranch["(detached)"]).toMatchObject({ branch: null, outcome: "none" });
     // One request covers every branch; names travel as variables, never in the query text.
     expect(seen.requests).toHaveLength(1);
     expect(seen.requests[0]!.query).not.toContain("feature/");
+    expect(seen.requests[0]!.query).toContain(" mergeable");
     expect(Object.values(seen.requests[0]!.variables).sort()).toEqual(
       ["acme", "feature/closed", "feature/draft", "feature/merged", "feature/none", "feature/open", "trunk", "widgets"]);
     expect(JSON.stringify(record)).not.toContain(token);
+  });
+});
+
+test("mergeable is unknown while GitHub is still working it out, and for a value Timber does not know", async () => {
+  await withWorktrees(async ({ paths }) => {
+    const seen: Seen = { requests: [], tokenReads: 0 };
+    const record = await readAppPullRequests(paths[1]!, services(seen, {
+      "feature/open": [pr(1, "feature/open", { mergeable: "UNKNOWN" })],
+      "feature/draft": [pr(2, "feature/draft", { isDraft: true, mergeable: "SOMETHING_NEW" })],
+    }));
+    const byBranch = Object.fromEntries(record.worktrees.map(entry => [entry.branch ?? "(detached)", entry]));
+    expect(byBranch["feature/open"]!.pullRequest).toMatchObject({ state: "open", mergeable: "unknown" });
+    expect(byBranch["feature/draft"]!.pullRequest).toMatchObject({ state: "draft", mergeable: "unknown" });
+    // The field rides in the one existing query: no request per pull request.
+    expect(seen.requests).toHaveLength(1);
   });
 });
 

@@ -3,7 +3,7 @@ import { apiRoute, bitbucketRequest, type BitbucketRuntime } from "./client";
 import { fullName, path, quoted, sameName } from "./pulls";
 import type { BitbucketRepository } from "./repository";
 import { PullRequestLookupFailure } from "../github/pull-requests";
-import type { ChecksSummary, CheckStatus, PullRequestCheck, PullRequestSummary, ReviewDecision } from "../github/pull-requests";
+import type { ChecksSummary, CheckStatus, Mergeable, PullRequestCheck, PullRequestSummary, ReviewDecision } from "../github/pull-requests";
 import type { PullRequestReviewer } from "../github/reviewers";
 
 /** A branch as Bitbucket names it: the repository that holds it and its name there. */
@@ -14,8 +14,8 @@ const chunkSize = 20;
 /** Pull requests per list page; Bitbucket's largest page for pull requests. */
 const pullRequestsPerPage = 50;
 const statusesPerPullRequest = 100;
-/** Requests for build statuses running at once. */
-const statusConcurrency = 4;
+/** Per pull request reads (build statuses, or mergeability) running at once. */
+const perPullRequestConcurrency = 4;
 const closedStates = ["MERGED", "DECLINED", "SUPERSEDED"] as const;
 
 const invalid = () => new PullRequestLookupFailure("failed", "Bitbucket returned an invalid response.");
@@ -66,6 +66,10 @@ const statusSchema = z.object({
   url: z.string().nullable().optional(),
 });
 const statusPageSchema = z.object({ values: z.array(z.unknown()) });
+
+/** Kept loose: each check is read on its own, so an unfamiliar one leaves the Git check readable. */
+const mergeabilityPageSchema = z.object({ values: z.array(z.unknown()) });
+const gitCheckSchema = z.object({ type: z.literal("git_mergeability_check"), status: z.string(), reason: z.string().optional() });
 
 /**
  * The head commit as Bitbucket names it, often abbreviated to 12 characters; null unless
@@ -227,13 +231,17 @@ function reviewers(node: PullRequestNode): { reviewers: PullRequestReviewer[]; r
   return { reviewers: listed, reviewersComplete: complete, review };
 }
 
+const stateOf = (node: PullRequestNode): PullRequestSummary["state"] =>
+  node.state === "OPEN" ? (node.draft === true ? "draft" : "open") : node.state === "MERGED" ? "merged" : "closed";
+
 function summary(base: BitbucketRepository, node: PullRequestNode, read: PullRequestSummary["checks"]): PullRequestSummary {
   const { reviewers: listed, reviewersComplete, review } = reviewers(node);
+  const state = stateOf(node);
   return {
     number: node.id,
     url: browseUrl(base, node.id),
     title: node.title,
-    state: node.state === "OPEN" ? (node.draft === true ? "draft" : "open") : node.state === "MERGED" ? "merged" : "closed",
+    state,
     baseBranch: node.destination.branch.name,
     checks: read, review, reviewers: listed, reviewersComplete,
     description: node.description ?? node.summary?.raw ?? "",
@@ -241,6 +249,8 @@ function summary(base: BitbucketRepository, node: PullRequestNode, read: PullReq
     // Bitbucket does not say; callers that read the signed-in account compare it with openedBy().
     viewerIsAuthor: null,
     headCommit: headCommit(node),
+    // Bitbucket's list does not say; app callers read it with readBitbucketMergeability().
+    mergeable: state === "open" || state === "draft" ? "unknown" : null,
   };
 }
 
@@ -296,6 +306,49 @@ async function inBatches<T, R>(items: readonly T[], size: number, run: (item: T)
   return results;
 }
 
+/** A rate limit ends the mergeability reads still waiting, since each one would only spend it further. */
+class RateLimited extends Error {}
+
+/**
+ * Bitbucket's Git check for one pull request: PASSED and clean is mergeable, FAILED with
+ * conflicts is conflicting, and anything else, such as a check that timed out, was skipped
+ * or is missing for a queued pull request, is unknown. Other checks are not merge conflicts.
+ */
+async function mergeability(base: BitbucketRepository, id: number, runtime: BitbucketRuntime, signal: AbortSignal): Promise<Mergeable> {
+  // Skips the bounded ancestry check, the one other check Bitbucket names as costly.
+  // Written exactly as Bitbucket documents it: any other filter is refused with 400.
+  const query = new URLSearchParams({ q: 'check.kind!="maximum_commits_behind"' });
+  const page = await bitbucketRequest(`${path(base)}/pullrequests/${id}/mergeability/checks?${query}`, runtime,
+    body => parsed(mergeabilityPageSchema, body), {
+      timeout: "Bitbucket did not answer the mergeability check in time.", malformed: invalid, signal,
+      rejected: code => code === 429 ? new RateLimited() : rejected(code),
+    });
+  for (const value of page.values) {
+    const check = gitCheckSchema.safeParse(value);
+    if (!check.success) continue;
+    if (check.data.status === "PASSED" && check.data.reason === "clean") return "mergeable";
+    if (check.data.status === "FAILED" && check.data.reason === "conflicts") return "conflicting";
+    return "unknown";
+  }
+  return "unknown";
+}
+
+/**
+ * Whether each open pull request merges into its destination without conflicts, one
+ * request per pull request, four at a time; `answer` gets each one as it is read, by its
+ * index in `ids`. Never fails: a read that fails or is cut off by `signal` is unknown,
+ * and after a rate limit the rest are not asked.
+ */
+export async function readBitbucketMergeability(base: BitbucketRepository, ids: readonly number[], runtime: BitbucketRuntime,
+  signal: AbortSignal, answer: (index: number, value: Mergeable) => void): Promise<void> {
+  let limited = false;
+  await inBatches(ids.map((id, index) => ({ id, index })), perPullRequestConcurrency, async ({ id, index }) => {
+    if (limited || signal.aborted) return;
+    try { answer(index, await mergeability(base, id, runtime, signal)); }
+    catch (error) { if (error instanceof RateLimited) limited = true; }
+  });
+}
+
 /**
  * Reads the pull request for each head branch from one bitbucket.org repository.
  * Per 20 branches one request lists open pull requests, then one lists the merged,
@@ -310,6 +363,6 @@ export async function readBitbucketPullRequests(base: BitbucketRepository, heads
   for (let index = 0; index < heads.length; index += chunkSize) chunks.push(heads.slice(index, index + chunkSize));
   const chosen = (await Promise.all(chunks.map(chunk => choose(base, chunk, runtime, signal)))).flat();
   const none: PullRequestSummary["checks"] = { summary: "none", runs: [] };
-  return inBatches(chosen, statusConcurrency, async node => node === null ? null
+  return inBatches(chosen, perPullRequestConcurrency, async node => node === null ? null
     : summary(base, node, node.state === "OPEN" ? await checks(base, node.id, runtime, signal) : none));
 }
