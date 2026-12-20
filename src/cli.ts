@@ -91,7 +91,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
 
   resultOptions(workflowOptions(agentOptions(editorOptions(program.command("new <branch...>")))))
     .description("Create a worktree from a branch, sentence, or default tracker issue; explicit github:<number>, linear:<KEY>, jira:<KEY> and named workflows are supported")
-    .option("--base <ref>", "Override the configured base branch, or start from a full commit hash")
+    .option("--base <ref>", "Override the configured base branch, or start from a tag or full commit hash; a remote branch is fetched first")
     .option("--branch <name>", "Use this branch name for an issue selector instead of generating one; must start with the issue ID, for example GH-12- or ENG-42-")
     .option("--remote <name>", "Select the GitHub issue remote only; does not change --base")
     .option("-c", "Allow a closed or completed GitHub, Linear, or Jira issue; does not reopen it")
@@ -128,7 +128,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--no-setup", "Skip post_create hooks even when this creates the worktree")
     .option("--issue <selector>", "Link a tracker issue (github:<number>, jira:<KEY>, linear:<KEY>) to the worktree")
     .option("--replace-issue", "Replace a different existing issue link instead of refusing; requires --issue")
-    .addHelpText("after", "\nWhen open creates a worktree for an existing branch, it saves --base, or the base timber new would use by default.\nThe base is checked offline, like timber new --base. Without --base, a default that cannot be resolved,\nor that is the branch itself, saves no base and prints a warning. Opening an existing worktree never changes\nits base and refuses --base; change it with timber base --set <ref>.")
+    .addHelpText("after", "\nWhen open creates a worktree for an existing branch, it saves --base, or the base timber new would use by default.\nThe base is checked offline: unlike timber new --base, a remote branch is not fetched. Without --base, a default that cannot be resolved,\nor that is the branch itself, saves no base and prints a warning. Opening an existing worktree never changes\nits base and refuses --base; change it with timber base --set <ref>.")
     .on("option:setup", () => { setupChoices.add("enable"); })
     .on("option:no-setup", () => { setupChoices.add("disable"); })
     .hook("preAction", command => {
@@ -156,7 +156,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
 
   program.command("rebase <branch-or-worktree>")
     .description("Rebase an existing worktree onto its saved base; leave conflicts for manual resolution, or --resolve with your assistant")
-    .option("--base <ref>", "Override and remember the base (remote/branch, plain remote branch, refs/heads/local-branch, or full commit hash)")
+    .option("--base <ref>", "Override and remember the base (remote/branch, plain remote branch, refs/heads/local-branch, tag, or full commit hash)")
     .option("--resolve", "Ask the configured [agent] to resolve conflicts; attaches to an already-paused rebase")
     .option("--resolve-note <text>", "Extra instructions for the assistant in this run (requires --resolve)")
     .option("--result-file <path>", "Write an experimental v1 JSON outcome to a new file")
@@ -176,10 +176,10 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
 
   program.command("base <branch-or-worktree>")
     .description("Set or clear a worktree's saved base without rebasing; changes only Timber's metadata")
-    .option("--set <ref>", "Save this base (remote/branch, plain remote branch, refs/heads/local-branch, or full commit hash)")
+    .option("--set <ref>", "Save this base (remote/branch, plain remote branch, refs/heads/local-branch, tag, or full commit hash)")
     .option("--clear", "Remove the saved base")
     .option("--result-file <path>", "Write an experimental v1 JSON outcome to a new file")
-    .addHelpText("after", "\nAccepts the same base forms and checks as rebase --base. Remote bases are checked against the\nlive remote without fetching, so they need network access; refs/heads/... and commit bases are checked\noffline. Abbreviated commit hashes are refused.\nNever touches the branch, the index or files, and never prompts. Ambiguous input is refused.")
+    .addHelpText("after", "\nAccepts the same base forms and checks as rebase --base. Remote bases are checked against the\nlive remote without fetching, so they need network access; refs/heads/..., tags and commit bases are checked\noffline. A tag is saved as its commit. Abbreviated commit hashes are refused.\nNever touches the branch, the index or files, and never prompts. Ambiguous input is refused.")
     .hook("preAction", command => {
       const chosen = command.opts<{ set?: string; clear?: boolean }>();
       if ((chosen.set === undefined) === (chosen.clear !== true)) command.error("Use exactly one of --set <ref> or --clear.");
@@ -616,7 +616,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .action(async options => reviewRun((module, services) => module.runReviewDelete(options, context, services)));
 
   program.command("done <branch-or-worktree>")
-    .option("--base <ref>", "Verify integration against this base or full commit hash instead of the saved/configured/default branch")
+    .option("--base <ref>", "Verify integration against this base, tag or full commit hash instead of the saved/configured/default branch")
     .description("Remove a linked worktree and its local branch; discard ignored files by default")
     .option(
       "--keep-branch",

@@ -40,8 +40,8 @@ The branch input is one of:
 
 Useful options:
 
-- `--base <ref>`: start from this branch, or a full commit hash, instead of the
-  configured base.
+- `--base <ref>`: start from this branch, a tag, or a full commit hash, instead
+  of the configured base. A remote branch is fetched first.
 - `--branch <name>`: with an issue selector, use this branch name. It must
   start with the issue ID and a hyphen, such as `GH-12-` or `ENG-42-`.
 - `-c`: allow a closed issue. It does not reopen it.
@@ -74,7 +74,7 @@ without a terminal print the candidates; pick one and run again with its exact
 name. `--issue <selector>` links an issue to the worktree. `--setup` reruns the
 setup hooks; `--no-setup` skips them when `open` creates the worktree.
 When `open` creates a worktree it saves a base: `--base <ref>` (same forms as
-`new --base`) or the default `new` would use. If no default is found it warns and
+`new --base`, but a remote branch is not fetched) or the default `new` would use. If no default is found it warns and
 saves none. `--base` is refused for a worktree that already exists; use
 `timber base --set <ref> -- <path>` there.
 

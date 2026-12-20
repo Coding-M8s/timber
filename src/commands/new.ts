@@ -160,7 +160,7 @@ export function createNewHandler(services: NewServices): CommandHandlers["new"] 
     const canHostAgent = context.interactive === true
       || editorOwnsTerminals(selectedEditor);
     const agentCommand = resolveWorkflowAgent(config, workflow, options.agent, canHostAgent, true);
-    const base = await services.resolveBase(repository, config, options.base);
+    const base = await services.resolveBase(repository, config, options.base, { fetchRemote: true });
     const jiraConfig = config.jira;
     let ticket: { key: string; title: string; url: string; assignees?: readonly TrackerUser[] } | undefined;
     let target: AssignTarget | undefined;

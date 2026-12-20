@@ -13,7 +13,7 @@ import { inspectWorktree, listWorktreeInventory } from "./worktrees";
 import { gitOperation } from "./operations";
 import { readBaseAssociation, writeBaseAssociation } from "./base-metadata";
 import { resolveOpenTarget } from "./open-target";
-import { isFullCommitHash, refuseAbbreviatedHash, verifyCommitBase } from "./commit-base";
+import { isFullCommitHash, refuseAbbreviatedHash, resolveTagBase, verifyCommitBase } from "./commit-base";
 import { gitCommand } from "../platform/git-command";
 
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
@@ -166,6 +166,7 @@ export function isOperationFailure(error: unknown): boolean {
 /**
  * Validate an explicit base with the same forms and checks as `rebase --base`, without fetching:
  * a full commit hash must name an existing commit, and an abbreviated one naming no branch is refused;
+ * a tag is peeled to its commit (see resolveTagBase);
  * refs/heads/<branch> must be a direct existing local branch other than `targetBranch`;
  * other forms must name a live branch on the configured, sole or named remote.
  */
@@ -178,6 +179,8 @@ export async function selectBaseRef(
     return { ref: commit, commit, local: true };
   }
   await refuseAbbreviatedHash(cwd, input, wording.flag);
+  const tag = await resolveTagBase(cwd, input, repository.remotes, wording.flag);
+  if (tag !== null) return { ref: tag, commit: tag, local: true };
   if (input.startsWith("refs/heads/")) {
     if (targetBranch !== null && input === `refs/heads/${targetBranch}`) {
       throw new Error(`Cannot use the worktree's own branch as its base; select another branch with ${wording.flag}.`);
@@ -283,9 +286,14 @@ async function rebaseSelected(
   if (association.kind === "invalid" && (association.reason !== "stale" || explicitBase === undefined)) {
     throw new Error("Cannot read saved base association; inspect the worktree's private Git metadata, then select a replacement with --base <ref>.");
   }
-  const input = explicitBase
+  let tag: string | null = null;
+  if (explicitBase !== undefined && !isFullCommitHash(explicitBase)) {
+    await refuseAbbreviatedHash(selected.path, explicitBase, "--base");
+    // A tag is pinned to its commit, so it rebases and saves like a commit base.
+    tag = await resolveTagBase(selected.path, explicitBase, repository.remotes, "--base");
+  }
+  const input = tag ?? explicitBase
     ?? (association.kind === "assigned" ? association.ref : association.kind === "commit" ? association.commit : undefined);
-  if (explicitBase !== undefined) await refuseAbbreviatedHash(selected.path, explicitBase, "--base");
   const pinned = input !== undefined && isFullCommitHash(input);
   const localRef = input?.startsWith("refs/heads/") ? input : null;
   if (localRef === `refs/heads/${selected.branch}`) throw new Error("Cannot use the target branch itself as its rebase base; select another branch with --base.");

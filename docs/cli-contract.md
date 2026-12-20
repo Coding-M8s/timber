@@ -24,7 +24,7 @@ to describe Linux, including Orca and POSIX process-group behavior.
 4. `open <input>` resolves an existing worktree, exact local branch, then exact remote branch. An explicit remote such as `origin/feature/foo` selects that remote. When cached refs cannot identify one local target, `open` discovers live remote heads without changing refs, respecting the explicit/configured remote or checking all remotes. Discovery failure blocks materialization; existing local targets remain offline. A worktree `open` creates saves a base; see [Saved worktree bases](#saved-worktree-bases-79).
 5. A ticket prefix such as `ENG-834` may match branch names on a delimiter boundary. Multiple matches must include every distinct candidate in one chooser when interactive; mark candidates that require manual selection, and do not mutate if one is selected. Without a chooser, show at most five sorted candidates and the total, with exact manual-selection guidance. Do not use arbitrary substring matching. The shared `open`/`done` chooser is available only when stdin and stdout are TTYs and `CI` is unset or equals `false` case-insensitively. It starts with five options and shows all matches only after an explicit warning and confirmation. Cancelling prints `Cancelled.` to stdout, exits successfully, and makes no Git, hook, or editor changes.
 6. Refresh the selected remote before creating from a remote branch. An existing local worktree can open offline. A failed remote refresh must not be reported as success. `new` contacts the eligible remotes (the configured remote, else every remote) with a bounded, non-prompting `git ls-remote`, so in a repository with remotes it needs network access; repositories without remotes stay offline.
-7. Base selection: `--base`, repository/global config, configured remote's default branch, then an unambiguous existing `main` or `master`. Never guess if resolution is ambiguous. `done` selects its integration target from `--base`, then the worktree's saved base, then repository/global config and existing default discovery. `done --base <ref>` selects an invocation-local integration target using the existing branch/ref resolver; it never writes TOML or changes a local branch tip. An explicit missing, invalid, ambiguous, or target-local-branch base fails before hooks or removal, even with verified publication or `--keep-branch`. Revalidate the same selected ref/commit before removal and branch deletion. An absent saved association preserves configured/default-base and live-publication behavior. A missing saved ref fails without fallback, even with verified publication or `--keep-branch`. Malformed/unreadable metadata blocks cleanup; stale identity metadata requires an explicit replacement. Cleanup never rewrites the saved association. Re-read the association before removal and retain its selected input for base revalidation after Git removes the metadata. No automatic parent-branch inference. Before cleanup, automatically refresh a selected remote base (explicit, saved, configured or default); explicitly selected local bases remain local. Fetch only its exact remote branch without tags, pruning, submodule recursion or destination ref, verify FETCH_HEAD against its live advertisement, then conditionally update only the selected direct remote-tracking ref without following symbolic refs. Discovery/fetch failure, a moved advertised tip or concurrent cached-ref change stops before hooks/removal with no cached fallback. Re-read worktree identity, status and the selected base after refresh; changing base selection also stops. Fetch metadata and the selected remote-tracking ref may change even if subsequent safety checks refuse cleanup. Read-only inspection does not fetch.
+7. Base selection: `--base`, repository/global config, configured remote's default branch, then an unambiguous existing `main` or `master`. Never guess if resolution is ambiguous. `--base` also takes a tag or a full commit hash; see [Tag bases](#tag-bases-337) and [Commit bases](#commit-bases-187). `new --base` fetches a remote branch before resolving it (#337): a remote-qualified `<remote>/<branch>` or `refs/remotes/<remote>/<branch>`, fetched even when it was never fetched before, and a plain name that resolves to a remote-tracking branch. It fetches only that branch, without tags or pruning, into its remote-tracking ref, noninteractively with a 10 second limit, before the issue lookup, prompts and creation. A fetch failure, including a branch the remote no longer has, stops `new` with nothing created and no fallback to the cached ref; the remote-tracking ref may already have moved when a later check refuses or the user cancels. A repository with no commits refuses before fetching. A plain name that resolves to a local branch, a tag, a commit, the configured `base_branch` and the remote default are not fetched, and `open --base` stays offline. `done` selects its integration target from `--base`, then the worktree's saved base, then repository/global config and existing default discovery. `done --base <ref>` selects an invocation-local integration target using the existing branch/ref resolver; it never writes TOML or changes a local branch tip. An explicit missing, invalid, ambiguous, or target-local-branch base fails before hooks or removal, even with verified publication or `--keep-branch`. Revalidate the same selected ref/commit before removal and branch deletion. An absent saved association preserves configured/default-base and live-publication behavior. A missing saved ref fails without fallback, even with verified publication or `--keep-branch`. Malformed/unreadable metadata blocks cleanup; stale identity metadata requires an explicit replacement. Cleanup never rewrites the saved association. Re-read the association before removal and retain its selected input for base revalidation after Git removes the metadata. No automatic parent-branch inference. Before cleanup, automatically refresh a selected remote base (explicit, saved, configured or default); explicitly selected local bases remain local. Fetch only its exact remote branch without tags, pruning, submodule recursion or destination ref, verify FETCH_HEAD against its live advertisement, then conditionally update only the selected direct remote-tracking ref without following symbolic refs. Discovery/fetch failure, a moved advertised tip or concurrent cached-ref change stops before hooks/removal with no cached fallback. Re-read worktree identity, status and the selected base after refresh; changing base selection also stops. Fetch metadata and the selected remote-tracking ref may change even if subsequent safety checks refuse cleanup. Read-only inspection does not fetch.
 8. Worktree paths default to a sibling directory, `../<repository-name>-worktrees/<safe-branch-slug>`. Resolve config paths relative to the primary repository root. Reject collisions, path traversal, and attempts to target the primary repository.
 9. `ls` lists the current repository's primary and linked worktrees, including ones created outside Timber, and identifies the primary worktree. It reports modified and untracked files but does not read ignored files, and runs worktree statuses and saved base and issue reads a few worktrees at a time; `done`, cleanup and `rebase` still read ignored files for the worktree they act on.
 10. `done` resolves cleanup targets among registered worktrees; remote-only and unchecked branches do not make a single matching worktree ambiguous. Multiple worktrees use the five-option chooser (or a capped diagnostic without a terminal), and selection is revalidated by absolute path and branch before cleanup. Cancellation succeeds without mutation. `done` never removes the primary worktree. For ordinary cleanup, modified or untracked files block removal, and unpublished or unknown publication blocks removal unless commits are contained in the validated base or content integration is proven. A successful exact live upstream query confirming the configured remote branch is absent authorizes automatic removal and local branch deletion regardless of local commit integration or modified/untracked files. Report this reason before removal. Missing upstream configuration or tracking cache, remote failures, timeouts and malformed responses are not proof of deletion. For other file/commit preservation refusals, interactive cleanup shows the reason and asks whether to delete anyway, defaulting to No. Accepting authorizes discarding local commits and modified/untracked files for the exact selected identity, tip and file state; cancelling succeeds without hooks or mutation. Noninteractive cleanup refuses when confirmation is required; no force CLI flag is exposed. Unknown file status, invalid identity/metadata, locks, stale registrations, primary worktrees and in-progress Git operations remain hard failures. Revalidate tracked/untracked file contents, index state, target and applicable upstream evidence after confirmation/hooks before removal; changed state stops cleanup. Ignored runtime file changes do not invalidate discard when ignored files are being discarded; --keep-ignored remains enforced, including inside initialized submodules. Keep options remain enforced.
@@ -682,8 +682,8 @@ the created worktree and reports recovery guidance.
 When `open` creates a worktree for an existing local or remote branch (#299), it
 saves a base the same way, after creating the worktree and before the issue link,
 setup or launches. `open --base <ref>` takes the forms of `new --base` and is
-resolved offline by the same rules, so a remote base uses the local
-remote-tracking ref without fetching. Without `--base`, `open` saves the default
+resolved by the same rules, but offline: unlike `new`, a remote base uses the local
+remote-tracking ref without fetching, so a never-fetched remote branch is missing. Without `--base`, `open` saves the default
 `new` would use. The base is resolved after the target is selected and before the
 tracker lookup or creation: an explicit `--base` that is missing, ambiguous, or
 the opened branch itself refuses with nothing created. A default that cannot be
@@ -730,8 +730,9 @@ previous saved association. Cleanup uses the same saved-base precedence, with in
 A saved base may be a commit instead of a branch. `new --base`, `open --base`,
 `rebase --base`, `base --set` and `done --base` accept a full commit hash (40 hex characters, or 64
 in a SHA-256 repository, in any case). Timber checks offline that it names an
-existing commit object in the repository, refusing tags and other objects rather
-than peeling them, and stores it in lowercase. A commit no branch contains is
+existing commit object in the repository, refusing the hash of a tag object or
+any other object rather than peeling it, and stores it in lowercase. A tag given
+by name is accepted; see [Tag bases](#tag-bases-337). A commit no branch contains is
 valid. Hex-only input of 7 or more characters that is not a full hash is refused
 as an abbreviated hash and never resolved, unless a local or remote-tracking
 branch has exactly that name, which keeps its existing branch meaning. A full
@@ -757,6 +758,26 @@ cleanup usually needs verified publication, or `done --base <ref>` for a one-off
 integration target. `pr` refuses a saved commit
 base with `--base` guidance, as it does a local branch.
 
+## Tag bases (#337)
+
+`new --base`, `open --base`, `rebase --base`, `base --set` and `done --base`
+accept a tag by name. Timber peels the tag to its commit and uses that commit as a
+[commit base](#commit-bases-187): the saved record holds the commit, not the tag's
+name, so moving or deleting the tag later does not change the base. Tags are read
+offline and never fetched.
+
+`refs/tags/<name>` always names a tag, and refuses one that does not exist. A
+plain `<name>` is a tag only when a local tag has that name and no local or
+remote-tracking branch does; otherwise it keeps its branch meaning, so `rebase`
+and `base --set` still check it against the live remote. A name that starts with a
+configured remote and a slash, or with `refs/`, is never a plain tag; reach a tag
+such as `origin/x` as `refs/tags/origin/x`. A hex-only name of 7 or more characters
+is refused as an abbreviated hash before tags are checked, so such a tag needs its
+`refs/tags/` form. A tag that does not point to a commit, such as one of a tree, is
+refused. Refusals change no refs, files or saved base. `pr --base` does not accept
+a tag, and a worktree created from a tag has a commit base, which `pr` refuses as
+for any commit base.
+
 ## Set or clear a saved base (#186)
 
 `timber base <branch-or-worktree> --set <ref>` saves a worktree's base, and
@@ -767,12 +788,13 @@ refused with exact-selection guidance. Detached, dirty and paused worktrees are
 eligible, since nothing but Timber's metadata changes.
 
 `--set` accepts the forms of `rebase --base`, including a full commit hash (see
-[Commit bases](#commit-bases-187)), and applies the same checks:
+[Commit bases](#commit-bases-187)) and a tag (see [Tag bases](#tag-bases-337)),
+and applies the same checks:
 `refs/heads/<branch>` must be a direct, existing local branch other than the
 worktree's own; other forms (plain name, `remote/branch`, `refs/remotes/...`)
-must name a branch the live remote advertises. Remote bases are checked with
-`git ls-remote` and never fetched, so they need network access; local bases are
-checked offline. Save the canonical ref, replacing any assigned or stale record.
+that are not a tag must name a branch the live remote advertises. Remote bases
+are checked with `git ls-remote` and never fetched, so they need network access;
+local, tag and commit bases are checked offline. Save the canonical ref, replacing any assigned or stale record.
 `--clear` removes the record; an unassigned base is a successful no-op.
 Malformed or unreadable metadata refuses both until repaired.
 
@@ -1446,7 +1468,7 @@ which keeps the issue link.
 For the final resolved name, `new` inspects the exact local ref, each eligible
 remote's cached remote-tracking ref, and the live remote head (`git ls-remote
 --heads` for the exact `refs/heads/<name>`; a longer ref that merely ends with the
-name never matches). It never fetches and never changes refs during the check.
+name never matches). It never fetches and never changes refs during the check; an explicit remote `--base` was already fetched before it, under rule 7.
 Eligible remotes follow the remote-selection rules above: `remote` from
 configuration when set (it must exist), otherwise all remotes. Absence is only
 reported when a lookup succeeds and returns no such head. A failed, timed-out or
