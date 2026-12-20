@@ -92,8 +92,9 @@ When the environment has `TIMBER_APP_HANDOFF` set, you run inside a terminal of
 the Timber desktop app. There, a `timber new` or `timber open` that creates a
 worktree from an interactive terminal hands the worktree to the app instead of
 starting an agent here. The app selects the worktree, opens its session and
-starts its own agent. When the app also sets `TIMBER_APP_HANDOFF_SETUP=1`, the
-app runs setup too, and Timber skips it here. Timber prints a line starting
+starts its own agent; with `--workflow`, it may start that workflow's agent
+instead. When the app also sets `TIMBER_APP_HANDOFF_SETUP=1`, the app runs
+setup too, and Timber skips it here. Timber prints a line starting
 `Opening <path> in the Timber app`.
 
 So inside the app:

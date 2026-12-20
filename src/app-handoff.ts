@@ -25,8 +25,10 @@ export interface AppHandoffRecord {
   command: "new" | "open";
   repository: { primaryWorktreeRoot: string };
   worktree: { path: string; branch: string | null };
-  /** Whether Timber would have started its configured agent. The app chooses which agent starts. */
+  /** Whether Timber would have started an agent: the workflow's, else the ordinary one. The record never names it. */
   agent: boolean;
+  /** The selected workflow, independent of where setup runs. */
+  workflow?: string;
   /**
    * Present only when configured setup scripts were skipped for the app to run.
    * `workflow` is the invocation's --workflow name, or null.
@@ -103,7 +105,10 @@ export function leavesSetupToApp(handoff: AppHandoff | undefined, hasSetup: bool
   return handoff?.setupInApp === true && hasSetup && runsSetup;
 }
 
-/** Setup the invocation left to the app; `left` is false when it ran here or there was none. */
+/**
+ * Setup the invocation left to the app; `left` is false when it ran here or there was none.
+ * `workflow` is the invocation's --workflow name whether or not `left` is true.
+ */
 interface LeftSetup {
   left: boolean;
   workflow: string | null | undefined;
@@ -126,6 +131,7 @@ export async function handOffToApp(
   try {
     await handoff.handOff({ schemaVersion: 1, command, repository: { primaryWorktreeRoot: repository.primaryWorktreeRoot },
       worktree: { path: worktree.path, branch: worktree.branch }, agent,
+      ...(setup.workflow == null ? {} : { workflow: setup.workflow }),
       ...(setup.left ? { setup: { skipped: true, workflow: setup.workflow ?? null } } : {}) });
   } catch (error) {
     const reason = error instanceof Error && "code" in error ? ` (${String(error.code)})` : "";

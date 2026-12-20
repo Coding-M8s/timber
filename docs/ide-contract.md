@@ -75,7 +75,8 @@ workflow, and Orca launches. Required setup still runs: ordinary hooks precede
 workflow hooks; existing opens rerun them only with `--setup`. Provider resolution,
 workflow selection, saved bases and preflight checks retain their ordinary behavior.
 A workflow applies only to the invocation that names it with `--workflow`; Timber
-does not save it, so it is not part of any record.
+does not save it, so it is not part of any `--result-file` record. Only the
+[app handoff](#handing-off-from-app-terminals-experimental-v1) names it.
 
 To create an issue worktree under a name other than the generated one, pass
 `new <issue> --branch <name>`. The name must start with the issue ID and `-`
@@ -328,17 +329,29 @@ file in that folder:
   "command": "new",
   "repository": { "primaryWorktreeRoot": "/abs/repo" },
   "worktree": { "path": "/abs/repo-worktrees/feature", "branch": "feature" },
-  "agent": true
+  "agent": true,
+  "workflow": "web"
 }
 ```
 
 `command` is `new` or `open`, the handler that created the worktree (a `new`
 that opens an existing remote branch reports `open`). `branch` is null only for
-a detached worktree. `agent` says whether Timber would have started its
-configured agent; the record never carries the agent's command or arguments,
-so the app chooses which agent starts. Read only `*.json` regular files, once,
-and delete them; dot-files are still being written. Treat every field as
-untrusted: open a session only in a worktree the app already lists.
+a detached worktree. The top-level `workflow` string names the workflow selected
+with `--workflow` regardless of where setup runs. Timber omits it when no
+workflow was selected, so that record is unchanged. `schemaVersion` stays 1,
+since the field is optional; an app ignores fields it does not know.
+
+`agent` says whether Timber would have started an agent. Besides when no agent
+is enabled, it is also false with `--no-agent` or when the workflow disables
+the agent without an explicit `--agent` override. When `agent` is true, an app
+that knows how may start the agent Timber would have started: the workflow's
+own agent from its configuration when it has one, else the ordinary `[agent]`
+(a workflow without an agent setting, or one that disables it overridden by
+`--agent`). The record never carries commands or arguments.
+
+Read only `*.json` regular files, once, and delete them; dot-files are still
+being written. Treat every field as untrusted: open a session only in a
+worktree the app already lists.
 
 ### Leaving setup to the app
 
@@ -361,7 +374,7 @@ then writes the record with a `setup` field:
 ```
 
 `setup` is present only when configured scripts (repository `post_create` hooks
-or the picked workflow's) were skipped for the app. `workflow` is the
+or the picked workflow's) were skipped for the app. `setup.workflow` is the
 `--workflow` name of the invocation, or null. Run them with
 `timber open --setup --no-editor --no-agent [--workflow <name>] -- <path>` in
 the new worktree's setup session, so the editor and agent do not start twice. Without the field there is nothing to run: no scripts are configured,

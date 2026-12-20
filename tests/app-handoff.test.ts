@@ -49,6 +49,18 @@ function recorder(setupInApp = false) {
   return { records, handoff: { setupInApp, handOff: async (record: AppHandoffRecord) => { records.push(record); } } };
 }
 
+test("the IDE contract workflow example matches a new handoff", async () => {
+  const doc = await Bun.file(new URL("../docs/ide-contract.md", import.meta.url)).text();
+  const section = doc.slice(doc.indexOf("## Handing off from app terminals"));
+  const example = JSON.parse(section.match(/```json\n([\s\S]*?)\n```/u)![1]!);
+  const { handoff, records } = recorder();
+  const loaded = { ...config, workflows: { web: { postCreate: [] } } };
+  expect((await invoke("new", handoff, { loaded, flags: ["-w", "web"] })).exitCode).toBe(0);
+  example.repository.primaryWorktreeRoot = repository.primaryWorktreeRoot;
+  example.worktree.path = worktree.path;
+  expect(records).toEqual([example]);
+});
+
 for (const command of ["new", "open"] as const) {
   test(`${command} in the app runs setup and the editor here, then hands off instead of starting the agent`, async () => {
     const { records, handoff } = recorder();
@@ -86,6 +98,7 @@ for (const command of ["new", "open"] as const) {
     expect(result.exitCode).toBe(0);
     expect(result.calls).toEqual(["create", "editor"]);
     expect(records.map(record => record.setup)).toEqual([{ skipped: true, workflow: "web" }]);
+    expect(records.map(record => record.workflow)).toEqual(["web"]);
   });
 
   test(`${command} in an app that runs setup records no setup with --no-setup or with no scripts`, async () => {
