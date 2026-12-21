@@ -158,7 +158,8 @@ test("the review guide covers writing, publishing and applying a review", () => 
   const text = guide("review");
   expect(text).toStartWith("# Timber review guide for coding agents");
   for (const part of ["timber ls --json", "git merge-base", "timber review publish --file", "--shot", "--round <n>",
-    "timber review show", "timber review sync", "timber review decisions --json", "fix`, `leave` or `other`", "orphaned"]) {
+    "timber review show", "timber review sync", "timber review decisions --json", "fix`, `leave` or `other`", "orphaned",
+    "### Later rounds", "Leave out each earlier finding that is fixed", "reuse its slug"]) {
     expect(text).toContain(part);
   }
   expect(guide("timber")).toContain("timber skills get review");

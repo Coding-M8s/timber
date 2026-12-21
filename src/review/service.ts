@@ -395,10 +395,12 @@ function roundNumber(state: ReviewState, round: "new" | number): number {
 function vanished(previous: Round | null, next: Review, decisions: readonly Decisions[]): string[] {
   if (previous?.review == null) return [];
   const kept = slugsOf(next);
-  return [...slugsOf(previous.review)].filter(slug => !kept.has(slug)).map(slug => {
+  const gone = [...slugsOf(previous.review)].filter(slug => !kept.has(slug)).map(slug => {
     const deciders = decisions.filter(entry => slug in entry.picks || slug in entry.answers || slug in entry.notes).map(entry => entry.login);
-    return `Slug ${JSON.stringify(slug)} from round ${previous.number} is not in this round${deciders.length ? `; decisions on it by ${deciders.join(", ")} are now orphaned` : ""}. Keep a finding's slug when it carries over.`;
+    return `Slug ${JSON.stringify(slug)} from round ${previous.number} is not in this round${deciders.length ? `; decisions on it by ${deciders.join(", ")} are now orphaned` : ""}.`;
   });
+  // Said once, so a long list of fixed findings does not read as a list of mistakes to undo.
+  return gone.length === 0 ? [] : [...gone, "A missing slug is expected when its finding was fixed or left as is. Reuse the old slug only when this round has the same problem under another one."];
 }
 
 function checkShot(shot: Shot, names: ReadonlySet<string>): void {
