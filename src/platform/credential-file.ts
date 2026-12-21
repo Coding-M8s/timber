@@ -6,27 +6,12 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { globalConfigPath } from "../config-paths";
 import { gitLocation } from "./git-location";
+import { keyringTransaction } from "./keyring-transaction";
+import type { KeyringTransaction } from "./keyring-transaction";
+import { scheduleKeyringMove } from "./keyring-move";
+import { loadStoredSecret, readStoredSecret } from "./stored-secret";
+import type { Secret, SecretOwner } from "./stored-secret";
 import { SetupCancelled, SetupChangedError } from "../setup/types";
-
-/** One private personal credential file holding a single saved value, such as a key or a login pair. */
-export interface SingleCredentialStore<T> {
-  readonly path: string;
-  readonly original: string | null;
-  get(): T | null;
-  set(value: T | null): void;
-  changes(): readonly { action: "save" | "remove" }[];
-  serialize(): string;
-}
-
-/** What differs between stores: the file, the wording, and how the value is checked and written. */
-export interface CredentialFileSpec<T> extends CredentialStorageSpec {
-  /** Parse the stored JSON value; throws when it is not a valid version 1 record. */
-  parse(value: unknown): T;
-  /** The version 1 record for a value, or for no value. */
-  record(value: T | null): Record<string, unknown>;
-  /** Throws a fixed message when a draft value is not valid. */
-  check(value: T): void;
-}
 
 /** What a save publishes: the bytes read at the start of setup and the draft that replaces them. */
 export interface CredentialDraft {
@@ -36,16 +21,33 @@ export interface CredentialDraft {
   changed(): boolean;
   /** True when nothing remains to save, so the file is deleted. */
   empty(): boolean;
-  serialize(): string;
+  /** The secrets this draft holds as plain values. */
+  plaintext(): readonly string[];
+  /** The file content; a value named in `moved` is written as its keyring ID. */
+  serialize(moved?: ReadonlyMap<string, string>): string;
+}
+
+/** What a loaded store gives a draft of its file. */
+type DraftSource = Pick<CredentialDraft, "path" | "original" | "serialize" | "plaintext"> & { readonly env: NodeJS.ProcessEnv };
+
+/** A draft bound to its store, with what the keyring needs to write, undo and remove items. */
+export interface StoredDraft extends CredentialDraft {
+  readonly name: string;
+  readonly label: string;
+  readonly env: NodeJS.ProcessEnv;
+  /** The file's bytes now, or null when there is none; throws when it cannot be read safely. */
+  current(): Promise<string | null>;
+}
+
+export interface SaveOptions {
+  link?: typeof link;
+  /** The caller's transaction, when one save spans several credential files. */
+  transaction?: KeyringTransaction;
+  warn?: (message: string) => void;
 }
 
 /** Where a store lives and how it is named in diagnostics. */
-export interface CredentialStorageSpec {
-  /** File base name under credentials/, such as "linear" for linear.json. */
-  name: string;
-  /** Provider name used in every diagnostic, such as "Linear". */
-  label: string;
-}
+export type CredentialStorageSpec = SecretOwner;
 
 const code = (error: unknown): unknown => typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
 
@@ -121,20 +123,33 @@ export function credentialStorage(spec: CredentialStorageSpec) {
     return pathName;
   }
 
+  function draft(store: DraftSource, state: Pick<CredentialDraft, "changed" | "empty">): StoredDraft {
+    return { ...state, path: store.path, original: store.original, serialize: moved => store.serialize(moved),
+      plaintext: () => store.plaintext(), name: spec.name, label, env: store.env, current: () => readSource(store.path) };
+  }
+
   /** Credentials publish first; config's successful publication is the shared commit point. */
-  async function save(store: CredentialDraft, publishConfig: () => Promise<void>, signal?: AbortSignal,
-    files: Partial<Pick<typeof import("node:fs/promises"), "link">> = {}): Promise<void> {
+  async function save(store: StoredDraft, publishConfig: () => Promise<void>, signal?: AbortSignal,
+    options: SaveOptions = {}): Promise<void> {
     const cancel = () => { if (signal?.aborted) throw new SetupCancelled(); };
     cancel();
-    if (!store.changed()) { await publishConfig(); return; }
+    const { transaction } = options;
+    if (!transaction) {
+      await keyringTransaction({ signal, warn: options.warn }, async own => {
+        await own.prepare(store);
+        await save(store, publishConfig, signal, { ...options, transaction: own });
+      });
+      return;
+    }
+    const next = store.serialize(transaction.moved(store.path));
+    if (!store.changed() && next === store.serialize()) { await publishConfig(); return; }
     let lock: Awaited<ReturnType<typeof open>> | undefined;
     const lockPath = join(dirname(store.path), `.${spec.name}.lock`);
     const temps = new Set<string>();
     let published = false;
     let deleted = false;
-    const next = store.serialize();
     const emptied = store.empty();
-    const publishLink = files.link ?? link;
+    const publishLink = options.link ?? link;
     try {
       if (process.platform === "win32") {
         await mkdir(dirname(dirname(dirname(store.path))), { recursive: true });
@@ -169,6 +184,7 @@ export function credentialStorage(spec: CredentialStorageSpec) {
       published = true;
       cancel();
       await publishConfig();
+      transaction.published(store, next);
     } catch (error) {
       if (published) {
         try {
@@ -203,45 +219,21 @@ export function credentialStorage(spec: CredentialStorageSpec) {
     }
   }
 
-  return { read, save, storeError };
-}
-
-/** A store holding a single version 1 value, such as a key or a login pair. */
-export function credentialFile<T>(spec: CredentialFileSpec<T>) {
-  const storage = credentialStorage(spec);
-  const serialize = (value: T | null) => JSON.stringify({ version: 1, ...spec.record(value) }, null, 2) + "\n";
-
-  async function read(env: NodeJS.ProcessEnv = process.env, signal?: AbortSignal): Promise<SingleCredentialStore<T>> {
-    const { path, original } = await storage.read(env, signal);
-    let initial: T | null = null;
-    if (original !== null) {
-      try { initial = spec.parse(JSON.parse(original)); }
-      catch { throw storage.storeError(); }
-    }
-    let value = initial;
-    return {
-      path, original,
-      get() { return value; },
-      set(next) {
-        if (next !== null) spec.check(next);
-        value = next;
-      },
-      changes() {
-        if (serialize(value) === serialize(initial)) return [];
-        return [{ action: value === null ? "remove" : "save" }];
-      },
-      serialize() { return serialize(value); },
-    };
+  /** Notes a file that still holds plain secrets; they move later, outside any lookup. */
+  function moveLater(store: DraftSource, load: () => Promise<StoredDraft>): void {
+    if (!store.plaintext().length) return;
+    scheduleKeyringMove(store.path, async () => {
+      const current = await load();
+      return { draft: current, publish: transaction => save(current, async () => {}, undefined, { transaction }) };
+    });
   }
 
-  /** Credentials publish first; config's successful publication is the shared commit point. */
-  function save(store: SingleCredentialStore<T>, publishConfig: () => Promise<void>, signal?: AbortSignal,
-    files: Partial<Pick<typeof import("node:fs/promises"), "link">> = {}): Promise<void> {
-    return storage.save({
-      path: store.path, original: store.original, serialize: () => store.serialize(),
-      changed: () => store.changes().length > 0, empty: () => store.get() === null,
-    }, publishConfig, signal, files);
-  }
-
-  return { read, save };
+  return {
+    read, save, storeError, draft, moveLater,
+    /** A secret for a person waiting in setup. */
+    reveal: (env: NodeJS.ProcessEnv, secret: Secret, signal?: AbortSignal) => readStoredSecret(spec, env, secret, signal),
+    /** A secret for a lookup, within its time budget. */
+    load: (env: NodeJS.ProcessEnv, secret: Secret, reread: () => Promise<Secret | null>, signal?: AbortSignal) =>
+      loadStoredSecret(spec, env, secret, reread, signal),
+  };
 }

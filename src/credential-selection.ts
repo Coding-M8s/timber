@@ -24,6 +24,9 @@ export type CredentialSelection =
   | { kind: "selected"; label: string }
   | { kind: "missing" };
 
+export const selectedLabel = (selection: CredentialSelection): string | null =>
+  selection.kind === "selected" ? selection.label : null;
+
 /**
  * The first saved entry is the default. A repository uses its explicit association,
  * else the default, so adding another entry never changes what other repositories use.

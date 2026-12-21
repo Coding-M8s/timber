@@ -229,9 +229,11 @@ Run `timber setup` or `timber setup --global` to enter your Atlassian email and
 API token. Token entry is hidden, including pasted input. Both scopes share a
 personal credential store at
 `${XDG_CONFIG_HOME:-$HOME/.config}/timber/credentials/jira.json` (XDG must be
-absolute), outside Git repositories. The file is plaintext, **not encrypted**:
-a user-owned 0700 directory and 0600 regular file protect access. Credentials are
-matched to the normalized site and optional cloud UUID; a different site or
+absolute), outside Git repositories. The token is kept in the system keyring and
+the file holds the rest. Without a usable keyring the file holds the token too,
+in plaintext, **not encrypted**, protected only by a user-owned 0700 directory
+and 0600 regular file; see [where secrets are kept](credentials.md#where-secrets-are-kept).
+Credentials are matched to the normalized site and optional cloud UUID; a different site or
 scoped/unscoped token mode needs its own pair. No credentials go in ordinary TOML.
 You can save several logins for one site and choose one per repository; see
 [multiple credentials](credentials.md).
@@ -602,7 +604,9 @@ running `.exe` cannot delete itself. Defaults shown; `XDG_CONFIG_HOME`,
 | Jira credentials | `~/.config/timber/credentials/jira.json` | `%USERPROFILE%\.config\timber\credentials\jira.json` |
 | Linear credentials | `~/.config/timber/credentials/linear.json` | `%USERPROFILE%\.config\timber\credentials\linear.json` |
 | Bitbucket login | `~/.config/timber/credentials/bitbucket.json` | `%USERPROFILE%\.config\timber\credentials\bitbucket.json` |
+| Saved keys and tokens | keyring items with service `timber` (Keychain Access, or your keyring app) | Credential Manager entries for `timber` |
 | Setup hint marker | `~/.local/state/timber/setup-hint-shown` | `%USERPROFILE%\.local\state\timber\setup-hint-shown` |
+| Keyring retry marker | `~/.local/state/timber/keyring-retry` (after a failed move) | `%USERPROFILE%\.local\state\timber\keyring-retry` |
 | Update check cache | `~/.cache/timber/update-check.json` | `%USERPROFILE%\.cache\timber\update-check.json` |
 | Repository settings | `.timber.toml` in each primary worktree (optional) | same |
 | Repository metadata | `<git common dir>/timber/` and `timber-setup.lock` (optional) | same |
@@ -1178,9 +1182,12 @@ OAuth, account chooser, automatic closing, or issue updates other than
 `timber new --assign` is supported. `open`,
 `ls` and `done` stay offline for Linear.
 
-Both setup scopes share plaintext personal keys outside Git at
+Both setup scopes share personal keys, kept in the
+[system keyring](credentials.md#where-secrets-are-kept), with labels and
+selections outside Git at
 `${XDG_CONFIG_HOME:-$HOME/.config}/timber/credentials/linear.json` using the existing
-absolute-XDG/HOME fallback rules. Linux storage is owner-only (0600 file, 0700
+absolute-XDG/HOME fallback rules. Without a usable keyring that file holds the
+keys in plaintext. Linux storage is owner-only (0600 file, 0700
 credential directory). Keep it private; never paste its contents into reports or
 store the key in `.timber.toml`. Removing it in setup affects Linear only. To use
 different Linear workspaces in different repositories, save several keys and select
@@ -1238,8 +1245,8 @@ tokens use the tenant origin. Find the cloud UUID at
 You can keep, replace, add, select, remove, or skip personal credentials for the
 selected site and token mode ([multiple credentials](credentials.md)). Disabling Jira in one repository retains shared credentials;
 explicit removal deletes that identity's pair for all repositories using it.
-Setup shows the private plaintext credential destination and pending actions
-before Save, with no token in review. An optional read-only connection check uses
+Setup says whether secrets go to the system keyring or a private plaintext file,
+and shows pending actions before Save, with no token in review. An optional read-only connection check uses
 the draft pair, even if environment overrides are present. It calls Jira's
 [current-user endpoint](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-myself/):
 success does not guarantee access to every project or issue. Scoped tokens may

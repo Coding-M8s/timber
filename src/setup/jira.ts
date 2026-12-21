@@ -2,10 +2,15 @@ import type { CommandIO } from "../services";
 import type { JiraConfig } from "../types";
 import { safeDisplay } from "../display";
 import { checkJiraConnection, JiraLookupFailure } from "../jira/client";
-import { readCredentialStore, validCredentials, withCredentialSave } from "../jira/credentials";
+import { jiraDraft, moveJiraLoginsLater, readCredentialStore, validCredentials, withCredentialSave } from "../jira/credentials";
+import type { KeyringTransaction } from "../platform/keyring-transaction";
+import { KeyringUnreadable } from "../platform/stored-secret";
+import { destinationLine, explainSecretStorage } from "./credential-destination";
+import { credentialPublication } from "./credential-publication";
+import type { SecretDestination } from "./credential-destination";
 import type { CredentialStore, JiraCredentials } from "../jira/credentials";
 import { SetupCancelled } from "./types";
-import { repositoryCredentialKey } from "../credential-selection";
+import { repositoryCredentialKey, selectedLabel } from "../credential-selection";
 import { chooseEntryAction, chooseNewLabel, confirmRemoval, addedEntryNotice, newDefaultNotice } from "./credential-entries";
 import type { EntryMenu } from "./credential-entries";
 import type { SetupPrompt } from "./types";
@@ -13,7 +18,9 @@ import type { SetupPrompt } from "./types";
 export interface JiraSetupSession {
   edit(config: JiraConfig, prompt: SetupPrompt, io: CommandIO): Promise<void>;
   review(io: CommandIO): void;
-  save(publishConfig: () => Promise<void>, signal?: AbortSignal): Promise<void>;
+  /** Writes this session's secrets to the keyring before any credential file is locked. */
+  prepare?(transaction: KeyringTransaction): Promise<void>;
+  save(publishConfig: () => Promise<void>, signal?: AbortSignal, transaction?: KeyringTransaction): Promise<void>;
 }
 type ConnectionCheck = (config: JiraConfig, credentials: JiraCredentials, signal?: AbortSignal) => Promise<unknown>;
 
@@ -33,13 +40,13 @@ export function createJiraSetupSession(env: NodeJS.ProcessEnv = process.env, che
   commonGitDir: string | null = null): JiraSetupSession {
   let store: CredentialStore | undefined;
   let current: string | null = null;
+  let destination: SecretDestination | undefined;
   return {
     async edit(config, prompt, io) {
       store ??= await readCredentialStore(env);
       io.stdout(`Personal credentials: ${safeDisplay(store.path)}\n`);
-      io.stdout(process.platform === "win32"
-        ? "Plaintext storage limited by Windows ACLs to your account, SYSTEM and Administrators, shared across repositories. Changes apply on Save.\n"
-        : "Plaintext, owner-only storage shared across repositories. Changes apply on Save.\n");
+      destination = await explainSecretStorage(env, io, prompt,
+        store.labels(config).some(label => store!.saved(config, label)?.secret.keyring !== undefined));
       if (env.JIRA_EMAIL !== undefined || env.JIRA_API_TOKEN !== undefined) {
         io.stdout("Jira environment overrides are present. Runtime requires both nonblank variables; unset both to use saved credentials. This connection check uses the draft pair.\n");
       }
@@ -48,14 +55,15 @@ export function createJiraSetupSession(env: NodeJS.ProcessEnv = process.env, che
       const labels = store.labels(config);
       const menu: EntryMenu = {
         title: "Personal login for this Jira site and token mode", noun: "login", labels,
-        describe: label => `"${label}" (${safeDisplay(store!.get(config, label)?.email ?? "")})`, repository,
+        describe: label => `"${label}" (${safeDisplay(store!.saved(config, label)?.email ?? "")})`, repository,
         association: repository === null ? null : store.association(config, repository),
         users: label => store!.users(config, label),
         single: { keep: "Keep saved credentials (token hidden)", enter: "Enter email and API token",
           replace: "Replace email and API token", remove: "Remove this site's saved credentials (shared across repositories)" },
       };
       const action = await chooseEntryAction(prompt, menu);
-      let pair: JiraCredentials | null = null;
+      // The entry the optional check uses; its token is read only if the check is wanted.
+      let chosen: string | null = null;
       if (action.kind === "forget") { store.associate(config, repository!, null); return; }
       if (action.kind === "remove") {
         if (!await confirmRemoval(prompt, menu, action.label)) return;
@@ -66,14 +74,11 @@ export function createJiraSetupSession(env: NodeJS.ProcessEnv = process.env, che
         return;
       }
       if (action.kind === "default") { store.makeDefault(config, action.label); return; }
-      if (action.kind === "use") { store.associate(config, repository!, action.label); pair = store.get(config, action.label); }
-      if (action.kind === "keep") {
-        const selection = store.select(config, repository);
-        if (selection.kind === "selected") pair = store.get(config, selection.label);
-      }
+      if (action.kind === "use") { store.associate(config, repository!, action.label); chosen = action.label; }
+      if (action.kind === "keep") chosen = selectedLabel(store.select(config, repository));
       if (action.kind === "add" || action.kind === "replace") {
         const label = action.kind === "add" ? await chooseNewLabel(prompt, io, labels) : action.label;
-        const previous = action.kind === "replace" ? store.get(config, label) : null;
+        const previous = action.kind === "replace" ? store.saved(config, label) : null;
         while (true) {
           const email = await prompt.text("Atlassian account email", previous?.email ?? "");
           if (email === null) throw new SetupCancelled();
@@ -85,7 +90,7 @@ export function createJiraSetupSession(env: NodeJS.ProcessEnv = process.env, che
             io.stderr("Enter a valid Atlassian email and a nonblank token without whitespace or control characters. Credentials were not saved.\n");
             continue;
           }
-          pair = { email, token }; store.set(config, pair, label); break;
+          chosen = label; store.set(config, { email, token }, label); break;
         }
         if (action.kind === "add" && labels.length) {
           io.stdout(addedEntryNotice(menu.noun, menu.describe(labels[0]!)));
@@ -93,22 +98,23 @@ export function createJiraSetupSession(env: NodeJS.ProcessEnv = process.env, che
             const use = await prompt.confirm(`Use "${label}" for this repository?`, true);
             if (use === null) throw new SetupCancelled();
             if (use) store.associate(config, repository, label);
-            else { const selection = store.select(config, repository); pair = selection.kind === "selected" ? store.get(config, selection.label) : null; }
+            else chosen = selectedLabel(store.select(config, repository));
           }
         }
       }
-      if (!pair) return;
+      if (chosen === null || store.saved(config, chosen) === null) return;
       io.stdout("Optional check: current-user access only; scoped tokens need current-user read scopes.\n");
       const checking = await prompt.confirm("Check this draft login with Jira now? No settings will be saved.", false);
       if (checking === null) throw new SetupCancelled();
       if (checking) {
         try {
-          await check(config, pair, prompt.signal);
+          await check(config, (await store.get(config, chosen, prompt.signal))!, prompt.signal);
           if (prompt.signal?.aborted) throw new SetupCancelled();
           io.stdout("Jira current-user connection succeeded; project and issue access was not checked.\n");
         } catch (error) {
           if (error instanceof SetupCancelled || prompt.signal?.aborted || isAbortError(error)) throw new SetupCancelled();
-          io.stderr(`Connection check failed: ${error instanceof JiraLookupFailure ? error.message : "check network connectivity, email/token and token scopes; no settings were saved by this check."}\n`);
+          io.stderr(error instanceof KeyringUnreadable ? `${error.message}\n`
+            : `Connection check failed: ${error instanceof JiraLookupFailure ? error.message : "check network connectivity, email/token and token scopes; no settings were saved by this check."}\n`);
         }
       }
     },
@@ -122,11 +128,8 @@ export function createJiraSetupSession(env: NodeJS.ProcessEnv = process.env, che
         else if (change.kind === "default") io.stdout(`Jira default login: "${change.label}" for ${site} in repositories without their own selection.\n`);
         else io.stdout(`Jira repository selection: ${change.label === null ? "clear (use the default)" : `use "${change.label}"`} for ${site} in ${change.repository === current ? "this repository" : safeDisplay(change.repository)}.\n`);
       }
-      io.stdout(`Personal credential destination: ${safeDisplay(store.path)} (plaintext; owner-only).\n`);
+      io.stdout(destinationLine(store.path, destination));
     },
-    async save(publishConfig, signal) {
-      if (store) await withCredentialSave(store, publishConfig, signal);
-      else await publishConfig();
-    },
+    ...credentialPublication(() => store, { draft: jiraDraft, save: withCredentialSave, moveLater: moveJiraLoginsLater }),
   };
 }

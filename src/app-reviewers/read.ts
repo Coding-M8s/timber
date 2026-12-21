@@ -16,6 +16,7 @@ import { bitbucketReviewers } from "./bitbucket";
 import { githubReviewers } from "./github";
 import { candidate, ReviewerListFailure } from "./lists";
 import type { ReviewerCandidate, ReviewerHost, ReviewerListName, ReviewerListReason } from "./lists";
+import { KeyringUnreadable } from "../platform/stored-secret";
 
 export interface AppReviewersRecord {
   schemaVersion: 1;
@@ -144,8 +145,9 @@ export async function readAppReviewers(cwd: string, input: string, services: App
   /** The login is read once, for every list. */
   const signedIn = <T>(read: () => Promise<T>, hide: (value: T) => readonly string[]): () => Promise<T> => {
     let login: Promise<T> | undefined;
-    return () => login ??= read().then(value => { secrets.push(...hide(value).filter(Boolean)); return value; }, () => {
-      throw signal.aborted ? late() : new ReviewerListFailure("sign-in-needed", signIn[base.host]);
+    return () => login ??= read().then(value => { secrets.push(...hide(value).filter(Boolean)); return value; }, error => {
+      throw signal.aborted ? late() : new ReviewerListFailure("sign-in-needed",
+        error instanceof KeyringUnreadable ? error.message : signIn[base.host]);
     });
   };
   const host: ReviewerHost = base.host === "github"

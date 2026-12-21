@@ -29,7 +29,7 @@ for (const [input, length] of [["SYNTHETIC_TOKEN\r", 15]] as const) {
   test(`real secret prompt hides paste and restores terminal (result length ${length}, input ${input.at(-1)?.charCodeAt(0)})`, async () => {
     const fixture = fileURLToPath(new URL("./fixtures/setup-secret-parent.ts", import.meta.url));
     let output = ""; let sent = false;
-    const child = Bun.spawn([process.execPath, "--no-env-file", fixture], { timeout: 30_000,
+    const child = Bun.spawn([process.execPath, "--no-env-file", fixture], { timeout: 30_000, env: { ...process.env },
       terminal: { data(terminal, bytes) {
         output += Buffer.from(bytes).toString("utf8");
         if (!sent && output.includes("Input hidden")) { sent = true; terminal.write(input); }

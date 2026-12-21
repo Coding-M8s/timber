@@ -1,6 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { replaceKeyringBackend } from "../../src/platform/keyring";
+import { unavailableKeyring } from "./keyring";
+
+// No test may reach the person's keyring: this process gets one that is never there,
+// and child processes, which inherit this variable, are told not to call theirs.
+replaceKeyringBackend(unavailableKeyring);
+process.env.TIMBER_KEYRING = "off";
 
 // Tests and their child CLIs must never consume the developer's machine settings
 // or write a real first-use marker. Dedicated scope/hint tests supply their own env.

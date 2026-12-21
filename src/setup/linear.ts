@@ -1,10 +1,15 @@
 import type { CommandIO } from "../services";
 import { safeDisplay } from "../display";
 import { checkLinearConnection } from "../linear/client";
-import { readLinearCredentialStore, validLinearKey, withLinearCredentialSave } from "../linear/credentials";
+import { linearDraft, moveLinearLoginsLater, readLinearCredentialStore, validLinearKey, withLinearCredentialSave } from "../linear/credentials";
+import type { KeyringTransaction } from "../platform/keyring-transaction";
+import { KeyringUnreadable } from "../platform/stored-secret";
+import { destinationLine, explainSecretStorage } from "./credential-destination";
+import { credentialPublication } from "./credential-publication";
+import type { SecretDestination } from "./credential-destination";
 import type { LinearCredentialStore } from "../linear/credentials";
 import { SetupCancelled } from "./types";
-import { repositoryCredentialKey } from "../credential-selection";
+import { repositoryCredentialKey, selectedLabel } from "../credential-selection";
 import { chooseEntryAction, chooseNewLabel, confirmRemoval, addedEntryNotice, newDefaultNotice } from "./credential-entries";
 import type { EntryMenu } from "./credential-entries";
 import type { SetupPrompt } from "./types";
@@ -12,7 +17,9 @@ import type { SetupPrompt } from "./types";
 export interface LinearSetupSession {
   edit(prompt: SetupPrompt, io: CommandIO): Promise<void>;
   review(io: CommandIO): void;
-  save(publishConfig: () => Promise<void>, signal?: AbortSignal): Promise<void>;
+  /** Writes this session's secrets to the keyring before any credential file is locked. */
+  prepare?(transaction: KeyringTransaction): Promise<void>;
+  save(publishConfig: () => Promise<void>, signal?: AbortSignal, transaction?: KeyringTransaction): Promise<void>;
 }
 type ConnectionCheck = (key: string, signal?: AbortSignal) => Promise<unknown>;
 const defaultCheck: ConnectionCheck = (key, signal) => checkLinearConnection({
@@ -25,13 +32,13 @@ export function createLinearSetupSession(env: NodeJS.ProcessEnv = process.env, c
   commonGitDir: string | null = null): LinearSetupSession {
   let store: LinearCredentialStore | undefined;
   let current: string | null = null;
+  let destination: SecretDestination | undefined;
   return {
     async edit(prompt, io) {
       store ??= await readLinearCredentialStore(env, prompt.signal);
       io.stdout(`Personal credentials: ${safeDisplay(store.path)}\n`);
-      io.stdout(process.platform === "win32"
-        ? "Plaintext storage limited by Windows ACLs to your account, SYSTEM and Administrators, shared across repositories. Changes apply on Save.\n"
-        : "Personal plaintext, owner-only storage shared across repositories. Changes apply on Save.\n");
+      destination = await explainSecretStorage(env, io, prompt,
+        store.labels().some(label => store!.secret(label)?.keyring !== undefined));
       io.stdout("Create a personal API key under Account > Security & Access: https://linear.app/docs/api-and-webhooks\nUse Read permission and allow the teams whose issues you need. Write permission is needed only for timber new --assign.\n");
       if (env.LINEAR_API_KEY !== undefined) {
         io.stdout("LINEAR_API_KEY overrides the saved key at runtime; a blank or invalid override fails without fallback. Unset it to use saved credentials. This check uses the draft key.\n");
@@ -48,7 +55,8 @@ export function createLinearSetupSession(env: NodeJS.ProcessEnv = process.env, c
           replace: "Replace personal API key", remove: "Remove saved Linear key (shared across repositories)" },
       };
       const action = await chooseEntryAction(prompt, menu);
-      let key: string | null = null;
+      // The entry the optional check uses; its key is read only if the check is wanted.
+      let chosen: string | null = null;
       if (action.kind === "forget") { store.associate(repository!, null); return; }
       if (action.kind === "remove") {
         if (!await confirmRemoval(prompt, menu, action.label)) return;
@@ -59,11 +67,8 @@ export function createLinearSetupSession(env: NodeJS.ProcessEnv = process.env, c
         return;
       }
       if (action.kind === "default") { store.makeDefault(action.label); return; }
-      if (action.kind === "use") { store.associate(repository!, action.label); key = store.get(action.label); }
-      if (action.kind === "keep") {
-        const selection = store.select(repository);
-        if (selection.kind === "selected") key = store.get(selection.label);
-      }
+      if (action.kind === "use") { store.associate(repository!, action.label); chosen = action.label; }
+      if (action.kind === "keep") chosen = selectedLabel(store.select(repository));
       if (action.kind === "add" || action.kind === "replace") {
         const label = action.kind === "add" ? await chooseNewLabel(prompt, io, labels) : action.label;
         while (true) {
@@ -74,7 +79,7 @@ export function createLinearSetupSession(env: NodeJS.ProcessEnv = process.env, c
             io.stderr("Enter a nonblank personal API key without whitespace or control characters. Credentials were not saved.\n");
             continue;
           }
-          key = entered; store.set(key, label); break;
+          chosen = label; store.set(entered, label); break;
         }
         if (action.kind === "add" && labels.length) {
           io.stdout(addedEntryNotice(menu.noun, menu.describe(labels[0]!)));
@@ -82,22 +87,23 @@ export function createLinearSetupSession(env: NodeJS.ProcessEnv = process.env, c
             const use = await prompt.confirm(`Use "${label}" for this repository?`, true);
             if (use === null) throw new SetupCancelled();
             if (use) store.associate(repository, label);
-            else { const selection = store.select(repository); key = selection.kind === "selected" ? store.get(selection.label) : null; }
+            else chosen = selectedLabel(store.select(repository));
           }
         }
       }
-      if (!key) return;
+      if (chosen === null || store.secret(chosen) === null) return;
       const checking = await prompt.confirm("Check this draft login with Linear now? No settings will be saved.", false);
       if (checking === null) throw new SetupCancelled();
       if (checking) {
         try {
-          await check(key, prompt.signal);
+          await check((await store.get(chosen, prompt.signal))!, prompt.signal);
           if (prompt.signal?.aborted) throw new SetupCancelled();
           io.stdout("Linear authentication succeeded; team and issue access was not checked.\n");
         } catch (error) {
           if (error instanceof SetupCancelled || prompt.signal?.aborted
             || (error instanceof Error && error.name === "AbortError")) throw new SetupCancelled();
-          io.stderr("Linear connection check failed. Check connectivity, personal API key Read permission and team access. Select Linear to correct the draft or cancel setup; this check saved nothing.\n");
+          io.stderr(error instanceof KeyringUnreadable ? `${error.message}\n`
+            : "Linear connection check failed. Check connectivity, personal API key Read permission and team access. Select Linear to correct the draft or cancel setup; this check saved nothing.\n");
         }
       }
     },
@@ -108,11 +114,8 @@ export function createLinearSetupSession(env: NodeJS.ProcessEnv = process.env, c
         else if (change.kind === "default") io.stdout(`Linear default key: "${change.label}" for repositories without their own selection.\n`);
         else io.stdout(`Linear repository selection: ${change.label === null ? "clear (use the default)" : `use "${change.label}"`} for ${change.repository === current ? "this repository" : safeDisplay(change.repository)}.\n`);
       }
-      io.stdout(`Personal credential destination: ${safeDisplay(store.path)} (plaintext; private storage).\n`);
+      io.stdout(destinationLine(store.path, destination));
     },
-    async save(publishConfig, signal) {
-      if (store) await withLinearCredentialSave(store, publishConfig, signal);
-      else await publishConfig();
-    },
+    ...credentialPublication(() => store, { draft: linearDraft, save: withLinearCredentialSave, moveLater: moveLinearLoginsLater }),
   };
 }

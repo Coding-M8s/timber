@@ -48,11 +48,18 @@ const appHandoff = (process.argv[2] === "new" || process.argv[2] === "open")
   })()
   : null;
 const preflightEditorTerminals = lazy(async () => (await import("./editor-terminals/preflight")).preflightEditorTerminals);
-const launchEditorTerminals = lazy(async () => {
+/** A launched tool can run for hours, so plain logins move to the keyring before it starts. */
+function afterKeyringMoves<A extends unknown[], R>(launch: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+  return async (...args) => {
+    await (await import("./platform/keyring-move")).runScheduledKeyringMoves();
+    return launch(...args);
+  };
+}
+const launchEditorTerminals = afterKeyringMoves(lazy(async () => {
   const { createEditorTerminalLauncher } = await import("./editor-terminals/launch");
   return createEditorTerminalLauncher({ self: { executable: process.execPath,
     ...(isStandaloneMain() ? {} : { entry: Bun.main }) } });
-});
+}));
 
 const machineListing = (process.argv[2] === "ls" && process.argv.slice(3).includes("--json"))
   || (process.argv[2] === "backup" && process.argv[3] === "list" && process.argv.slice(4).includes("--json"))
@@ -81,7 +88,8 @@ async function launchers() {
   const [{ runSetup }, { launchEditor }, { launchAgent }] = await Promise.all([
     import("./hooks"), import("./editor"), import("./agent"),
   ]);
-  return { runSetup, launchEditor, launchAgent };
+  return { runSetup: afterKeyringMoves(runSetup), launchEditor: afterKeyringMoves(launchEditor),
+    launchAgent: afterKeyringMoves(launchAgent) };
 }
 
 async function trackers() {
@@ -249,7 +257,7 @@ const handlers: CommandHandlers = {
       import("./backup/lifecycle"),
     ]);
     return createRebaseHandler({
-      ...shared, resolveOpenTarget: rebase.resolveRebaseTarget, rebaseWorktree: rebase.rebaseWorktree, createBackup, launchAgent,
+      ...shared, resolveOpenTarget: rebase.resolveRebaseTarget, rebaseWorktree: rebase.rebaseWorktree, createBackup, launchAgent: afterKeyringMoves(launchAgent),
       startRebaseRetention: (repository, rebaseIo, observed) => startRebaseRetention(repository, rebaseIo, new Date(), observed),
     });
   }),
@@ -301,3 +309,10 @@ process.exitCode = await runCli(process.argv.slice(2), {
 });
 const { notifyAfterCommand } = await import("./update/runtime");
 await notifyAfterCommand(process.argv.slice(2), io);
+await (await import("./platform/keyring-move")).runScheduledKeyringMoves();
+// A keyring call that never answered would keep the process alive, so end it once output is out.
+if ((await import("./platform/keyring")).keyringPending()) {
+  // Only ending a stream waits for everything queued on it; an empty write does not.
+  await Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(done => stream.end(done))));
+  process.exit(process.exitCode ?? 0);
+}

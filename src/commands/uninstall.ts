@@ -1,10 +1,12 @@
-import { lstat, readdir, rmdir, unlink } from "node:fs/promises";
+import { lstat, readdir, readFile, rmdir, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { completionFiles } from "../completion/install";
 import { completionDirectory, globalConfigPath, installationMarkerPath, updateCheckCachePath } from "../config-paths";
 import { safeDiagnostic, safeDisplay as display } from "../display";
 import { findExecutable } from "../platform/executable";
 import { gitLocation } from "../platform/git-location";
+import { keyringRetryPath } from "../platform/keyring-move";
+import { deleteSavedSecret, keyringAccount, keyringIds, leftoverWarning } from "../platform/stored-secret";
 import type { CommandHandlers } from "../services";
 
 export interface UninstallDependencies {
@@ -39,6 +41,8 @@ interface Plan {
   directories: string[];
   keptSettings: string[];
   unknown: string[];
+  /** Keyring items the removed credential files refer to. */
+  keyringAccounts: string[];
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -61,7 +65,7 @@ async function guard(path: string, kind: "file" | "directory", dependencies: Req
 }
 
 async function buildPlan(removeSettings: boolean, dependencies: Required<Pick<UninstallDependencies, "insideGit" | "env">> & UninstallDependencies): Promise<Plan> {
-  const plan: Plan = { files: [dependencies.executablePath], directories: [], keptSettings: [], unknown: [] };
+  const plan: Plan = { files: [dependencies.executablePath], directories: [], keptSettings: [], unknown: [], keyringAccounts: [] };
   const configFile = globalConfigPath(dependencies.env);
   const configDirectory = dirname(configFile);
   const credentialsDirectory = join(configDirectory, "credentials");
@@ -70,7 +74,7 @@ async function buildPlan(removeSettings: boolean, dependencies: Required<Pick<Un
   const stateDirectory = dirname(marker);
   const updateCache = updateCheckCachePath(dependencies.env);
   const cacheDirectory = dirname(updateCache);
-  const settings = [configFile, ...credentialFiles, marker, updateCache,
+  const settings = [configFile, ...credentialFiles, marker, keyringRetryPath(dependencies.env), updateCache,
     ...completionFiles(dependencies.env).map(file => file.path)];
   if (!removeSettings) {
     for (const path of settings) if (await exists(path)) plan.keptSettings.push(path);
@@ -87,6 +91,36 @@ async function buildPlan(removeSettings: boolean, dependencies: Required<Pick<Un
     }
   }
   return plan;
+}
+
+/** The keyring items behind each credential file, read before the files are removed. */
+async function savedKeyringAccounts(files: readonly string[]): Promise<string[]> {
+  const accounts: string[] = [];
+  for (const name of ["jira", "linear", "bitbucket"]) {
+    const path = files.find(file => basename(file) === `${name}.json` && basename(dirname(file)) === "credentials");
+    if (path === undefined) continue;
+    const source = await readFile(path, "utf8").catch(() => null);
+    for (const id of keyringIds(source)) accounts.push(keyringAccount(name, id));
+  }
+  return accounts;
+}
+
+function printPlan(plan: Plan, out: (text: string) => void): void {
+  out("Timber will remove:\n");
+  for (const path of plan.files) out(`  ${display(path)}\n`);
+  for (const path of plan.directories) out(`  ${display(path)} (only if empty afterwards)\n`);
+  for (const account of plan.keyringAccounts) out(`  system keyring entry: service timber, account ${account}\n`);
+  out("Timber will keep:\n");
+  for (const path of plan.keptSettings) out(`  ${display(path)} (rerun with --remove-settings to remove)\n`);
+  for (const path of plan.unknown) out(`  ${display(path)} (not a Timber file; left in place)\n`);
+  out(`  ${repositoryLine}\n`);
+}
+
+async function removeKeyringEntries(accounts: readonly string[], env: NodeJS.ProcessEnv,
+  warn: (text: string) => void): Promise<void> {
+  for (const account of accounts) {
+    if (!await deleteSavedSecret(env, account)) warn(`warning: ${leftoverWarning(account)}\n`);
+  }
 }
 
 /** Remove the running standalone executable and, on request, machine settings. */
@@ -108,14 +142,9 @@ export function createUninstallHandler(dependencies: UninstallDependencies): Non
     const plan = await buildPlan(removeSettings, resolved);
     for (const file of plan.files) await guard(file, "file", resolved);
     for (const directory of plan.directories) await guard(directory, "directory", resolved);
+    if (removeSettings) plan.keyringAccounts = await savedKeyringAccounts(plan.files);
 
-    out("Timber will remove:\n");
-    for (const path of plan.files) out(`  ${display(path)}\n`);
-    for (const path of plan.directories) out(`  ${display(path)} (only if empty afterwards)\n`);
-    out("Timber will keep:\n");
-    for (const path of plan.keptSettings) out(`  ${display(path)} (rerun with --remove-settings to remove)\n`);
-    for (const path of plan.unknown) out(`  ${display(path)} (not a Timber file; left in place)\n`);
-    out(`  ${repositoryLine}\n`);
+    printPlan(plan, out);
 
     if (options.yes !== true) {
       if (!context.choose) {
@@ -129,6 +158,7 @@ export function createUninstallHandler(dependencies: UninstallDependencies): Non
     }
 
     for (const file of plan.files) await unlink(file);
+    await removeKeyringEntries(plan.keyringAccounts, env, context.io.stderr);
     // Deepest first; rmdir refuses a non-empty directory, so unknown files survive.
     for (const directory of [...plan.directories].reverse()) {
       try { await rmdir(directory); } catch (error) {

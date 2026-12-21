@@ -319,8 +319,9 @@ pair fails without fallback. Otherwise use the single private pair saved by
 `timber setup` (or by
 [settings for app consumers](ide-contract.md#settings-for-app-consumers-experimental-v1))
 at `${XDG_CONFIG_HOME:-$HOME/.config}/timber/credentials/bitbucket.json`
-(`{ "version": 1, "email", "token" }`), under the same private-storage rules as
-`linear.json`. A missing login points to `timber setup` and the variables. The
+(`{ "version": 1, "email", "token" }`, or `{ "version": 2, "email", "keyring" }`
+once the token is in the [system keyring](#keyring-storage-345)), under the same
+private-storage rules as `linear.json`. A missing login points to `timber setup` and the variables. The
 pair is sent as HTTP Basic credentials to the fixed `https://api.bitbucket.org/2.0`
 origin. The token is an Atlassian API token with the scopes
 `read:pullrequest:bitbucket` and `write:pullrequest:bitbucket`; pushing still
@@ -2035,7 +2036,8 @@ personal credential. Explain [personal key creation](https://linear.app/docs/api
 Read permission and team restrictions; `new --assign` also needs Write permission. Offer
 keep, enter/replace, add another and remove with hidden token input, including pasted
 input. Review shows only actions, labels, selections and the private path. Keys are
-plaintext personal storage shared across repositories, never TOML.
+personal storage shared across repositories, never TOML: in the
+[system keyring](#keyring-storage-345), or in plaintext where there is none.
 Use owner-only 0600 files and a 0700 credential directory on Linux, with existing
 private-storage protections, atomic publication, locks and concurrent-change checks.
 No broad credential-store refactor; each provider keeps its own store.
@@ -2080,11 +2082,44 @@ next stored entry and reports it. Machine-default setup edits entries and the
 default without associating any repository.
 
 A sole `default` entry without associations keeps the version 1 format; other
-states write version 2 with `entries`/`records` and `associations` arrays. Array
-order is significant: the first entry (per Jira site and mode) is the default. Stores
-with duplicate labels or associations, relative repository paths or associations
-to missing entries are refused. Save, cancellation, lock, rollback and
-concurrent-change rules are unchanged. See [credentials](credentials.md).
+states write version 2 with `entries`/`records` and `associations` arrays, or
+version 3 when any entry holds a [keyring](#keyring-storage-345) ID instead of
+its secret. Array order is significant: the first entry (per Jira site and mode)
+is the default. Stores with duplicate labels or associations, relative repository
+paths or associations to missing entries are refused. Save, cancellation, lock,
+rollback and concurrent-change rules are unchanged. See
+[credentials](credentials.md).
+
+## Keyring storage (#345)
+
+Secrets (Linear keys, Jira and Bitbucket API tokens) are saved in the system
+keyring through `Bun.secrets`, service `timber`, account `<provider>:<uuid>`.
+The credential file holds that uuid as `keyring` in place of `token`. Labels,
+sites, emails and associations stay in the file.
+
+- A save writes new items and reads them back before any file lock is taken,
+  then publishes the files and settings. A failed save removes the new items,
+  except one the credential file still names or a file that cannot be read back,
+  and never touches the old ones. Items a published file no longer names are deleted
+  only after every file and the settings are saved.
+- A plaintext login saved earlier is used at once, then moved: at the end of the
+  command, and before any agent, editor, editor terminal or setup script starts.
+  A move rewrites a file only when every secret in it was written and read back.
+  It changes no output or exit status. After a keyring failure the next automatic
+  attempt waits 24 hours, marked by `keyring-retry` in the state directory.
+- Secrets stay in plaintext files, and setup says so, when no keyring is usable,
+  `CI` is set, `SSH_CONNECTION` or `SSH_TTY` is set, or `TIMBER_KEYRING=off`.
+  `off` also stops reads and deletes. CI and SSH sessions still read moved
+  logins, and delete removed ones without asking for an unlock.
+- Reading a moved login is bounded at 8 seconds in total, inside each lookup
+  deadline; other keyring calls at 30 seconds. A login that cannot be read fails
+  with a fixed message naming service, account and the environment override. A
+  call still pending at exit does not keep the process alive.
+- Removal that the keyring does not confirm is reported with service and account.
+- Tests replace the keyring and set `TIMBER_KEYRING=off` for child processes.
+
+Limits: any program running as the user can still query the keyring. Older
+releases refuse a file whose secrets moved.
 
 ## Jira ticket lookup (0.2, TIM-10)
 
@@ -2415,7 +2450,8 @@ writes the Bash, Zsh and Fish completion files described under
 [shell completion](#shell-completion-tim-23-84-85-317-318) and prints the startup line for
 each. Cancelled setup writes none. Jira credentials are edited separately from configuration: repository and global
 setup share `${XDG_CONFIG_HOME:-$HOME/.config}/timber/credentials/jira.json`
-(absolute XDG paths only). The store is versioned JSON, plaintext with a private,
+(absolute XDG paths only). The store is versioned JSON, with tokens in the
+[system keyring](#keyring-storage-345) or in plaintext where there is none, in a private,
 user-owned 0700 credentials directory and user-owned 0600 regular file. Symlinks,
 unsafe permissions, malformed records, and storage within Git worktrees or Git
 administrative directories are refused. Neither ordinary config file contains
@@ -2520,7 +2556,8 @@ timber uninstall --yes              # confirm without a prompt
   removes nothing unless `--yes` is given. `--yes` covers only the items of the
   chosen mode.
 - `--remove-settings` also removes `config.toml`, `credentials/jira.json`,
-  `credentials/linear.json`, `credentials/bitbucket.json`, the `setup-hint-shown` marker, the
+  `credentials/linear.json`, `credentials/bitbucket.json`, the keyring items those
+  files name, the `setup-hint-shown` and `keyring-retry` markers, the
   `update-check.json` cache and the three shell completion files, using the same XDG resolution as
   `src/config-paths.ts`. The `timber/` config, credentials, state, cache
   and data directories are then removed only if empty. Unknown files are never deleted;
