@@ -227,13 +227,13 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     });
 
   const backup = program.command("backup")
-    .description("Create, list, restore and delete private recovery backups of a worktree, including ignored files");
+    .description("Create, list, restore and delete private recovery backups of a worktree");
   backup.command("create <branch-or-worktree>")
     .description("Snapshot a worktree's commit and files, including modified, untracked and ignored files")
     .option("--keep", "Keep this backup indefinitely instead of applying backup_retention_days")
     .option("--paused-rebase", "Back up a worktree whose rebase is paused, as rebase --resolve does before its assistant")
     .option("--result-file <path>", "Write an experimental v1 JSON outcome to a new file")
-    .addHelpText("after", "\nStored privately in the repository's Git directory, so removing the worktree keeps the backup.\nIgnored files such as .env are copied. The Git index and in-progress operations are not captured.\nRefuses worktrees with an in-progress rebase, merge or similar operation.\n--paused-rebase backs up a worktree whose rebase is paused, and refuses any other. Never runs hooks, editors or agents.\nFirst deletes expired, unprotected backups. Backups expire after backup_retention_days (default 7);\na --paused-rebase backup's retention starts once that rebase is seen to finish or be aborted.\nWarns before backups exceed backup_storage_warning (default 5GiB) and refuses without a terminal.")
+    .addHelpText("after", "\nStored privately in the repository's Git directory, so removing the worktree keeps the backup.\nIgnored files such as .env are copied, except with --paused-rebase. The Git index and in-progress operations are not captured.\nRefuses worktrees with an in-progress rebase, merge or similar operation.\n--paused-rebase backs up a worktree whose rebase is paused, and refuses any other. It stores tracked and\nuntracked files in the repository's Git objects; ignored files are not included. Never runs hooks, editors or agents.\nFirst deletes expired, unprotected backups. Backups expire after backup_retention_days (default 7);\na --paused-rebase backup's retention starts once that rebase is seen to finish or be aborted.\nWarns before backups exceed backup_storage_warning (default 5GiB) and refuses without a terminal.")
     .action(async (input: string, options: { keep?: boolean; pausedRebase?: boolean; resultFile?: string }) => {
       const create = handlers.backupCreate;
       if (!create) throw new Error("Backup handler is unavailable in this embedding.");

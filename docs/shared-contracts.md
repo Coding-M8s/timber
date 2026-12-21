@@ -71,8 +71,9 @@ versioned manifests, task digests, reciprocal worktree UUIDs, and invocation loc
 Preserve existing record versions and exact recorded configuration during recovery;
 never reinterpret a previous run through a current model catalog. Metadata membership
 is not permission to delete work. Recovery backups live in `<commonGitDir>/timber/backups/` with a
-versioned record, a manifest digest and a private `refs/timber/backups/<id>` ref;
-only a renamed, verified directory is a usable backup. See
+versioned record and a private `refs/timber/backups/<id>` ref. A file copy adds a manifest digest; a
+paused-rebase snapshot keeps its files as Git objects under that ref. Only a renamed, verified
+directory is a usable backup. See
 [backups](cli-contract.md#worktree-recovery-backups-119) and their
 [list, deletion and done lifecycle](cli-contract.md#backup-list-deletion-and-done-lifecycle-120);
 listing or storage membership is not deletion authorization. See [saved bases](cli-contract.md#saved-worktree-bases-79),

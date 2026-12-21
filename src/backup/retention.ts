@@ -1,5 +1,5 @@
 import type { RepositoryConfig } from "../types";
-import type { BackupRecord } from "./storage";
+import { isRebaseBackup, type BackupRecord } from "./storage";
 
 export const defaultRetentionDays = 7;
 export const defaultWarningBytes = 5 * 1024 ** 3;
@@ -37,7 +37,7 @@ export interface Retention {
 
 /** When the retention period counts from: creation, or the observed end of a rebase-origin backup's rebase. */
 function retentionStart(record: BackupRecord): number | null {
-  if (record.version === 2 && record.origin === "rebase") {
+  if (isRebaseBackup(record)) {
     return record.retentionStartedAt ? Date.parse(record.retentionStartedAt) : null;
   }
   return Date.parse(record.createdAt);

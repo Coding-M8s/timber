@@ -10,8 +10,8 @@ import type { RepositoryContext } from "../types";
 import { backupGit } from "./git";
 import { describeRetention, isExpired, retentionOf, type Retention } from "./retention";
 import {
-  BackupRecordError, backupIdPattern, backupRef, backupsRoot, digest, formatBytes, readBackupAt, readPrivateBytes, validateManifest,
-  validateRecord, writePrivateFile, type BackupRecord, type PublishedBackup,
+  BackupRecordError, backupIdPattern, backupRef, backupsRoot, digest, formatBytes, isRebaseBackup, readBackupAt, readPrivateBytes,
+  refTarget, validateManifest, validateRecord, writePrivateFile, type BackupRecord, type PublishedBackup,
 } from "./storage";
 
 const deletingPrefix = ".deleting-";
@@ -122,12 +122,13 @@ async function liveProtection(record: BackupRecord, commonGitDir: string): Promi
   return protectionFor(record, await scanRebases(commonGitDir), commonGitDir);
 }
 
-function expectedNames(backup: Pick<PublishedBackup, "manifest">): Set<string> {
+function expectedNames(backup: Pick<PublishedBackup, "record" | "manifest">): Set<string> {
+  if (backup.record.version === 3) return new Set(["record.json"]);
   return new Set(["record.json", "manifest.json",
     ...backup.manifest.flatMap(entry => entry.type === "file" ? [entry.blob] : [])]);
 }
 
-/** Exactly the record, manifest and listed blobs; anything else makes the backup ineligible. */
+/** Exactly the record and, for a file copy, the manifest and listed blobs; anything else makes the backup ineligible. */
 async function assertExactContents(backup: PublishedBackup): Promise<void> {
   const expected = expectedNames(backup);
   const names = await readdir(backup.directory);
@@ -192,7 +193,7 @@ export async function readInventory(repository: RepositoryContext): Promise<Back
     try {
       const backup = await readBackupAt(join(root, name), name);
       await assertExactContents(backup);
-      if (refs.get(backup.record.ref) !== backup.record.commit) {
+      if (refs.get(backup.record.ref) !== refTarget(backup.record)) {
         throw new BackupRecordError("The backup's private Git ref is missing or no longer names its commit; it cannot be used.");
       }
       items.push({ kind: "backup", id: name, ...backup, protection: protectionFor(backup.record, scan, commonGitDir) });
@@ -220,6 +221,7 @@ function backupLines(backup: EligibleBackup, now: Date): string[] {
     // Version 1 records carry no retention policy and keep their original line.
     record.version === 1 ? "  Expiry: none, no retention policy; kept until deleted"
       : `  Retention: ${describeRetention(record, now, backup.protection.protected)}`,
+    ...record.version === 3 ? ["  Contents: tracked and untracked files; ignored files not included"] : [],
   ];
 }
 
@@ -420,7 +422,7 @@ async function deleteBackup(selected: EligibleBackup, inventory: BackupInventory
   } catch { return changed; }
   if (fresh.recordSha256 !== selected.recordSha256 || fresh.device !== selected.device || fresh.inode !== selected.inode) return changed;
   const pinned = await backupGit(gitCwd, ["rev-parse", "--verify", "--quiet", `${record.ref}^{commit}`]);
-  if (pinned.exitCode !== 0 || pinned.stdout !== record.commit) return changed;
+  if (pinned.exitCode !== 0 || pinned.stdout !== refTarget(record)) return changed;
   const protection = await liveProtection(record, inventory.commonGitDir);
   if (protection.protected) return { kind: "kept", reason: `it is now protected: ${protection.reason}` };
   try { await lstat(deleting); return { kind: "kept", reason: `${safeDisplay(deleting)} already exists` }; }
@@ -444,7 +446,7 @@ async function deleteBackup(selected: EligibleBackup, inventory: BackupInventory
   catch { return restore("it changed while it was being deleted"); }
   const recheck = await liveProtection(record, inventory.commonGitDir);
   if (recheck.protected) return restore(`it became protected: ${recheck.reason}`);
-  const dropped = await backupGit(gitCwd, ["update-ref", "-m", "timber backup done", "-d", record.ref, record.commit]);
+  const dropped = await backupGit(gitCwd, ["update-ref", "-m", "timber backup done", "-d", record.ref, refTarget(record)]);
   if (dropped.exitCode !== 0) return restore("its private ref changed");
 
   const blobs = moved.manifest.flatMap(entry => entry.type === "file" ? [entry.blob] : []);
@@ -478,10 +480,11 @@ async function planUnfinished(item: UnfinishedDeletion): Promise<UnfinishedPlan>
     recordSha256 = digest(recordBytes);
     allowed.add("record.json");
     if (present.has("manifest.json")) {
+      if (record.version === 3) throw unsafe;
       const manifestText = await readPrivateText(join(item.directory, "manifest.json"));
       if (digest(manifestText) !== record.manifestSha256) throw unsafe;
       const manifest = validateManifest(JSON.parse(manifestText));
-      allowed = expectedNames({ manifest });
+      allowed = expectedNames({ record, manifest });
     }
   } else if (present.size) {
     throw unsafe;
@@ -509,12 +512,12 @@ async function finishUnfinished(item: UnfinishedDeletion, plan: UnfinishedPlan, 
   const pinned = await backupGit(gitCwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
   if ((pinned.exitCode ?? 2) > 1) return { kind: "kept", reason: "its private ref cannot be checked" };
   if (pinned.exitCode === 0) {
-    if (fresh.record === null || pinned.stdout !== fresh.record.commit) {
+    if (fresh.record === null || pinned.stdout !== refTarget(fresh.record)) {
       return { kind: "kept", reason: "its private ref does not match a readable record; inspect it manually" };
     }
     const protection = await liveProtection(fresh.record, inventory.commonGitDir);
     if (protection.protected) return { kind: "kept", reason: `it is protected: ${protection.reason}` };
-    const dropped = await backupGit(gitCwd, ["update-ref", "-m", "timber backup done", "-d", ref, fresh.record.commit]);
+    const dropped = await backupGit(gitCwd, ["update-ref", "-m", "timber backup done", "-d", ref, refTarget(fresh.record)]);
     if (dropped.exitCode !== 0) return { kind: "kept", reason: "its private ref changed" };
   }
   try { await removeNamed(item.directory, fresh.device, fresh.inode, fresh.names); }
@@ -805,7 +808,7 @@ async function rewriteRecord(
     return discard("it changed after it was selected");
   }
   const pinned = await backupGit(repository.primaryWorktreeRoot, ["rev-parse", "--verify", "--quiet", `${record.ref}^{commit}`]);
-  if (pinned.exitCode !== 0 || pinned.stdout !== record.commit) return discard("its private ref changed");
+  if (pinned.exitCode !== 0 || pinned.stdout !== refTarget(record)) return discard("its private ref changed");
   try { await rename(temporary, join(fresh.directory, "record.json")); }
   catch { return discard("its record could not be replaced"); }
   return null;
@@ -863,7 +866,7 @@ export async function startRebaseRetention(
   for (const item of inventory.items) {
     if (item.kind !== "backup" || item.protection.protected) continue;
     const { record } = item;
-    if (record.version !== 2 || record.origin !== "rebase" || record.retentionStartedAt !== null || record.branch === null) continue;
+    if (!isRebaseBackup(record) || record.retentionStartedAt !== null || record.branch === null) continue;
     const admin = sourceAdmin(record, inventory.commonGitDir);
     if (admin === null) continue;
     const seen = observedAdmin !== null && observed!.branch === record.branch && samePath(admin, observedAdmin);

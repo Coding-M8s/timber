@@ -48,7 +48,7 @@ async function readJson(path: string): Promise<Record<string, unknown>> {
   return JSON.parse(await fs.readFile(path, "utf8")) as Record<string, unknown>;
 }
 
-test("--paused-rebase backs up a paused rebase by branch, with its ignored files, and lists it", async () => {
+test("--paused-rebase backs up a paused rebase by branch, without its ignored files, and lists it", async () => {
   await withRepository(async (primary, directory) => {
     const target = await pausedWorktree(primary, directory);
     const head = await git(target, "rev-parse", "HEAD");
@@ -60,7 +60,11 @@ test("--paused-rebase backs up a paused rebase by branch, with its ignored files
     expect(id).toBeDefined();
     const stored = join(primary, ".git/timber/backups", id!);
     expect(await readJson(join(stored, "record.json"))).toMatchObject({ origin: "rebase", branch, commit: head, retentionStartedAt: null });
-    expect(await fs.readFile(join(stored, "manifest.json"), "utf8")).toContain("\".env\"");
+    expect(created.stdout).toContain("Ignored files, such as .env, are not included in this backup.");
+    expect(await fs.readdir(stored)).toEqual(["record.json"]);
+    const files = await git(primary, "ls-tree", "-r", "--name-only", `refs/timber/backups/${id}`);
+    expect(files.split("\n")).toContain("tracked.txt");
+    expect(files).not.toContain(".env");
     const listed = JSON.parse((await cli(primary, ["backup", "list", "--json"])).stdout) as { backups: { id: string; branch: string }[] };
     expect(listed.backups).toEqual([expect.objectContaining({ id, branch })]);
     // The paused rebase is left exactly as it was.

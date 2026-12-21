@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { execa } from "execa";
-import { chmod, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { launchAgent } from "../src/agent";
 import { cleanupBackups, startRebaseRetention } from "../src/backup/lifecycle";
@@ -83,7 +83,7 @@ test("assistant resolves, stages and continues; task carries config then CLI not
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("AI assistance requested with --resolve.");
     // The terminal is never empty while the backup is made.
-    const starting = result.stdout.indexOf(`Backing up ${s.target}, including ignored files...\n`);
+    const starting = result.stdout.indexOf(`Backing up ${s.target}, tracked and untracked files (ignored files are not included)...\n`);
     expect(starting).toBeGreaterThanOrEqual(0);
     expect(starting).toBeLessThan(result.stdout.indexOf("Backup created: "));
     expect(result.stdout.indexOf("Backup created: ")).toBeLessThan(result.stdout.indexOf("AI assistance requested"));
@@ -219,7 +219,7 @@ test("attach backs up a partial manual resolution and leaves it untouched when t
     const restored = join(directory, "restored");
     expect((await cli(primary, "backup", "restore", id, restored)).exitCode).toBe(0);
     expect(await readFile(join(restored, "tracked.txt"), "utf8")).toBe("half done\n");
-    expect(await readFile(join(restored, ".env"), "utf8")).toBe("SECRET=1\n");
+    expect(await Bun.file(join(restored, ".env")).exists()).toBe(false);
     const listed = await cli(primary, "backup", "list");
     expect(listed.stdout).toContain("rebase in progress");
   });
@@ -273,6 +273,26 @@ test("backup failure stops before the assistant; no conflict means no assistant"
     const clean = await invoke(primary, [s.target, "--resolve"]);
     expect(clean.code).toBe(0);
     expect(await Bun.file(marker).exists()).toBe(false);
+    expect(await backups(primary)).toBe("");
+  });
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a snapshot that cannot be complete stops before the assistant", async () => {
+  await withRepository(async (primary, directory) => {
+    const marker = join(directory, "launched");
+    const s = await conflicted(primary, directory, `touch ${JSON.stringify(marker)}`);
+    expect((await cli(primary, "rebase", s.target)).exitCode).toBe(1);
+    await mkdir(join(s.target, "private"));
+    await writeFile(join(s.target, "private", "untracked.txt"), "cannot be listed\n");
+    await chmod(join(s.target, "private"), 0o000);
+    try {
+      const result = await invoke(primary, [s.target, "--resolve"]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("Cannot read a directory in the worktree");
+      expect(result.stderr).toContain("assistant was not started");
+    } finally { await chmod(join(s.target, "private"), 0o755); }
+    expect(await Bun.file(marker).exists()).toBe(false);
+    expect(await paused(s.target)).toBe(true);
     expect(await backups(primary)).toBe("");
   });
 });

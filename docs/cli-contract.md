@@ -118,8 +118,9 @@ paths launches nothing and gives native guidance.
 Before launch, revalidate registration, Git identity, `rebase-merge/head-name`
 (the branch must not be checked out elsewhere), `orig-head` and `onto`, and
 require unmerged paths. Then create and verify a recovery backup of the paused
-worktree (files including ignored files; not the index or rebase state), which
-prints its start line and, on a terminal, its progress as `backup create` does.
+worktree, a [Git snapshot](#paused-rebase-snapshot-342) of its tracked and
+untracked files (not ignored files, the index or rebase state), which prints its
+start line and, on a terminal, its progress as `backup create` does.
 Backup failure, or a rebase that changed while it was made, stops the run before the
 assistant with native guidance and a nonzero exit.
 
@@ -150,7 +151,8 @@ While the rebase is still on the same step (same HEAD and `msgnum`), changed
 conflict paths are listed, and paths changed outside the conflict set are warned
 about. After the rebase completed, every remaining dirty path is warned about.
 While it is paused at a later step, only new untracked paths are attributable.
-Ignored files are not compared; the backup holds their earlier content. Refs
+Ignored files are neither compared nor backed up: Timber cannot see or recover a
+change the assistant makes to one, such as `.env`. Refs
 other than the rebased branch and Timber backups that changed during the session
 are warned about. Warnings name the backup.
 
@@ -862,19 +864,24 @@ recorded branch (detached HEAD); `timber backup create` without the flag keeps
 refusing it. `--paused-rebase` refuses a worktree with no paused rebase, a rebase
 paused by Git's apply backend, and a rebase started from a detached HEAD (its branch
 cannot be read). It reads the branch from Git's rebase state once the worktree's
-registration and identity are checked, so both paths make the same backup.
+registration and identity are checked, so both paths make the same backup: a
+[paused-rebase snapshot](#paused-rebase-snapshot-342). Where this section
+describes copied files, manifests and blobs, it means the file copy that
+`timber backup create` makes without the flag.
 
 Storage lives in `<commonGitDir>/timber/backups/`, outside every worktree, so
 `timber done` or `git worktree remove` cannot delete it. Deleting the repository's
 common Git directory deletes its backups. Directories are 0700 and files 0600
-(private ACLs on Windows). A published backup `<id>/` holds `record.json`,
-`manifest.json` and numbered regular-file blobs. IDs are
+(private ACLs on Windows). A published file copy `<id>/` holds `record.json`,
+`manifest.json` and numbered regular-file blobs; a snapshot holds only
+`record.json`. IDs are
 `<UTC YYYYMMDDTHHMMSSZ>-<8 lowercase hex>`. The private ref
-`refs/timber/backups/<id>` pins the original commit; default fetch/push refspecs do
-not transfer it and Timber never pushes it. Backups copy ignored files, including
-secrets such as `.env`. Timber never prints file names, contents or link targets.
+`refs/timber/backups/<id>` pins the original commit, or a snapshot's own commit;
+default fetch/push refspecs do not transfer it and Timber never pushes it. File
+copies include ignored files, including secrets such as `.env`; snapshots do not.
+Timber never prints file names, contents or link targets.
 
-The snapshot walks the worktree root without following symlinks. It records
+A file copy walks the worktree root without following symlinks. It records
 directories, regular files with their bytes and permission bits (0777 only), and
 symlinks with their literal targets; empty directories are kept and hard links
 become independent files. Tracked, modified, untracked and ignored content is
@@ -906,16 +913,19 @@ source worktree, its index or its refs, and never runs hooks, editors or agents.
 
 Once the worktree's registration and identity are checked, and before expiry
 cleanup, the storage check or the copy, print `Backing up <worktree>, including
-ignored files...` so the terminal is never empty during a long copy (#330). For a
+ignored files...`, or for a paused rebase `Backing up <worktree>, tracked and
+untracked files (ignored files are not included)...`, so the terminal is never
+empty during a long copy (#330). For a
 person at a terminal (interactive, no `--result-file`, `TERM` not `dumb`), a backup
 still running after about a second redraws one status line in place, at most four
-times a second, with entries and bytes copied, then verified, out of the totals. It
+times a second, with entries and bytes copied, then verified, out of the totals (a
+snapshot reports copying only). It
 never names a file and is erased before any later output, including errors and an
 interrupt; a line wider than the terminal is not drawn. Other output stays
 line-based, with no redraws.
 
-Report the ID, worktree, branch, commit, entry count, size, storage directory, that
-ignored files were copied, and the restore command.
+Report the ID, worktree, branch, commit, entry count, size, storage directory,
+whether ignored files were copied or left out, and the restore command.
 
 Restore resolves `<destination>` from the invoking directory. It must not exist,
 its parent must be an existing directory, and it must not be inside the common Git
@@ -939,6 +949,70 @@ backup. If Git fails before creating the worktree but leaves the branch, report 
 workspace and branch, returns nonzero, and reports exact
 `git worktree remove --force` and `git branch -D` commands for manual removal.
 
+### Paused-rebase snapshot (#342)
+
+A paused rebase is backed up by Git instead of by copying files, so the time it
+takes does not grow with ignored folders such as `node_modules`.
+
+Timber lists the index entries and the untracked files that are not ignored,
+reads each path without following links, and writes every file and link target
+with `git hash-object --no-filters`. It builds a temporary index inside
+`.incomplete-<id>/` from those object IDs, writes the tree, commits it with `HEAD`
+as the only parent under a fixed Timber identity, and checks that the commit holds
+exactly the listed paths. The real index, working files and rebase state are not
+changed, and no hooks, filters or fsmonitor program run. The preflight, private
+ref, publish-by-rename and failure rules above apply.
+
+The snapshot holds tracked and untracked files as they are on disk, including
+conflicted files with their markers, staged files that match an ignore rule and
+assume-unchanged files. Files are written without filters, so clean filters (such
+as Git LFS), line-ending conversion, `ident` and `working-tree-encoding` do not
+apply: the snapshot holds the bytes on disk, and large or converted files take
+their full size in the object database.
+
+It does not hold:
+
+- ignored files, as the ignore rules on disk during the pause define them. A
+  conflicted or changed `.gitignore` can leave a secret such as `.env` not
+  ignored, and it is then stored;
+- the index, so staging is lost, or the rebase state;
+- the contents of submodules and nested repositories, committed or not. A
+  submodule is recorded as its checked-out commit;
+- empty directories, or permission bits other than executable;
+- untracked sockets, FIFOs and devices, which Git does not list.
+
+A directory or file that cannot be read, a tracked path replaced by an
+unsupported file type, a name that is not valid UTF-8 or that Git cannot store
+(such as `git~1`), or a change during the backup refuses the whole backup.
+
+Storage differs from a file copy:
+
+- The files are objects in the repository's object database, with Git's usual
+  permissions rather than private 0600 files. `git log --all` shows the snapshot
+  commit, and `git push --mirror` would send it and its files.
+- Timber does not force these objects to disk beyond what Git's `core.fsync`
+  settings do. A power loss soon after creation can damage the backup; restore
+  detects that.
+- Deleting the backup removes its ref. Git removes the objects at a later garbage
+  collection. A refused or cancelled backup can leave unreferenced objects too.
+- Size and entry count are those of the files held. Git stores unchanged content
+  once, so a snapshot usually adds far less on disk, but the storage warning
+  counts the full size.
+
+The record is version 3: the version 2 fields without `manifestSha256`, with
+`origin: "rebase"` and `snapshot`, the commit the ref names. `commit` remains the
+source `HEAD`. A usable snapshot is a private directory holding only
+`record.json`, whose ref names `snapshot`. Releases without snapshots list it as
+not usable and never delete it. Paused-rebase backups made by earlier releases are
+version 2 file copies and keep working.
+
+Restore checks that the ref names `snapshot`, that its parent is `commit`, and
+that its files match the recorded count and size, before creating anything. It
+creates the recovery worktree at `commit` as above and writes each file with its
+stored bytes, so no smudge filter or line-ending conversion applies, checking
+every object ID. Permissions follow the umask, executable files stay executable,
+and a submodule becomes an empty directory.
+
 Ordinary `rebase` behavior is unchanged. Listing, deletion and the `done`
 lifecycle are below (#120); retention and the storage warning follow (#121).
 
@@ -951,7 +1025,10 @@ worktree path, protection status and expiry, followed by the total size. Names,
 branches and paths are rendered with control characters escaped. A usable backup
 is a private directory, not a link, whose record and manifest validate as for
 restore, which holds exactly the record, the manifest and the listed blobs, and
-whose ref names the recorded commit. Everything else is reported under "Not
+whose ref names the recorded commit. A
+[paused-rebase snapshot](#paused-rebase-snapshot-342) instead holds only the
+record and its ref names `snapshot`, here and in the deletion rules below; its
+entry says that ignored files are not included. Everything else is reported under "Not
 usable" with a reason and is never offered for deletion: malformed, unreadable or
 nonprivate records, links, unexpected or missing files, a missing or moved ref,
 `.incomplete-<id>` directories, unrecognized names, and refs with no backup
@@ -977,7 +1054,7 @@ type BackupListRecord = {
   backups: {                  // usable backups, ascending ID
     id: string;
     branch: string | null;    // recorded source branch; null for detached HEAD
-    commit: string;           // recorded commit, pinned by refs/timber/backups/<id>
+    commit: string;           // source commit; refs/timber/backups/<id> names it, or a snapshot on it
     createdAt: string;        // creation time as recorded; Timber writes ISO 8601 UTC
     bytes: number;            // snapshot size in bytes
     entries: number;          // snapshot entry count
@@ -1015,7 +1092,7 @@ version 1; incompatible changes need a new schema version. See the
 
 Expiry: version 1 records carry no retention policy, so expiry is shown as
 "none, no retention policy; kept until deleted". Timber never derives an expiry
-for a record without a recorded policy. Version 2 records carry one; see
+for a record without a recorded policy. Version 2 and 3 records carry one; see
 [retention](#backup-retention-and-storage-warning-121).
 
 Protection: a backup is protected while a rebase is active or uncertain for it.
@@ -1112,7 +1189,9 @@ invalid. Diagnostics name the file and key, never the value.
 
 ### Records and policy capture
 
-New backups write record version 2. It adds three fields to version 1:
+New file copies write record version 2, and
+[paused-rebase snapshots](#paused-rebase-snapshot-342) version 3. Both add three
+fields to version 1:
 
 - `origin`: `"manual"` for `timber backup create`, `"rebase"` for the backup
   `rebase --resolve` or `backup create --paused-rebase` makes of a paused rebase
@@ -1121,7 +1200,7 @@ New backups write record version 2. It adds three fields to version 1:
 - `keep`: `true` when the backup is kept indefinitely
 
 The policy is captured at creation. Later configuration changes affect only new
-backups. A version 2 backup with a number of retention days expires at `createdAt`
+backups. A version 2 or 3 backup with a number of retention days expires at `createdAt`
 plus that many 24-hour days, and is expired from that instant on (the boundary
 counts as expired). A record whose `createdAt` cannot be parsed is not usable, as
 today.
@@ -1255,10 +1334,12 @@ it:
    failure is reported on stderr and does not stop creation, but the command
    then exits 1 after creating the backup. Storage that cannot be inventoried
    refuses with no backup created.
-3. Measures the snapshot. If the warning is on and the usable backups' total
+3. Measures the files to back up (for a paused rebase, tracked and untracked
+   files only). If the warning is on and the usable backups' total
    plus the new snapshot size exceeds the threshold, it warns before copying
    anything (below).
-4. Creates the backup as in #119, writing the version 2 record.
+4. Creates the backup as in #119, writing the version 2 record, or version 3 for
+   a paused rebase.
 
 The report adds the retention (`Retention: expires <ISO time> (7 days)`, `kept
 indefinitely`, or `kept until deleted (backup_retention_days = false)`), the

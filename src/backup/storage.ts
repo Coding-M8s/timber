@@ -42,7 +42,27 @@ export interface BackupRecordV2 extends Omit<BackupRecordV1, "version"> {
   retentionStartedAt?: string | null;
 }
 
-export type BackupRecord = BackupRecordV1 | BackupRecordV2;
+/**
+ * Version 3 is a Git snapshot of a paused rebase: no manifest and no copied files. The private
+ * ref names `snapshot`, a commit of the files whose parent is `commit`.
+ */
+export interface BackupRecordV3 extends Omit<BackupRecordV2, "version" | "manifestSha256" | "origin"> {
+  version: 3;
+  origin: "rebase";
+  snapshot: string;
+}
+
+export type BackupRecord = BackupRecordV1 | BackupRecordV2 | BackupRecordV3;
+
+/** The object a usable backup's private ref names. */
+export function refTarget(record: BackupRecord): string {
+  return record.version === 3 ? record.snapshot : record.commit;
+}
+
+/** A backup of a paused rebase, whose retention waits for that rebase to end. */
+export function isRebaseBackup(record: BackupRecord): record is BackupRecordV2 | BackupRecordV3 {
+  return record.version !== 1 && record.origin === "rebase";
+}
 
 export const maxRetentionDays = 36500;
 
@@ -137,12 +157,14 @@ function mode(value: unknown): value is number {
 
 export function validateRecord(value: unknown, id: string): BackupRecord {
   const keys = ["version", "id", "createdAt", "commonGitDir", "worktreePath", "worktreeGitDir", "branch", "commit", "ref",
-    "entries", "bytes", "manifestSha256"];
-  const version2 = isRecord(value) && value.version === 2;
+    "entries", "bytes"];
+  const version3 = isRecord(value) && value.version === 3;
+  const version2 = isRecord(value) && (value.version === 2 || version3);
   const rebase = version2 && value.origin === "rebase";
   const version2Keys = [...keys, "origin", "retentionDays", "keep", ...rebase ? ["retentionStartedAt"] : []];
-  if (!isRecord(value) || !exactKeys(value, version2 ? version2Keys : keys)
-    || (value.version !== 1 && !version2) || value.id !== id
+  const content = version3 ? "snapshot" : "manifestSha256";
+  if (!isRecord(value) || !exactKeys(value, [...version2 ? version2Keys : keys, content])
+    || (value.version !== 1 && !version2) || (version3 && !rebase) || value.id !== id
     || (rebase && !(value.retentionStartedAt === null
       || (typeof value.retentionStartedAt === "string" && !Number.isNaN(Date.parse(value.retentionStartedAt)))))
     || (version2 && ((value.origin !== "manual" && !rebase) || typeof value.keep !== "boolean"
@@ -155,7 +177,7 @@ export function validateRecord(value: unknown, id: string): BackupRecord {
     || !(value.branch === null || (typeof value.branch === "string" && value.branch.length > 0))
     || typeof value.commit !== "string" || !oid.test(value.commit) || value.ref !== backupRef(id)
     || !count(value.entries) || !count(value.bytes)
-    || typeof value.manifestSha256 !== "string" || !sha256.test(value.manifestSha256)) {
+    || typeof value[content] !== "string" || !(version3 ? oid : sha256).test(value[content])) {
     throw new BackupRecordError("Backup record is malformed or unsupported; it cannot be used.");
   }
   return value as unknown as BackupRecord;
@@ -169,7 +191,7 @@ function validSegment(segment: string): boolean {
   return segment.toLowerCase() !== ".git";
 }
 
-function validPath(path: unknown): path is string {
+export function validPath(path: unknown): path is string {
   if (typeof path !== "string" || !path || path.includes("\0") || path.startsWith("/")) return false;
   return path.split("/").every(validSegment);
 }
@@ -238,24 +260,28 @@ export async function readBackupAt(directory: string, id: string): Promise<Publi
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new BackupRecordError("No backup with that ID exists in this repository.");
     throw new BackupRecordError("Backup storage is not a private directory; inspect it before retrying.");
   }
-  let recordBytes: Buffer, recordText: string, manifestText: string;
+  const unreadable = () => new BackupRecordError("Backup record or manifest is missing, unreadable or not private; it cannot be used.");
+  const malformed = (error: unknown) => error instanceof BackupRecordError ? error
+    : new BackupRecordError("Backup record or manifest is malformed; it cannot be used.");
+  let recordBytes: Buffer, record: BackupRecord;
+  try { recordBytes = await readPrivateBytes(join(directory, "record.json")); }
+  catch { throw unreadable(); }
+  const manifestText = await readPrivate(join(directory, "manifest.json")).catch(() => null);
+  // Without a manifest only a readable Git snapshot record is complete.
+  try { record = validateRecord(JSON.parse(recordBytes.toString("utf8")), id); }
+  catch (error) { throw manifestText === null ? unreadable() : malformed(error); }
+  const found = { directory, record, recordSha256: digest(recordBytes), device: info.dev, inode: info.ino };
+  // A Git snapshot has no manifest; its files are checked against the record when restored.
+  if (record.version === 3) return { ...found, manifest: [] };
+  if (manifestText === null) throw unreadable();
+  let manifest: ManifestEntry[];
   try {
-    recordBytes = await readPrivateBytes(join(directory, "record.json"));
-    recordText = recordBytes.toString("utf8");
-    manifestText = await readPrivate(join(directory, "manifest.json"));
-  } catch { throw new BackupRecordError("Backup record or manifest is missing, unreadable or not private; it cannot be used."); }
-  let record: BackupRecord, manifest: ManifestEntry[];
-  try {
-    record = validateRecord(JSON.parse(recordText), id);
     if (digest(manifestText) !== record.manifestSha256) throw new BackupRecordError("Backup manifest does not match its record; it cannot be used.");
     manifest = validateManifest(JSON.parse(manifestText));
-  } catch (error) {
-    if (error instanceof BackupRecordError) throw error;
-    throw new BackupRecordError("Backup record or manifest is malformed; it cannot be used.");
-  }
+  } catch (error) { throw malformed(error); }
   const bytes = manifest.reduce((total, entry) => total + (entry.type === "file" ? entry.size : 0), 0);
   if (manifest.length !== record.entries || bytes !== record.bytes) {
     throw new BackupRecordError("Backup manifest totals do not match its record; it cannot be used.");
   }
-  return { directory, record, manifest, recordSha256: digest(recordBytes), device: info.dev, inode: info.ino };
+  return { ...found, manifest };
 }
