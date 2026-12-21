@@ -283,7 +283,7 @@ async function assist(
       `Assistant: ${safeDisplay(basename(agent.command))} (handoff: ${handoff}). It runs in this terminal with your permissions.`,
       "Timber tells it to change only the conflicts, but cannot enforce what it reads, runs or changes.",
       `Branch: ${safeDisplay(branch)}. Original branch tip: ${originalTip}.`,
-      `Recovery backup: ${backup}. It holds files only, including ignored files; staging and rebase state are not captured.`,
+      `Recovery backup: ${backup}. It holds tracked and untracked files; ignored files, staging and rebase state are not captured.`,
       "",
     ].join("\n"));
     result = await services.launchAgent(worktree, resolveAgentCommand(agent, handoff, taskPath), {

@@ -39,9 +39,13 @@ Older Timber releases reject these keys, so put them in machine defaults
 1. Without a paused rebase, Timber runs the usual rebase. No conflicts means no
    assistant. With a rebase already paused, `--resolve` attaches to it without
    fetching; `--base` is refused then.
-2. Timber backs up the paused worktree, including ignored files such as `.env`.
-   Staging and rebase state are not captured. If the backup fails, the assistant
-   does not start. Its retention period starts only once Timber sees the rebase
+2. Timber backs up the paused worktree as a
+   [Git snapshot](cli-contract.md#paused-rebase-snapshot-342) of its tracked and
+   untracked files. Ignored files such as `.env` are not included, so the backup
+   cannot recover one the assistant changes. Staging, rebase state and the
+   contents of submodules and nested repositories are not captured either. If the
+   backup fails, the assistant does not start. Its retention period starts only
+   once Timber sees the rebase
    finish or be aborted, so it cannot expire while the rebase is still going.
    `timber backup create --paused-rebase <worktree>` makes the same backup on
    its own, for a tool that hands the conflicts to an assistant itself.

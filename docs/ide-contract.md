@@ -739,6 +739,10 @@ Human stdout/stderr and exit codes are unchanged. The record has
   finish or be aborted. It refuses, creating nothing, without a paused rebase,
   for a rebase paused by Git's apply backend, and for a rebase started from a
   detached HEAD. Without the flag, a paused rebase is refused as before.
+- The `--paused-rebase` backup is a
+  [Git snapshot](cli-contract.md#paused-rebase-snapshot-342) of tracked and
+  untracked files. Ignored files are not included; say so if the app describes
+  what was backed up.
 - An app backing up before it hands conflicts to an agent should show the
   command first and send nothing unless `result` is `created`.
 - Without a terminal, a storage warning refuses (`refused`); the human stderr
@@ -2933,6 +2937,8 @@ storage, and contacts nothing. The schema, ordering and failure rules are in the
   when it is null because the remains cannot be read, the command refuses.
 - Backups can contain copies of ignored files, including secrets such as `.env`,
   even after their source worktree is removed. Say so where backups are shown.
+  Backups of a paused rebase do not include ignored files; the list does not yet
+  say which kind a backup is.
 - Branches, paths and names are text recorded at backup time or found in
   storage. Display them as untrusted text; do not pass them to a shell.
 

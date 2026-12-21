@@ -29,13 +29,22 @@ export function isGitName(name: string): boolean {
   return process.platform === "darwin" || process.platform === "win32" ? name.toLowerCase() === ".git" : name === ".git";
 }
 
+/** A symlink's literal target; the link is never followed. */
+export async function readLinkTarget(path: string): Promise<string> {
+  try { return decodeName(await readlink(path, { encoding: "buffer" })); }
+  catch (error) {
+    if (error instanceof SnapshotError) throw error;
+    throw new SnapshotError("Cannot read a symlink in the worktree; it may have changed during backup. No backup was created.");
+  }
+}
+
 /** Ordered so every directory precedes its children. */
 export type SnapshotListing = Map<string, Observed>;
 
 const chunkBytes = 1024 * 1024;
 const storageMarginBytes = 1024 * 1024;
 
-function decodeName(raw: Buffer): string {
+export function decodeName(raw: Buffer): string {
   const name = raw.toString("utf8");
   if (!Buffer.from(name, "utf8").equals(raw)) {
     throw new SnapshotError("The worktree contains a file name that is not valid UTF-8; backups do not support it, so no backup was created.");
@@ -43,7 +52,7 @@ function decodeName(raw: Buffer): string {
   return name;
 }
 
-function observe(info: BigIntStats, type: Observed["type"], target?: string): Observed {
+export function observe(info: BigIntStats, type: Observed["type"], target?: string): Observed {
   return {
     type, mode: Number(info.mode & 0o777n), size: info.size, dev: info.dev, ino: info.ino,
     mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, ...(target === undefined ? {} : { target }),
@@ -75,13 +84,7 @@ export async function walkWorktree(root: string, excludedRoots: readonly string[
       } else if (info.isFile()) {
         listing.set(relative, observe(info, "file"));
       } else if (info.isSymbolicLink()) {
-        let target: string;
-        try { target = decodeName(await readlink(absolute, { encoding: "buffer" })); }
-        catch (error) {
-          if (error instanceof SnapshotError) throw error;
-          throw new SnapshotError("Cannot read a symlink in the worktree; it may have changed during backup. No backup was created.");
-        }
-        listing.set(relative, observe(info, "symlink", target));
+        listing.set(relative, observe(info, "symlink", await readLinkTarget(absolute)));
       } else {
         throw new SnapshotError("The worktree contains a socket, FIFO, device or other unsupported file type; move it aside before retrying. No backup was created.");
       }
@@ -126,7 +129,7 @@ export async function assertStorageSpace(directory: string, bytes: number): Prom
 }
 
 /** FileHandle.write may write fewer bytes than requested; never accept a short write. */
-async function writeAll(handle: FileHandle, chunk: Buffer): Promise<void> {
+export async function writeAll(handle: FileHandle, chunk: Buffer): Promise<void> {
   let offset = 0;
   while (offset < chunk.length) {
     const { bytesWritten } = await handle.write(chunk, offset, chunk.length - offset);
@@ -135,7 +138,7 @@ async function writeAll(handle: FileHandle, chunk: Buffer): Promise<void> {
   }
 }
 
-function concurrentChange(): SnapshotError {
+export function concurrentChange(): SnapshotError {
   return new SnapshotError("The worktree changed while it was being backed up; no backup was created. Stop editing the worktree and retry.");
 }
 

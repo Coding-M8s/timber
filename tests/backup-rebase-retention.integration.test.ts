@@ -41,7 +41,7 @@ async function pausedBackup(primary: string, directory: string) {
   expect(out.stdout).toContain("Retention: not started; 7 days start once the rebase it was made for is seen to finish or be aborted");
   const id = report.id!;
   const record = await readRecord(primary, id);
-  expect(record).toMatchObject({ version: 2, origin: "rebase", retentionDays: 7, keep: false, retentionStartedAt: null, branch });
+  expect(record).toMatchObject({ version: 3, origin: "rebase", retentionDays: 7, keep: false, retentionStartedAt: null, branch });
   return { target, id, createdAt: Date.parse(record.createdAt as string) };
 }
 

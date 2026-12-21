@@ -14,12 +14,13 @@ import { cleanupExpiredBackups, readInventory, reviewBackupDeletion } from "./li
 import { describeRetention, isExpired, type BackupSettings } from "./retention";
 import type { RepositoryContext, Worktree, WorktreeInventory } from "../types";
 import { gitCommand } from "../platform/git-command";
+import { readGitSnapshot, restoreGitSnapshot, storeGitSnapshot, walkGitWorktree } from "./git-snapshot";
 import {
-  assertStorageSpace, copySnapshot, restoreSnapshot, sameListing, SnapshotError, snapshotBytes, verifyBlobs, walkWorktree,
+  assertStorageSpace, concurrentChange, copySnapshot, restoreSnapshot, sameListing, SnapshotError, snapshotBytes, verifyBlobs, walkWorktree,
 } from "./snapshot";
 import {
   BackupRecordError, backupIdPattern, backupRef, createPrivateDirectory, digest, ensureBackupsRoot, formatBytes, newBackupId, readPublishedBackup,
-  recoveryBranch, writePrivateFile, type BackupRecord,
+  recoveryBranch, refTarget, writePrivateFile, type BackupRecord, type BackupRecordV2, type PublishedBackup,
 } from "./storage";
 
 async function output(cwd: string, args: readonly string[]): Promise<string> {
@@ -137,7 +138,8 @@ export interface BackupCreateOptions {
   /**
    * Set by `timber rebase --resolve` and `timber backup create --paused-rebase`: accept
    * a paused merge-backend rebase of this branch (detached HEAD) and record the branch.
-   * The index and rebase state are still not captured.
+   * The backup is then a Git snapshot without ignored files; the index and rebase state
+   * are not captured.
    */
   pausedRebaseBranch?: string;
   /**
@@ -201,6 +203,12 @@ function storageWarning(bytes: number, use: StorageUse, threshold: number): stri
   ];
 }
 
+/** The size of what would be backed up: a paused rebase leaves ignored files out. */
+async function measuredBytes(source: Source): Promise<number> {
+  if (source.pausedBranch === undefined) return snapshotBytes(await walkWorktree(source.tree.path, source.others));
+  return snapshotBytes((await walkGitWorktree(source.tree.path, source.others)).entries);
+}
+
 /**
  * Warn before backups exceed the configured threshold. Returns false when cancelled.
  * Without a terminal it refuses rather than waiting or assuming consent.
@@ -211,7 +219,7 @@ async function confirmStorage(
   const threshold = settings.warningBytes;
   if (threshold === null) return true;
   for (;;) {
-    const bytes = snapshotBytes(await walkWorktree(source.tree.path, source.others));
+    const bytes = await measuredBytes(source);
     const use = await storageUse(repository, now());
     if (use.total + bytes <= threshold) return true;
     const warning = storageWarning(bytes, use, threshold);
@@ -232,6 +240,61 @@ async function confirmStorage(
   }
 }
 
+/** What one capture produced, before it is recorded and published. */
+interface Capture {
+  /** The object the private ref will name. */
+  target: string;
+  entries: number;
+  bytes: number;
+  /** The file copy's manifest; null for a Git snapshot, which has none. */
+  manifest: string | null;
+  verify?: () => Promise<void>;
+}
+
+/** A private copy of every file, ignored ones included. */
+async function copyFiles(source: Source, root: string, working: string, progress: BackupProgress | undefined): Promise<Capture> {
+  const before = await walkWorktree(source.tree.path, source.others);
+  const bytes = snapshotBytes(before);
+  await assertStorageSpace(root, bytes);
+  const total = { entries: before.size, bytes };
+  const manifest = await copySnapshot(source.tree.path, before, working, done => progress?.update("Copying", done, total));
+  if (!sameListing(before, await walkWorktree(source.tree.path, source.others))) throw concurrentChange();
+  return { target: source.tree.head!, entries: manifest.length, bytes, manifest: JSON.stringify(manifest) + "\n",
+    verify: () => verifyBlobs(working, manifest, done => progress?.update("Verifying", done, total)) };
+}
+
+/** Tracked and untracked files stored by Git, so a paused rebase never waits for ignored folders. */
+async function storeInGit(
+  source: Source, root: string, working: string, id: string, progress: BackupProgress | undefined,
+): Promise<Capture> {
+  const before = await walkGitWorktree(source.tree.path, source.others);
+  const bytes = snapshotBytes(before.entries);
+  await assertStorageSpace(root, bytes);
+  const target = await storeGitSnapshot(source.tree.path, before, join(working, "index"), source.tree.head!, `Timber backup ${id}`, progress);
+  const after = await walkGitWorktree(source.tree.path, source.others);
+  if (!sameListing(before.entries, after.entries)) throw concurrentChange();
+  return { target, entries: before.entries.size, bytes, manifest: null };
+}
+
+type RecordFacts = Omit<BackupRecordV2, "version" | "origin" | "manifestSha256" | "retentionStartedAt">;
+
+function recordFor(facts: RecordFacts, taken: Capture): BackupRecord {
+  // A backup of a paused rebase waits for that rebase's observed end before its retention starts.
+  return taken.manifest === null
+    ? { ...facts, version: 3, origin: "rebase", retentionStartedAt: null, snapshot: taken.target }
+    : { ...facts, version: 2, origin: "manual", manifestSha256: digest(taken.manifest) };
+}
+
+/** Where a published backup is and what it left out. */
+function contentLines(record: BackupRecord, published: string): { stored: string; ignored: string } {
+  if (record.version === 3) {
+    return { stored: `Stored in this repository's Git objects, kept by ${record.ref}; record in ${safeDisplay(published)}`,
+      ignored: "Ignored files, such as .env, are not included in this backup." };
+  }
+  return { stored: `Stored privately in: ${safeDisplay(published)}`,
+    ignored: "Ignored files, including secrets such as .env, were copied into the backup." };
+}
+
 /** Publish a verified snapshot and private ref, or nothing that looks usable. */
 export async function createBackup(
   repository: RepositoryContext, selected: Worktree, io: CommandIO, options: BackupCreateOptions = defaultCreateOptions,
@@ -239,8 +302,8 @@ export async function createBackup(
   const now = options.now ?? (() => new Date());
   const source = await preflight(repository, selected, options.pausedRebaseBranch ?? (options.pausedRebase ? readPausedRebase : undefined));
   const paused = source.pausedBranch;
-  // Copying a large ignored folder can take a while; say so before any slow step starts.
-  io.stdout(`Backing up ${safeDisplay(source.tree.path)}, including ignored files...\n`);
+  // Copying a large folder can take a while; say so, and what is left out, before any slow step starts.
+  io.stdout(`Backing up ${safeDisplay(source.tree.path)}, ${paused === undefined ? "including ignored files" : "tracked and untracked files (ignored files are not included)"}...\n`);
   const progress = options.progress;
   // Erasing the progress line is output only; it must never stop the cleanup of private copies.
   const clearProgress = () => { try { progress?.clear(); } catch { /* Output only. */ } };
@@ -259,14 +322,14 @@ export async function createBackup(
   const published = join(root, id);
   try { await createPrivateDirectory(working); }
   catch { throw new Error("Cannot create private backup storage; check Git directory permissions. No backup was created."); }
-  let refCreated = false;
-  let summary: { entries: number; bytes: number };
+  /** What the private ref names, once this run has created it. */
+  let pinned: string | null = null;
   let record: BackupRecord;
-  // An interrupt must not leave a private copy of ignored secrets behind.
+  // An interrupt must not leave a private copy of ignored secrets, or a ref to an unpublished backup, behind.
   const interrupted = (signal: NodeJS.Signals) => {
     clearProgress();
     rmSync(working, { recursive: true, force: true });
-    if (refCreated) { try { execaSync(gitCommand(), ["-c", `core.hooksPath=${disabledHooks}`, "update-ref", "-d", ref, commit], { cwd: source.tree.path, stdin: "ignore", reject: false, env: environment }); } catch { /* Best effort. */ } }
+    if (pinned !== null) { try { execaSync(gitCommand(), ["-c", `core.hooksPath=${disabledHooks}`, "update-ref", "-d", ref, pinned], { cwd: source.tree.path, stdin: "ignore", reject: false, env: environment }); } catch { /* Best effort. */ } }
     process.removeListener("SIGINT", onInterrupt); process.removeListener("SIGTERM", onTerminate);
     process.kill(process.pid, signal);
   };
@@ -274,64 +337,54 @@ export async function createBackup(
   const onTerminate = () => interrupted("SIGTERM");
   process.on("SIGINT", onInterrupt); process.on("SIGTERM", onTerminate);
   try {
-    const before = await walkWorktree(source.tree.path, source.others);
-    const bytes = snapshotBytes(before);
-    await assertStorageSpace(root, bytes);
-    const total = { entries: before.size, bytes };
-    const manifest = await copySnapshot(source.tree.path, before, working, done => progress?.update("Copying", done, total));
-    const after = await walkWorktree(source.tree.path, source.others);
-    if (!sameListing(before, after)) {
-      throw new SnapshotError("The worktree changed while it was being backed up; no backup was created. Stop editing the worktree and retry.");
-    }
+    const taken = paused === undefined ? await copyFiles(source, root, working, progress)
+      : await storeInGit(source, root, working, id, progress);
     const recheck = await preflight(repository, source.tree, paused);
     if (!samePath(recheck.gitDirectory, source.gitDirectory)) throw new Error("Selected worktree Git identity changed; no backup was created.");
-    await verifyBlobs(working, manifest, done => progress?.update("Verifying", done, total));
+    await taken.verify?.();
     clearProgress();
-    const manifestText = JSON.stringify(manifest) + "\n";
-    record = {
-      version: 2, id, createdAt: now().toISOString(), commonGitDir,
+    record = recordFor({
+      id, createdAt: now().toISOString(), commonGitDir,
       worktreePath: resolve(source.tree.path), worktreeGitDir: await realpath(source.gitDirectory),
-      branch: paused ?? source.tree.branch, commit, ref, entries: manifest.length, bytes, manifestSha256: digest(manifestText),
+      branch: paused ?? source.tree.branch, commit, ref, entries: taken.entries, bytes: taken.bytes,
       retentionDays: options.settings.retentionDays, keep: options.keep,
-      // A backup of a paused rebase waits for that rebase's observed end before its retention starts.
-      ...paused === undefined ? { origin: "manual" as const } : { origin: "rebase" as const, retentionStartedAt: null },
-    };
+    }, taken);
     try {
-      await writePrivateFile(join(working, "manifest.json"), manifestText);
+      if (taken.manifest !== null) await writePrivateFile(join(working, "manifest.json"), taken.manifest);
       await writePrivateFile(join(working, "record.json"), JSON.stringify(record) + "\n");
     } catch { throw new Error("Could not write the backup record; check Git directory permissions and free space. No backup was created."); }
     // Create-only: an empty old value requires that the ref does not exist yet.
-    const created = await git(source.tree.path, ["update-ref", "-m", "timber backup create", ref, commit, ""]);
+    const created = await git(source.tree.path, ["update-ref", "-m", "timber backup create", ref, taken.target, ""]);
     if (created.exitCode !== 0) throw new Error("Could not create the private backup ref; no backup was created.");
-    refCreated = true;
-    if (await output(source.tree.path, ["rev-parse", "--verify", `${ref}^{commit}`]) !== commit) {
+    pinned = taken.target;
+    if (await output(source.tree.path, ["rev-parse", "--verify", `${ref}^{commit}`]) !== pinned) {
       throw new Error("Private backup ref changed unexpectedly; no backup was created.");
     }
     if (await exists(published)) throw new Error("A backup with this ID already exists; retry to generate a new ID.");
     try { await rename(working, published); }
     catch { throw new Error("Could not publish the backup; no backup was created."); }
-    summary = { entries: manifest.length, bytes };
     if (options.report) Object.assign(options.report, { result: "created", id, worktree: source.tree.path, branch: paused ?? source.tree.branch, commit });
   } catch (error) {
     clearProgress();
     await rm(working, { recursive: true, force: true }).catch(() => {});
-    if (refCreated) await git(source.tree.path, ["update-ref", "-d", ref, commit]).catch(() => {});
+    if (pinned !== null) await git(source.tree.path, ["update-ref", "-d", ref, pinned]).catch(() => {});
     if (error instanceof SnapshotError || error instanceof BackupRecordError) throw new Error(error.message);
     throw error;
   } finally {
     process.removeListener("SIGINT", onInterrupt); process.removeListener("SIGTERM", onTerminate);
   }
   // Report only after publication; an output failure must not roll back a published backup.
+  const content = contentLines(record!, published);
   io.stdout([
     `Backup created: ${id}`,
     `Worktree: ${safeDisplay(source.tree.path)}`,
     `Branch: ${paused !== undefined ? `${safeDisplay(paused)} (paused rebase)` : source.tree.branch === null ? "detached HEAD" : safeDisplay(source.tree.branch)}`,
     `Commit: ${commit}`,
-    `Entries: ${summary.entries}, ${formatBytes(summary.bytes)}`,
-    `Stored privately in: ${safeDisplay(published)}`,
+    `Entries: ${record!.entries}, ${formatBytes(record!.bytes)}`,
+    content.stored,
     `Retention: ${describeRetention(record!, now(), false)}`,
     ...await totalLine(repository, now()),
-    "Ignored files, including secrets such as .env, were copied into the backup.",
+    content.ignored,
     "Expired backups that are not protected are deleted by a later timber backup create or timber backup cleanup;",
     options.keep ? "nothing runs in the background." : `nothing runs in the background. Keep this one with: timber backup keep ${id}`,
     `Restore into a new directory with: timber backup restore ${id} <new-directory>`,
@@ -414,6 +467,20 @@ function incompleteRestore(destination: string, branch: string, id: string): For
   ].join("\n"));
 }
 
+/** Check every stored file before anything is created; returns how to write them into a new worktree. */
+async function verifiedFiles(
+  gitCwd: string, { record, manifest, directory }: PublishedBackup,
+): Promise<(destination: string) => Promise<void>> {
+  try {
+    if (record.version === 3) {
+      const entries = await readGitSnapshot(gitCwd, record);
+      return destination => restoreGitSnapshot(destination, gitCwd, entries);
+    }
+    await verifyBlobs(directory, manifest);
+    return destination => restoreSnapshot(destination, directory, manifest);
+  } catch (error) { throw new Error(error instanceof Error ? error.message : "Backup snapshot cannot be verified."); }
+}
+
 /** Recover into a new worktree and branch; never touches the source or the backup. */
 export async function restoreBackup(
   repository: RepositoryContext, id: string, destinationInput: string, cwd: string, io: CommandIO,
@@ -424,16 +491,15 @@ export async function restoreBackup(
   let backup;
   try { backup = await readPublishedBackup(commonGitDir, id); }
   catch (error) { throw new Error(error instanceof Error ? error.message : "Backup cannot be read."); }
-  const { record, manifest, directory } = backup;
+  const { record } = backup;
   // Location inside this common Git directory plus the pinned ref prove membership;
   // the recorded absolute path is informational so a moved repository stays restorable.
   const gitCwd = repository.primaryWorktreeRoot;
   const pinned = await git(gitCwd, ["rev-parse", "--verify", `${record.ref}^{commit}`]);
-  if (pinned.exitCode !== 0 || pinned.stdout !== record.commit) {
+  if (pinned.exitCode !== 0 || pinned.stdout !== refTarget(record)) {
     throw new Error("The backup's private Git ref is missing or no longer names its commit; it was not restored.");
   }
-  try { await verifyBlobs(directory, manifest); }
-  catch (error) { throw new Error(error instanceof Error ? error.message : "Backup snapshot cannot be verified."); }
+  const restoreFiles = await verifiedFiles(gitCwd, backup);
   const destination = await destinationPath(cwd, destinationInput, commonGitDir);
   const branch = recoveryBranch(record.id);
   const existing = await git(gitCwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]);
@@ -456,7 +522,7 @@ export async function restoreBackup(
     const tree = trees.find(candidate => samePath(candidate.path, destination));
     if (!tree || tree.branch !== branch || tree.head !== record.commit) throw new Error("Recovery worktree identity mismatch");
     await assertWorktreeIdentity(repository, uninspected(tree));
-    await restoreSnapshot(destination, directory, manifest);
+    await restoreFiles(destination);
     const index = await git(destination, ["read-tree", record.commit]);
     if (index.exitCode !== 0) throw new Error("read-tree failed");
   } catch {
@@ -473,6 +539,7 @@ export async function restoreBackup(
     `Recovery branch: ${safeDisplay(branch)} at ${record.commit}`,
     `Original branch: ${record.branch === null ? "detached HEAD" : safeDisplay(record.branch)}`,
     "Backed-up changes appear as unstaged or untracked files; original staging was not restored.",
+    ...record.version === 3 ? ["Ignored files were not in this backup."] : [],
     "No hooks, setup, editors or agents were run. The backup was kept unchanged.",
     `Inspect with: git -C ${shellQuoteForDisplay(destination)} status`,
     "",
