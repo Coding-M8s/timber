@@ -62,9 +62,26 @@ unsure, run `timber review <command> --help`.
    succeeds.
 8. Check with `timber review show`. Done when it prints the new round.
 
-In a later round, reuse the slug of each finding that carries over, so
-decisions on it still apply. Publish warns about each slug that disappears, and
-names whoever decided on it, since those decisions are now orphaned.
+### Later rounds
+
+A round lists only the problems this round's review found at `target.commit`. It
+is not a history: earlier rounds stay readable with `timber review show --round <n>`.
+
+1. Before writing the new round, run `timber review sync`, then
+   `timber review show --json` and `timber review decisions --json`.
+2. Leave out each earlier finding that is fixed. Do not list it as "Fixed" or
+   "Resolved", and do not copy a finding because an earlier round had it.
+3. Leave out each finding someone decided to `leave`, unless the code it is about
+   changed since and the problem is now a different one. Say what changed in its
+   `problem`.
+4. When this round's review found the same problem again, reuse its slug, so
+   decisions on it still apply. Write its text for the code as it is now. Give a
+   different problem a new slug, even on the same lines.
+
+Publish warns about each slug that disappears, and names whoever decided on it.
+That is expected for a finding that was fixed or left as is: do not add it back
+to silence the warning. Act on it only when this round has the same problem
+under another slug; then publish again with the old slug and `--round <n>`.
 
 ## Secrets
 

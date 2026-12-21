@@ -125,8 +125,9 @@ test("a new round warns about slugs that vanished, naming who decided on them; a
     const second = await publish(a, join(directory, "round2.json"), { shot: [shotPath] });
     expect(second.stdout.join("")).toContain("Published round 2 of");
     expect(second.stderr.join("")).toBe(
-      'warning: Slug "long-name" from round 1 is not in this round; decisions on it by bob are now orphaned. Keep a finding\'s slug when it carries over.\n'
-      + 'warning: Slug "offline-mode" from round 1 is not in this round. Keep a finding\'s slug when it carries over.\n');
+      'warning: Slug "long-name" from round 1 is not in this round; decisions on it by bob are now orphaned.\n'
+      + 'warning: Slug "offline-mode" from round 1 is not in this round.\n'
+      + "warning: A missing slug is expected when its finding was fixed or left as is. Reuse the old slug only when this round has the same problem under another one.\n");
     // Decisions on a vanished slug are kept and marked.
     const marked = capture(a);
     await runReviewDecisions({}, marked.context, services());

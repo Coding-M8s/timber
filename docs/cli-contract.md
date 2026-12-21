@@ -453,8 +453,10 @@ times; a new round then lands after the one published meanwhile.
 
 A new round is compared with the previous round, and a replaced round with its old
 content. Each slug that disappears is a warning on stderr, naming whoever decided on
-it, since those decisions are now orphaned. Keep a finding's slug when it carries
-over between rounds.
+it, since those decisions are now orphaned. One last warning then says that this is
+expected for a finding that was fixed or left as is. A round lists only the problems
+its own review found; a finding keeps its slug when a later round finds the same
+problem again.
 
 ### Deciding and syncing
 
