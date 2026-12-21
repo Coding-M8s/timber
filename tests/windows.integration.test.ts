@@ -119,7 +119,7 @@ windows("Windows saved credentials use a private ACL and retain the synthetic pa
     const pair = { email: "fixture@example.invalid", token: "SYNTHETIC_WINDOWS_FIXTURE" };
     store.set(jira, pair);
     await withCredentialSave(store, async () => {});
-    expect((await readCredentialStore(env)).get(jira)).toEqual(pair);
+    expect(await (await readCredentialStore(env)).get(jira)).toEqual(pair);
     await assertPrivateStorage(store.path, await lstat(store.path), false);
   });
 }, 120_000);

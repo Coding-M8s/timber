@@ -64,7 +64,7 @@ test("the Bitbucket login is saved privately beside other providers and can be r
   try {
     const env = { HOME: root, XDG_CONFIG_HOME: join(root, "xdg") };
     const store = await readBitbucketCredentialStore(env);
-    expect(store.get()).toBeNull();
+    expect(await store.get()).toBeNull();
     expect(() => store.set({ email: "nope", token: "t" })).toThrow("Atlassian account email");
     store.set({ email: "dev@example.com", token: "SYNTHETIC_TOKEN" });
     expect(store.changes()).toEqual([{ action: "save" }]);

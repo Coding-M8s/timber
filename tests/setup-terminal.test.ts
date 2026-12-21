@@ -435,3 +435,14 @@ test("search picker treats q and digits as query text, ignores empty matches, an
   } finally { prompt.close(); }
   expect(input.isRaw).toBe(false);
 });
+
+test("a wait that no question precedes is drawn at once", () => {
+  const input = Object.assign(new PassThrough(), { isRaw: false, setRawMode(mode: boolean) { this.isRaw = mode; } });
+  const output = new PassThrough(); let displayed = "";
+  output.on("data", bytes => { displayed += bytes.toString(); });
+  const prompt = createKeyboardPrompt(input, output);
+  try {
+    prompt.status?.("Checking the system keyring.");
+    expect(displayed.split("\u001b[2J").at(-1)).toContain("Checking the system keyring.");
+  } finally { prompt.close(); }
+});

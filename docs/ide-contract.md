@@ -964,9 +964,11 @@ and macOS a file carrying `credentials` must be owned by the invoking user with
 mode 0600, or the command fails before using it. Symlinks and files over 1 MiB
 are refused.
 
-Saved credentials follow the existing store rules: plaintext, private to the
-user, outside every Git worktree, shared across repositories, and keyed for
-Jira by site and token mode. Jira credentials need a Jira site in the draft or
+Saved credentials follow the existing store rules: secrets in the
+[system keyring](credentials.md), or in plaintext where there is none; files
+private to the user, outside every Git worktree, shared across repositories, and
+keyed for Jira by site and token mode. `read` reports `saved` from the files
+alone, without asking the keyring. Jira credentials need a Jira site in the draft or
 inherited from machine defaults. The Bitbucket login is the single pair
 `timber pr` uses for bitbucket.org, saved in `credentials/bitbucket.json` as by
 `timber setup`: an Atlassian account email and an API token without whitespace,
@@ -980,7 +982,8 @@ returns them, so an app cannot prefill a saved token.
 makes one read-only current-user request (the same one setup makes for GitHub,
 Linear and Jira; for Bitbucket, `GET https://api.bitbucket.org/2.0/user`) and
 prints one JSON object plus newline to stdout. It exits 0 when `ok` is true and
-1 otherwise. It saves nothing, with or without a draft.
+1 otherwise. It saves no settings, with or without a draft; using a saved login
+may afterwards move it into the [system keyring](credentials.md).
 
 ```ts
 type ConnectionCheck = {

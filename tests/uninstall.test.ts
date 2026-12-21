@@ -3,8 +3,10 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUninstallHandler, type UninstallDependencies } from "../src/commands/uninstall";
+import { replaceKeyringBackend } from "../src/platform/keyring";
 import type { CommandContext } from "../src/services";
 import { git } from "./helpers/git";
+import { fakeKeyring } from "./helpers/keyring";
 
 interface Home {
   root: string; bin: string; exe: string; env: NodeJS.ProcessEnv;
@@ -249,3 +251,25 @@ async function snapshot(directory: string, prefix = ""): Promise<Record<string, 
   }
   return result;
 }
+
+test("removing settings also deletes the saved logins' keyring entries and reports the ones it cannot", async () => {
+  await withHome(async home => {
+    const kept = "00000000-0000-4000-8000-000000000001";
+    const stuck = "00000000-0000-4000-8000-000000000002";
+    await writeFile(home.linear, JSON.stringify({ version: 3, entries: [{ label: "default", keyring: kept }], associations: [] }), { mode: 0o600 });
+    await writeFile(home.bitbucket, JSON.stringify({ version: 2, email: "dev@example.com", keyring: stuck }), { mode: 0o600 });
+    const keyring = fakeKeyring(items => ({ delete: async account => account.endsWith(stuck) ? false : items.delete(account) }));
+    keyring.items.set(`linear:${kept}`, "SYNTHETIC_LINEAR");
+    keyring.items.set(`bitbucket:${stuck}`, "SYNTHETIC_BITBUCKET");
+    keyring.items.set("linear:another", "SYNTHETIC_OTHER");
+    const restore = replaceKeyringBackend(keyring);
+    try {
+      const h = harness(home);
+      expect(await h.run({ yes: true, removeSettings: true })).toBe(0);
+      expect([...keyring.items.keys()].sort()).toEqual([`bitbucket:${stuck}`, "linear:another"]);
+      expect(h.out.join("")).toContain(`account linear:${kept}`);
+      expect(h.err.join("")).toContain(`account bitbucket:${stuck}`);
+      expect(h.out.join("") + h.err.join("")).not.toContain("SYNTHETIC");
+    } finally { restore(); }
+  });
+});

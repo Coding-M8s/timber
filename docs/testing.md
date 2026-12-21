@@ -37,6 +37,10 @@ Before adding a test:
   theme and share fixtures through `tests/helpers/`.
 - Never wait on a fixed sleep for something you can observe.
 
+Tests never use your keyring: the preload replaces it in the test process and
+sets `TIMBER_KEYRING=off` for child processes. `Bun.spawn` does not see that
+change on its own, so pass `env: { ...process.env }` to it.
+
 The protections in `AGENTS.md` (Git mutations, local-work preservation for `done`)
 keep at least one real-repository test each.
 

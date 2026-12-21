@@ -14,7 +14,7 @@ async function fixture(run: (env: NodeJS.ProcessEnv, root: string) => Promise<vo
 test("Linear storage is private, shared, versioned and independent of other providers", async () => {
   await fixture(async env => {
     const store = await readLinearCredentialStore(env);
-    expect(store.get()).toBeNull();
+    expect(await store.get()).toBeNull();
     expect(store.changes()).toEqual([]);
     await withLinearCredentialSave(store, async () => {});
     expect(await Bun.file(store.path).exists()).toBe(false);

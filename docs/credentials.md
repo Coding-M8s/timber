@@ -5,14 +5,62 @@ pairs, and select one per repository. One saved entry is the default, used by
 every repository without its own selection. Adding another entry never changes
 what other repositories use.
 
-Secrets and selections both live in Timber's private credential store, never in
-`.timber.toml`, the global `config.toml`, logs or diagnostics:
+## Where secrets are kept
+
+Linear API keys, Jira API tokens and the Bitbucket API token are kept in the
+system keyring: Keychain on macOS, the Secret Service (GNOME Keyring, KWallet)
+on Linux and Credential Manager on Windows. Each item has the service `timber`
+and an account such as `linear:<id>`.
+
+Labels, Jira sites, account emails and repository selections stay in Timber's
+private files, never in `.timber.toml`, the global `config.toml`, logs or
+diagnostics:
 
 - `${XDG_CONFIG_HOME:-$HOME/.config}/timber/credentials/linear.json`
 - `${XDG_CONFIG_HOME:-$HOME/.config}/timber/credentials/jira.json`
+- `${XDG_CONFIG_HOME:-$HOME/.config}/timber/credentials/bitbucket.json`
 
-The same storage protections apply as for a single entry: plaintext, owner-only
-files outside every Git worktree, with locked, atomic publication on Save.
+They are owner-only files outside every Git worktree, with locked, atomic
+publication on Save.
+
+The keyring keeps a key out of a file that anything running as you can read,
+such as a coding agent. It is not a wall between your own programs: a program
+running as you can still ask the keyring for it.
+
+## Moving saved logins
+
+A login saved by an earlier release moves on first use. After a command has used
+it, and before Timber starts an agent, editor or setup script, Timber writes the
+secrets in that file to the keyring, reads them back, and only then rewrites the
+file. If any step fails, the file stays as it was. `timber setup` moves the
+logins it opened when you Save.
+
+## When the files keep the secrets
+
+Timber uses the plaintext files as before, and `timber setup` says so and why,
+when:
+
+- there is no usable keyring, or it is locked and stays locked;
+- `CI` is set, or the session is over SSH (`SSH_CONNECTION` or `SSH_TTY`);
+- `TIMBER_KEYRING=off` is set.
+
+CI and SSH sessions never write to the keyring, even where one works. A login
+that already moved is still read from it there, which can open an unlock dialog
+on the desktop. Replacing such a login over SSH saves the new secret in the
+file. `TIMBER_KEYRING=off` stops every keyring call, so moved logins cannot be
+read while it is set.
+
+A keyring may ask you to unlock it. After a move fails, Timber waits a day before
+it tries again on its own; `timber setup` asks whenever you Save.
+
+## When a login cannot be read
+
+A command that needs a moved login the keyring does not give back stops and names
+the service and account. Unlock the keyring in a desktop session, set the
+environment override, or run `timber setup` and replace the login. Cron jobs,
+services and sandboxes that cannot reach the keyring need the override:
+`LINEAR_API_KEY`, `JIRA_EMAIL` with `JIRA_API_TOKEN`, or `BITBUCKET_EMAIL` with
+`BITBUCKET_API_TOKEN`. On macOS, Keychain may ask again after Timber is updated.
 
 ## Entries and labels
 
@@ -76,12 +124,17 @@ selected it, setup says how many and asks for confirmation first; their selectio
 are cleared and they use the default. Removing the default makes the next saved
 entry the default, and setup says which one.
 
+Removing or replacing a login also deletes its keyring item. Where the keyring
+does not confirm that, Timber names the item so you can delete it yourself.
+
 All changes are drafts until Save. Cancelling or a failed save restores the
 previous credentials and selections.
 
 ## Compatibility
 
-A store holding only a single `default` entry and no selections keeps the original
-single-entry file format, so older Timber releases can still read it. Adding a
-labeled entry or a repository selection writes a newer format that older
-releases refuse with a storage error rather than guessing.
+A store holding only a single `default` entry and no selections, with its secret
+in the file, keeps the original single-entry format, so older Timber releases can
+still read it. Adding a labeled entry or a repository selection writes a newer
+format that older releases refuse with a storage error rather than guessing. So
+does moving a secret into the keyring: older releases cannot read a login after
+it moved.

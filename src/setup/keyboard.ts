@@ -201,6 +201,11 @@ export function createKeyboardPrompt(input: RawInput, output: Writable): SetupPr
   return {
     signal: controller.signal,
     notice(message, kind) { if (kind === "error") errors += message; else notices += message; },
+    status(message) {
+      const { width } = terminalSize(output);
+      clear();
+      output.write(`${fitLine("Timber setup", width)}\n${"─".repeat(Math.min(width, 40))}\n${wrapNotice(message, width).join("\n")}\n`);
+    },
     async select(message, choices, defaultValue, options) {
       if (options?.search) {
         title(message);

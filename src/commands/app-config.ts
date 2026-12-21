@@ -41,7 +41,8 @@ export async function runAppConfig(
       try {
         const input = await readAppConfigInput(inputFile);
         secrets = knownSecrets(env, input);
-        await applyAppConfig(scope, context.cwd, input, { editTracked: options.editTracked === true }, report, env, machine);
+        const warn = (message: string) => context.io.stderr(`${message}\n`);
+        await applyAppConfig(scope, context.cwd, input, { editTracked: options.editTracked === true, warn }, report, env, machine);
       } catch (error) {
         throw new Error(safeAppDiagnostic(error, secrets, "Could not save settings."));
       }

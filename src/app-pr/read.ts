@@ -13,6 +13,7 @@ import { readBitbucketAccount } from "../bitbucket/account";
 import type { BitbucketRepository } from "../bitbucket/repository";
 import { openedBy, readBitbucketMergeability, readBitbucketPullRequests } from "../bitbucket/pull-requests";
 import type { Branch, RepositoryConfig, RepositoryContext, WorktreeInventory } from "../types";
+import { KeyringUnreadable } from "../platform/stored-secret";
 
 export interface AppPullRequestEntry {
   path: string;
@@ -97,7 +98,9 @@ export async function headsFor(repository: RepositoryContext, base: PullRequestR
 /** The Bitbucket login for a pull request lookup; never prompts. A missing login needs a sign-in. */
 export async function lookupBitbucketLogin(runtime: BitbucketRuntime, signal: AbortSignal): Promise<BitbucketLogin> {
   try { return await runtime.login(signal); }
-  catch {
+  catch (error) {
+    // The keyring message says which entry to unlock or replace, and holds no secret.
+    if (error instanceof KeyringUnreadable) throw new PullRequestLookupFailure("sign-in-needed", error.message);
     throw signal.aborted
       ? new PullRequestLookupFailure("offline", "Reading the Bitbucket login did not finish in time; try again.")
       : new PullRequestLookupFailure("sign-in-needed",

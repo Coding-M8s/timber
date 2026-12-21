@@ -1,15 +1,16 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { readBitbucketCredentialStore, withBitbucketCredentialSave } from "../bitbucket/credentials";
+import { bitbucketDraft, readBitbucketCredentialStore, withBitbucketCredentialSave } from "../bitbucket/credentials";
 import type { BitbucketCredentialStore } from "../bitbucket/credentials";
 import { configFileSchema, configIssueFields, effectiveConfigValues, workflowNamePattern } from "../config";
 import type { ConfigFile, ConfigScopes } from "../config";
 import { discoverRepository } from "../git/repository";
-import { readCredentialStore, withCredentialSave } from "../jira/credentials";
+import { jiraDraft, readCredentialStore, withCredentialSave } from "../jira/credentials";
 import type { CredentialStore } from "../jira/credentials";
-import { readLinearCredentialStore, withLinearCredentialSave } from "../linear/credentials";
+import { linearDraft, readLinearCredentialStore, withLinearCredentialSave } from "../linear/credentials";
 import type { LinearCredentialStore } from "../linear/credentials";
 import type { MachineReporter } from "../machine";
+import { keyringTransaction } from "../platform/keyring-transaction";
 import { renderConfig } from "../setup/render";
 import { inspectSetupTarget, saveSetupConfig } from "../setup/storage";
 import { SetupChangedError, SetupVisibilityError } from "../setup/types";
@@ -96,7 +97,7 @@ export async function readAppConfig(scope: AppConfigScope, cwd: string, env: Nod
         environmentOverride: env.JIRA_EMAIL !== undefined || env.JIRA_API_TOKEN !== undefined },
       linear: { state: await state(async () => (await readLinearCredentialStore(env)).labels().length > 0),
         environmentOverride: env.LINEAR_API_KEY !== undefined },
-      bitbucket: { state: await state(async () => (await readBitbucketCredentialStore(env)).get() !== null),
+      bitbucket: { state: await state(async () => (await readBitbucketCredentialStore(env)).email() !== null),
         environmentOverride: env.BITBUCKET_EMAIL !== undefined || env.BITBUCKET_API_TOKEN !== undefined },
     },
   };
@@ -145,10 +146,10 @@ function draftLabel(selection: CredentialSelection): string | undefined {
 /**
  * Saves a complete draft through setup's validation and publication. It starts no
  * tool, runs no hook, and touches only the config file, the Git-local exclusion
- * file, and the private credential stores.
+ * file, the private credential stores, and their system keyring entries.
  */
 export async function applyAppConfig(
-  scope: AppConfigScope, cwd: string, input: AppConfigInput, options: { editTracked: boolean },
+  scope: AppConfigScope, cwd: string, input: AppConfigInput, options: { editTracked: boolean; warn?: (message: string) => void },
   report: AppConfigReport, env: NodeJS.ProcessEnv = process.env, machine?: MachineReporter,
 ): Promise<void> {
   try {
@@ -190,11 +191,19 @@ export async function applyAppConfig(
     }
     const source = renderConfig(file);
     const publish = () => saveSetupConfig(target, source, target.tracked && options.editTracked);
-    // Each credential store publishes before the config and rolls back if anything inside it fails.
-    const publishBitbucket = () => bitbucketStore ? withBitbucketCredentialSave(bitbucketStore, publish) : publish();
-    const publishLinear = () => linearStore ? withLinearCredentialSave(linearStore, publishBitbucket) : publishBitbucket();
     try {
-      if (jiraStore) await withCredentialSave(jiraStore, publishLinear); else await publishLinear();
+      await keyringTransaction({ warn: options.warn }, async transaction => {
+        // The keyring is written first, so an unlock dialog never holds a file lock.
+        if (jiraStore) await transaction.prepare(jiraDraft(jiraStore));
+        if (linearStore) await transaction.prepare(linearDraft(linearStore));
+        if (bitbucketStore) await transaction.prepare(bitbucketDraft(bitbucketStore));
+        // Each credential store publishes before the config and rolls back if anything inside it fails.
+        const publishBitbucket = () => bitbucketStore
+          ? withBitbucketCredentialSave(bitbucketStore, publish, undefined, { transaction }) : publish();
+        const publishLinear = () => linearStore
+          ? withLinearCredentialSave(linearStore, publishBitbucket, undefined, { transaction }) : publishBitbucket();
+        if (jiraStore) await withCredentialSave(jiraStore, publishLinear, undefined, { transaction }); else await publishLinear();
+      });
     } catch (error) {
       if (!(error instanceof SetupVisibilityError)) throw error;
       report.result = "refused";

@@ -158,7 +158,8 @@ enabled = false
 Agents run in the invoking terminal. Editor-owned terminals (Orca and VS Code)
 need Linux x86_64 or experimental macOS and do not run on Windows.
 Keep Windows PowerShell installed: Timber uses it to protect new private metadata
-and saved credentials with Windows ACLs. Timber checks existing ones itself,
+and credential files with Windows ACLs; keys and tokens go to
+[Credential Manager](credentials.md#where-secrets-are-kept). Timber checks existing ones itself,
 without starting PowerShell, so commands such as `timber ls` stay fast. Existing
 unsafe permissions are refused rather than silently changed.
 

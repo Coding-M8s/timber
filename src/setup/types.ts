@@ -7,6 +7,8 @@ export interface SetupPrompt {
   withTerminal?<T>(run: () => Promise<T>): Promise<T>;
   /** Full-screen adapters render this context inline with the next question. */
   notice?(message: string, kind?: "error"): void;
+  /** Full-screen adapters draw this at once, for a wait that no question comes before. */
+  status?(message: string): void;
   select(message: string, choices: readonly ChoiceOption[], defaultValue: string, options?: { search?: boolean; query?: string }): Promise<string | null>;
   text(message: string, defaultValue?: string): Promise<string | null>;
   /** Only a mask may be echoed, never input or a previous value; absent adapters cannot accept secrets. */

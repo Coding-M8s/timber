@@ -1,6 +1,7 @@
 import type { LinearSetupSession } from "../setup/linear";
 import { safeDisplay } from "../display";
 import type { CommandHandlers, CommandIO } from "../services";
+import { keyringTransaction } from "../platform/keyring-transaction";
 import { runSetupHub } from "../setup/hub";
 import { renderConfig } from "../setup/render";
 import { SetupCancelled, SetupVisibilityError } from "../setup/types";
@@ -43,10 +44,11 @@ export function createSetupHandler(services: SetupServices): CommandHandlers["se
     let bitbucket = services.bitbucket?.();
     const github = services.github?.();
     let closed = false;
-    const done = (message: string) => {
-      if (!closed) { prompt.close(); closed = true; }
-      context.io.stdout(message);
-    };
+    const close = () => { if (!closed) { prompt.close(); closed = true; } };
+    const done = (message: string) => { close(); context.io.stdout(message); };
+    // The prompt drops what it has not drawn when it closes, so a save's warnings wait for that.
+    const warnings: string[] = [];
+    const report = (io: CommandIO) => { for (const message of warnings.splice(0)) io.stderr(`${message}\n`); };
     try {
       while (true) {
         let trackedApproved = false;
@@ -64,13 +66,18 @@ export function createSetupHandler(services: SetupServices): CommandHandlers["se
         if (file === null) throw new SetupCancelled();
         const source = renderConfig(file);
         try {
-          const publish = () => services.save(target, source, trackedApproved, prompt.signal);
-          const publishBitbucket = () => bitbucket ? bitbucket.save(publish, prompt.signal) : publish();
-          const publishCredentials = () => linear ? linear.save(publishBitbucket, prompt.signal) : publishBitbucket();
-          if (jira) await jira.save(publishCredentials, prompt.signal); else await publishCredentials();
+          const warn = (message: string) => { warnings.push(message); };
+          await keyringTransaction({ signal: prompt.signal, warn }, async transaction => {
+            for (const session of [jira, linear, bitbucket]) await session?.prepare?.(transaction);
+            const publish = () => services.save(target, source, trackedApproved, prompt.signal);
+            const publishBitbucket = () => bitbucket ? bitbucket.save(publish, prompt.signal, transaction) : publish();
+            const publishCredentials = () => linear ? linear.save(publishBitbucket, prompt.signal, transaction) : publishBitbucket();
+            if (jira) await jira.save(publishCredentials, prompt.signal, transaction); else await publishCredentials();
+          });
         }
         catch (error) {
           if (!(error instanceof SetupVisibilityError)) throw error;
+          report(setupContext.io);
           setupContext.io.stderr(`${error.message}\n`);
           const choice = await prompt.select("Local config would be visible in Git status", [
             { value: "cancel", label: "Cancel" }, { value: "global", label: "Configure machine defaults instead" },
@@ -91,6 +98,6 @@ export function createSetupHandler(services: SetupServices): CommandHandlers["se
     } catch (error) {
       if (error instanceof SetupCancelled) { done("Cancelled.\n"); return; }
       throw error;
-    } finally { if (!closed) prompt.close(); }
+    } finally { close(); report(context.io); }
   };
 }
