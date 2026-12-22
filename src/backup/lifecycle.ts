@@ -8,16 +8,16 @@ import type { CommandIO } from "../services";
 import type { TerminalTextPrompt } from "../selection";
 import type { RepositoryContext } from "../types";
 import { backupGit } from "./git";
+import { inspectLeftover, type LeftoverContents } from "./leftover";
 import { describeRetention, isExpired, retentionOf, type Retention } from "./retention";
 import {
-  BackupRecordError, backupIdPattern, backupRef, backupsRoot, digest, formatBytes, isRebaseBackup, readBackupAt, readPrivateBytes,
+  BackupRecordError, backupIdPattern, backupRef, backupsRoot, blobPattern, digest, formatBytes, isRebaseBackup, readBackupAt, readPrivateBytes,
   refTarget, validateManifest, validateRecord, writePrivateFile, type BackupRecord, type PublishedBackup,
 } from "./storage";
 
 const deletingPrefix = ".deleting-";
 const incompletePrefix = ".incomplete-";
 const retainPrefix = ".retain-";
-const blobPattern = /^\d{6,}$/u;
 
 export type Protection = { protected: false } | { protected: true; reason: string };
 
@@ -34,11 +34,13 @@ export interface UnfinishedDeletion {
   directory: string;
 }
 
-/** Anything Timber found but cannot use; never deletion authorization. */
+/** Anything Timber found but cannot use; never deletion authorization by itself. */
 export interface BackupProblem {
   kind: "problem";
   name: string;
   reason: string;
+  /** The ID of an `.incomplete-<id>` directory, which `planLeftover` may find removable. */
+  incomplete?: string;
 }
 
 export type BackupItem = EligibleBackup | UnfinishedDeletion | BackupProblem;
@@ -177,8 +179,9 @@ export async function readInventory(repository: RepositoryContext): Promise<Back
       continue;
     }
     if (name.startsWith(incompletePrefix) && backupIdPattern.test(name.slice(incompletePrefix.length))) {
-      directoryIds.add(name.slice(incompletePrefix.length));
-      items.push({ kind: "problem", name, reason: "incomplete creation left by an interrupted backup; not a usable backup" });
+      const incomplete = name.slice(incompletePrefix.length);
+      directoryIds.add(incomplete);
+      items.push({ kind: "problem", name, reason: "incomplete creation left by an interrupted backup; not a usable backup", incomplete });
       continue;
     }
     if (name.startsWith(retainPrefix)) {
@@ -207,6 +210,60 @@ export async function readInventory(repository: RepositoryContext): Promise<Back
     else if (!directoryIds.has(id)) items.push({ kind: "problem", name: ref, reason: "private backup ref without a backup directory" });
   }
   return { commonGitDir, root, items };
+}
+
+/** A leftover of an interrupted backup that may be removed now. */
+interface Leftover extends LeftoverContents {
+  id: string;
+  directory: string;
+  /** What the private ref names, always the record's commit; null when there is no ref. */
+  pinned: string | null;
+}
+
+async function present(path: string): Promise<boolean> {
+  try { await lstat(path); return true; }
+  catch (error) { return code(error) !== "ENOENT"; }
+}
+
+/**
+ * Every check a leftover needs before it is offered, and again before it is removed.
+ * Returns why it must stay, or the removable leftover.
+ */
+async function planLeftover(id: string, inventory: BackupInventory, gitCwd: string): Promise<Leftover | string> {
+  // A backup or deletion with the same ID may own the private ref.
+  for (const other of [id, deletingPrefix + id]) {
+    if (await present(join(inventory.root, other))) return "incomplete creation that shares its ID with another entry; inspect it manually";
+  }
+  const directory = join(inventory.root, incompletePrefix + id);
+  const contents = await inspectLeftover(directory, id);
+  if (typeof contents === "string") return contents;
+  const ref = await backupGit(gitCwd, ["rev-parse", "--verify", "--quiet", backupRef(id)]);
+  if ((ref.exitCode ?? 2) > 1) return "incomplete creation whose private ref cannot be checked; inspect it manually";
+  if (ref.exitCode !== 0) return { ...contents, id, directory, pinned: null };
+  if (contents.record === null || ref.stdout !== refTarget(contents.record)) {
+    return "incomplete creation whose private ref does not match its record; inspect it manually";
+  }
+  const protection = await liveProtection(contents.record, inventory.commonGitDir);
+  if (protection.protected) return `incomplete creation that is protected: ${protection.reason}`;
+  return { ...contents, id, directory, pinned: ref.stdout };
+}
+
+interface JudgedProblem {
+  name: string;
+  reason: string;
+  leftover: Leftover | null;
+}
+
+/** Say for each unusable entry whether it is a removable leftover, keeping their order. */
+async function judgeProblems(problems: readonly BackupProblem[], inventory: BackupInventory, gitCwd: string): Promise<JudgedProblem[]> {
+  return Promise.all(problems.map(async ({ name, reason, incomplete }) => {
+    const plan = incomplete === undefined ? reason : await planLeftover(incomplete, inventory, gitCwd);
+    return typeof plan === "string" ? { name, reason: plan, leftover: null } : { name, reason, leftover: plan };
+  }));
+}
+
+function problemLines(heading: string, problems: readonly JudgedProblem[]): string[] {
+  return problems.length ? [heading, ...problems.map(problem => `  ${safeDisplay(problem.name)}: ${problem.reason}`)] : [];
 }
 
 function backupLines(backup: EligibleBackup, now: Date): string[] {
@@ -247,9 +304,9 @@ function partitionInventory(items: readonly BackupItem[]): BackupListing {
 
 /** `timber backup list`: read-only and safe to run anywhere. */
 export async function listBackups(repository: RepositoryContext, io: CommandIO, now: Date = new Date()): Promise<number> {
-  const { items } = await readInventory(repository);
-  const { backups, unfinished, problems, total } = partitionInventory(items);
-  if (!items.length) {
+  const inventory = await readInventory(repository);
+  const { backups, unfinished, problems, total } = partitionInventory(inventory.items);
+  if (!inventory.items.length) {
     io.stdout("No recovery backups in this repository.\n");
     return 0;
   }
@@ -260,10 +317,12 @@ export async function listBackups(repository: RepositoryContext, io: CommandIO, 
     lines.push("Unfinished deletions (finish with timber backup done):");
     for (const item of unfinished) lines.push(`  ${item.id}: deletion did not complete; ${safeDisplay(item.directory)} remains`);
   }
-  if (problems.length) {
-    lines.push("Not usable (timber backup done will not delete these; inspect them manually):");
-    for (const problem of problems) lines.push(`  ${safeDisplay(problem.name)}: ${problem.reason}`);
-  }
+  const judged = await judgeProblems(problems, inventory, repository.primaryWorktreeRoot);
+  lines.push(
+    ...problemLines("Interrupted backups (remove with timber backup done):", judged.filter(problem => problem.leftover)),
+    ...problemLines("Not usable (timber backup done will not delete these; inspect them manually):",
+      judged.filter(problem => !problem.leftover)),
+  );
   lines.push(ignoredWarning,
     "Restore with: timber backup restore <id> <new-directory>",
     "Delete with: timber backup done (one at a time) or timber backup done --all",
@@ -299,7 +358,8 @@ export interface BackupListRecord {
   backups: BackupListEntry[];
   /** `recordSha256` is null once record.json is gone or the remains cannot be read. */
   unfinished: { id: string; directory: string; recordSha256: string | null }[];
-  notUsable: { name: string; reason: string }[];
+  /** `removable` marks a leftover that `__app-backup delete --name` accepts. */
+  notUsable: { name: string; reason: string; removable: boolean }[];
   totalBytes: number;
 }
 
@@ -313,18 +373,20 @@ export async function readBackupList(
   const record: BackupListRecord = { schemaVersion: 1, outcome: "succeeded", exitCode: 0, repository: null,
     diagnostic: null, backups: [], unfinished: [], notUsable: [], totalBytes: 0 };
   let inventory: BackupInventory;
+  let judged: JudgedProblem[];
   try {
     const repository = await discover(cwd);
     record.repository = { commonGitDir: await realpath(repository.commonGitDir),
       primaryWorktreeRoot: repository.primaryWorktreeRoot, currentWorktreeRoot: repository.currentWorktreeRoot };
     inventory = await readInventory(repository);
+    judged = await judgeProblems(partitionInventory(inventory.items).problems, inventory, repository.primaryWorktreeRoot);
   } catch (error) {
     record.outcome = "failed";
     record.exitCode = 1;
     record.diagnostic = safeDiagnostic(error instanceof Error && error.message ? error.message : "Cannot read recovery backups.");
     return record;
   }
-  const { backups, unfinished, problems, total } = partitionInventory(inventory.items);
+  const { backups, unfinished, total } = partitionInventory(inventory.items);
   record.backups = backups.map(({ id, record: saved, recordSha256, protection }) => ({
     id, branch: saved.branch, commit: saved.commit, createdAt: saved.createdAt, bytes: saved.bytes,
     entries: saved.entries, worktreePath: saved.worktreePath, recordSha256,
@@ -334,7 +396,7 @@ export async function readBackupList(
   // The same read `__app-backup delete` repeats before finishing; it only reads.
   record.unfinished = await Promise.all(unfinished.map(async item => ({ id: item.id, directory: item.directory,
     recordSha256: await planUnfinished(item).then(plan => plan.recordSha256, () => null) })));
-  record.notUsable = problems.map(({ name, reason }) => ({ name, reason }));
+  record.notUsable = judged.map(({ name, reason, leftover }) => ({ name, reason, removable: leftover !== null }));
   record.totalBytes = total;
   return record;
 }
@@ -525,6 +587,58 @@ async function finishUnfinished(item: UnfinishedDeletion, plan: UnfinishedPlan, 
   return { kind: "deleted" };
 }
 
+/** Repeat every check, drop the ref only while it names the record's commit, then remove the named files in place. */
+async function removeLeftover(selected: Leftover, inventory: BackupInventory, gitCwd: string): Promise<Outcome> {
+  const { id, directory } = selected;
+  const changed = "it changed after it was selected";
+  const fresh = await planLeftover(id, inventory, gitCwd);
+  if (typeof fresh === "string") return { kind: "kept", reason: `${changed} (${fresh})` };
+  if (fresh.device !== selected.device || fresh.inode !== selected.inode || fresh.recordSha256 !== selected.recordSha256
+    || fresh.files.join("/") !== selected.files.join("/")) {
+    return { kind: "kept", reason: changed };
+  }
+  const ref = backupRef(id);
+  if (fresh.pinned !== null) {
+    const dropped = await backupGit(gitCwd, ["update-ref", "-m", "timber backup done", "-d", ref, fresh.pinned]);
+    if (dropped.exitCode !== 0) return { kind: "kept", reason: "its private ref changed" };
+  }
+  try { await removeNamed(directory, fresh.device, fresh.inode, fresh.files); }
+  catch {
+    const remaining = await remainingState(directory, ref, gitCwd);
+    // Another removal of the same leftover may have finished it.
+    const left = remaining.directoryState === "removed" ? "its directory is already gone" : `${safeDisplay(directory)} remains`;
+    return { kind: "partial", remaining, message: [
+      `Interrupted backup ${id} was only partly removed; ${left}.`,
+      "Run timber backup done again to finish removing it, or remove it manually:",
+      `  ${manualRemoval(directory)}`,
+    ].join("\n") };
+  }
+  return { kind: "deleted" };
+}
+
+/** One thing `backup done` can delete. */
+interface Target {
+  id: string;
+  /** Shown before the question about this target alone. */
+  detail: string[];
+  /** Its line in the `--all` selection. */
+  summary: string;
+  bytes: number;
+  remove: () => Promise<Outcome>;
+}
+
+function leftoverTarget(leftover: Leftover, inventory: BackupInventory, gitCwd: string): Target {
+  const { id, record } = leftover;
+  return { id, bytes: leftover.bytes,
+    detail: [id,
+      `  Interrupted backup, cannot be restored: ${safeDisplay(leftover.directory)} remains`,
+      `  Size: ${formatBytes(leftover.bytes)}, ${leftover.files.length} files`,
+      ...record ? [`  Branch: ${record.branch === null ? "detached HEAD" : safeDisplay(record.branch)}`, `  Created: ${record.createdAt}`] : []],
+    summary: `  ${id} interrupted backup ${formatBytes(leftover.bytes)}`,
+    remove: () => removeLeftover(leftover, inventory, gitCwd),
+  };
+}
+
 export interface BackupDoneOptions {
   all: boolean;
 }
@@ -546,27 +660,36 @@ export async function reviewBackupDeletion(
   const eligible = backups.filter(backup => !backup.protection.protected);
   const protectedBackups = backups.filter(backup => backup.protection.protected);
   const unfinished: { item: UnfinishedDeletion; plan: UnfinishedPlan }[] = [];
-  const problems = inventory.items.filter((item): item is BackupProblem => item.kind === "problem");
+  const judged = await judgeProblems(inventory.items.filter((item): item is BackupProblem => item.kind === "problem"), inventory, gitCwd);
+  const problems: { name: string; reason: string }[] = judged.filter(problem => !problem.leftover);
   for (const item of inventory.items) {
     if (item.kind !== "unfinished") continue;
     try { unfinished.push({ item, plan: await planUnfinished(item) }); }
-    catch { problems.push({ kind: "problem", name: deletingPrefix + item.id, reason: "unfinished deletion with unexpected contents; inspect it manually" }); }
+    catch { problems.push({ name: deletingPrefix + item.id, reason: "unfinished deletion with unexpected contents; inspect it manually" }); }
   }
   const lines: string[] = [];
   for (const backup of protectedBackups) lines.push(`Protected, not offered: ${backup.id} (${backup.protection.protected ? backup.protection.reason : ""})`);
   for (const problem of problems) lines.push(`Not usable, not offered: ${safeDisplay(problem.name)} (${problem.reason})`);
   if (lines.length) io.stdout(lines.join("\n") + "\n");
-  if (!eligible.length && !unfinished.length) {
+  const targets: Target[] = [
+    ...eligible.map(backup => ({ id: backup.id, bytes: backup.record.bytes, detail: backupLines(backup, now),
+      summary: `  ${backup.id} ${backup.record.branch === null ? "detached HEAD" : safeDisplay(backup.record.branch)} ${formatBytes(backup.record.bytes)}`,
+      remove: () => deleteBackup(backup, inventory, gitCwd) })),
+    // Unfinished deletions have no reliable remaining size, so they add none to the total.
+    ...unfinished.map(({ item, plan }) => ({ id: item.id, bytes: 0,
+      detail: [item.id, `  Unfinished deletion: ${safeDisplay(item.directory)} remains; it is not restorable`],
+      summary: `  ${item.id} unfinished deletion`,
+      remove: () => finishUnfinished(item, plan, inventory, gitCwd) })),
+    ...judged.flatMap(problem => problem.leftover ? [leftoverTarget(problem.leftover, inventory, gitCwd)] : []),
+  ];
+  if (!targets.length) {
     io.stdout("No backups are eligible for deletion; nothing was deleted.\n");
     return 0;
   }
 
   const results: { id: string; outcome: Outcome }[] = [];
-  const run = async (target: EligibleBackup | { item: UnfinishedDeletion; plan: UnfinishedPlan }) => {
-    const outcome = "kind" in target
-      ? await deleteBackup(target, inventory, gitCwd)
-      : await finishUnfinished(target.item, target.plan, inventory, gitCwd);
-    const id = "kind" in target ? target.id : target.item.id;
+  const run = async ({ id, remove }: Target) => {
+    const outcome = await remove();
     results.push({ id, outcome });
     if (outcome.kind === "deleted") io.stdout(`Deleted backup ${id}\n`);
     else if (outcome.kind === "kept") io.stderr(`Kept backup ${id}: ${outcome.reason}. Nothing was deleted for it.\n`);
@@ -574,33 +697,27 @@ export async function reviewBackupDeletion(
   };
 
   if (options.all) {
-    const total = eligible.reduce((sum, backup) => sum + backup.record.bytes, 0);
-    const count = eligible.length + unfinished.length;
-    // Unfinished deletions have no reliable remaining size, so the total covers usable backups only.
+    const total = targets.reduce((sum, target) => sum + target.bytes, 0);
+    const count = targets.length;
     const size = unfinished.length
       ? `${formatBytes(total)} plus ${unfinished.length} unfinished deletion${unfinished.length === 1 ? "" : "s"}`
       : formatBytes(total);
     const summary = [`Selected ${count} eligible backup${count === 1 ? "" : "s"} (${size}):`,
-      ...eligible.map(backup => `  ${backup.id} ${backup.record.branch === null ? "detached HEAD" : safeDisplay(backup.record.branch)} ${formatBytes(backup.record.bytes)}`),
-      ...unfinished.map(({ item }) => `  ${item.id} unfinished deletion`), ignoredWarning, ""];
+      ...targets.map(target => target.summary), ignoredWarning, ""];
     io.stdout(summary.join("\n"));
     const answer = await ask(`Delete all ${count} backup${count === 1 ? "" : "s"} (${size})? Type y and press Enter to delete [y/N] `);
     if (!confirmed(answer)) {
       io.stdout("Cancelled; no backups were deleted.\n");
       return 0;
     }
-    for (const backup of eligible) await run(backup);
-    for (const target of unfinished) await run(target);
+    for (const target of targets) await run(target);
   } else {
     let cancelled = false;
-    const targets: (EligibleBackup | { item: UnfinishedDeletion; plan: UnfinishedPlan })[] = [...eligible, ...unfinished];
     for (const target of targets) {
-      if ("kind" in target) io.stdout(backupLines(target, now).join("\n") + "\n");
-      else io.stdout(`${target.item.id}\n  Unfinished deletion: ${safeDisplay(target.item.directory)} remains; it is not restorable\n`);
-      const id = "kind" in target ? target.id : target.item.id;
-      const answer = await ask(`Delete backup ${id}? Type y and press Enter to delete [y/N] `);
+      io.stdout(target.detail.join("\n") + "\n");
+      const answer = await ask(`Delete backup ${target.id}? Type y and press Enter to delete [y/N] `);
       if (answer === null) { cancelled = true; break; }
-      if (!confirmed(answer)) { io.stdout(`Kept backup ${id}\n`); continue; }
+      if (!confirmed(answer)) { io.stdout(`Kept backup ${target.id}\n`); continue; }
       await run(target);
     }
     if (cancelled) io.stdout("Cancelled; remaining backups were kept.\n");
@@ -631,6 +748,48 @@ export function createBackupDeleteReport(): BackupDeleteReport {
 
 const sha256Pattern = /^[0-9a-f]{64}$/u;
 
+const appKept = (id: string, reason: string) => new Error(`Kept backup ${id}: ${reason}. Nothing was deleted.`);
+
+/** Turn one deletion's outcome into the app record, output and exit status. */
+function reportDeletion(id: string, outcome: Outcome, io: CommandIO, report: BackupDeleteReport): number {
+  if (outcome.kind === "kept") throw appKept(id, outcome.reason);
+  if (outcome.kind === "partial") {
+    report.result = "partial";
+    report.remaining = outcome.remaining;
+    report.cleanup = [
+      ...(outcome.remaining.refState === "removed" ? [] : [`git update-ref -d ${outcome.remaining.ref}`]),
+      ...(outcome.remaining.directoryState === "removed" ? [] : [manualRemoval(outcome.remaining.directory)]),
+    ];
+    throw new FormattedError(outcome.message);
+  }
+  report.result = "deleted";
+  io.stdout(`Deleted backup ${id}\n`);
+  return 0;
+}
+
+/**
+ * `timber __app-backup delete --name`: remove one leftover of an interrupted backup that the
+ * person confirmed. It holds nothing restorable, so its name is its identity; every check
+ * `backup done` runs before removing a leftover still runs.
+ */
+export async function deleteLeftover(
+  repository: RepositoryContext, name: string, io: CommandIO, report: BackupDeleteReport = createBackupDeleteReport(),
+): Promise<number> {
+  const id = name.startsWith(incompletePrefix) ? name.slice(incompletePrefix.length) : "";
+  if (!backupIdPattern.test(id)) {
+    throw new Error("Invalid name; use the name of a removable entry from the backup list. Nothing was deleted.");
+  }
+  report.id = id;
+  const inventory = await readInventory(repository);
+  const gitCwd = repository.primaryWorktreeRoot;
+  if (!inventory.items.some(item => item.kind === "problem" && item.name === name)) {
+    throw appKept(id, "no interrupted backup with that name exists in this repository");
+  }
+  const leftover = await planLeftover(id, inventory, gitCwd);
+  if (typeof leftover === "string") throw appKept(id, `it is not removable: ${leftover}`);
+  return reportDeletion(id, await removeLeftover(leftover, inventory, gitCwd), io, report);
+}
+
 /**
  * `timber __app-backup delete`: delete one backup the person confirmed in an app.
  * The confirmation is bound to the exact record bytes the app showed; every check
@@ -649,7 +808,7 @@ export async function deleteConfirmedBackup(
   const gitCwd = repository.primaryWorktreeRoot;
   const names = new Set([id, deletingPrefix + id, incompletePrefix + id, backupRef(id)]);
   const related = inventory.items.filter(item => item.kind === "problem" ? names.has(item.name) : item.id === id);
-  const keep = (reason: string) => new Error(`Kept backup ${id}: ${reason}. Nothing was deleted.`);
+  const keep = (reason: string) => appKept(id, reason);
   if (!related.length) throw keep("no backup with that ID exists in this repository");
   if (related.length > 1) throw keep("more than one entry in backup storage has that ID; inspect them with timber backup list");
   const item = related[0]!;
@@ -678,19 +837,7 @@ export async function deleteConfirmedBackup(
     // unfinished directory it leaves was already unfinished before this run.
     outcome = await finishUnfinished(item, plan, inventory, gitCwd);
   }
-  if (outcome.kind === "kept") throw keep(outcome.reason);
-  if (outcome.kind === "partial") {
-    report.result = "partial";
-    report.remaining = outcome.remaining;
-    report.cleanup = [
-      ...(outcome.remaining.refState === "removed" ? [] : [`git update-ref -d ${outcome.remaining.ref}`]),
-      ...(outcome.remaining.directoryState === "removed" ? [] : [manualRemoval(outcome.remaining.directory)]),
-    ];
-    throw new FormattedError(outcome.message);
-  }
-  report.result = "deleted";
-  io.stdout(`Deleted backup ${id}\n`);
-  return 0;
+  return reportDeletion(id, outcome, io, report);
 }
 
 export interface RetainedBackup {

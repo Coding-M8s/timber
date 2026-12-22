@@ -69,7 +69,7 @@ export const maxRetentionDays = 36500;
 export const backupIdPattern = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/u;
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const sha256 = /^[0-9a-f]{64}$/u;
-const blobPattern = /^\d{6,}$/u;
+export const blobPattern = /^\d{6,}$/u;
 
 export class BackupRecordError extends Error {}
 
