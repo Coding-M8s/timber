@@ -1530,6 +1530,15 @@ replaced by stand-ins: [read](review/app-review-read.json),
 [decide](review/app-review-decide.json), [sync](review/app-review-sync.json) and a
 [failure](review/app-review-failed.json). Tests check the records against them.
 
+- `review.score.deductions[].finding` is optional: the slug of the finding in the same
+  document that the deduction is for. Several deductions may name one finding. Without
+  it, the deduction is for something else or was written before the field existed, so
+  do not guess a finding. Deductions are not guaranteed to add up to 100 minus `value`.
+- Timber 0.5.5 and older cannot read a round that has `finding`. `read` still answers
+  `found` and exits 0, with `review: null`, a `problem` naming the unrecognized key and
+  the same text in `warnings`; `decide` fails with `refused`
+  ([CLI contract](cli-contract.md#the-document)).
+
 - `refused`: nothing matched the operand, a detached HEAD, no review remote, no
   published review, a decision the latest round does not offer, or a round that
   cannot be read, or a remote on neither github.com nor bitbucket.org for
