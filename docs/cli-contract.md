@@ -907,20 +907,22 @@ unsupported types and names that are not valid UTF-8 refuse the whole backup;
 nothing is silently skipped. The Git index and in-progress operation state are not
 captured.
 
-Creation builds an exclusively created `.incomplete-<id>/` directory, checks free
+Creation builds an exclusively created `.incomplete-<id>/` directory, writes
+`owner.json` in it to name the running process, checks free
 space against the measured snapshot size, copies each file through a
 no-follow, nonblocking descriptor (POSIX) while hashing it, reads no more than its
 observed size, and compares file metadata before and after
 each read. It then re-walks the source and compares every entry's type, mode, size,
 inode and change/modification times, revalidates worktree identity, branch, original
 commit and idle state, and re-reads every blob against the manifest. Only then does
-it write the record, create the ref with a create-only update and atomically rename
-the directory to `<id>`. Any failure, including insufficient storage, unsupported
+it write the record, create the ref with a create-only update, remove `owner.json`
+and atomically rename the directory to `<id>`. Any failure, including insufficient storage, unsupported
 files and concurrent changes, removes the incomplete directory and the ref only if
 Timber created it and it still names the backed-up commit, and reports that no
 backup was created. SIGINT and SIGTERM remove the incomplete directory and any ref Timber
 created before exiting. A forced kill can leave an `.incomplete-*` directory and
-possibly its ref; neither is a usable backup. Sequential reads cannot lock out
+possibly its ref; neither is a usable backup, and `backup done` can remove them
+(see [leftovers of interrupted backups](#leftovers-of-interrupted-backups-350)). Sequential reads cannot lock out
 concurrent writers, and a writer that restores identical metadata can evade
 detection; do not edit the target during a backup. Creation never changes the
 source worktree, its index or its refs, and never runs hooks, editors or agents.
@@ -1046,7 +1048,9 @@ entry says that ignored files are not included. Everything else is reported unde
 usable" with a reason and is never offered for deletion: malformed, unreadable or
 nonprivate records, links, unexpected or missing files, a missing or moved ref,
 `.incomplete-<id>` directories, unrecognized names, and refs with no backup
-directory. Interrupted deletions (`.deleting-<id>`) are listed separately as
+directory. The one exception is a removable
+[leftover of an interrupted backup](#leftovers-of-interrupted-backups-350), listed
+under "Interrupted backups". Interrupted deletions (`.deleting-<id>`) are listed separately as
 unfinished. Missing storage lists no backups and creates nothing. Output never
 includes snapshot file names or contents and repeats that backups can contain
 copies of ignored files such as `.env` after their source worktree is removed.
@@ -1086,12 +1090,16 @@ type BackupListRecord = {
     directory: string;
     recordSha256: string | null; // null once record.json is gone or the remains cannot be read
   }[];
-  notUsable: { name: string; reason: string }[];   // storage names ascending, then refs ascending
+  notUsable: {                // storage names ascending, then refs ascending
+    name: string;
+    reason: string;
+    removable: boolean;       // a leftover that __app-backup delete --name accepts
+  }[];
   totalBytes: number;         // sum of bytes over usable backups
 };
 ```
 
-Unusable entries, unfinished deletions and protected backups keep `outcome:
+Unusable entries, leftovers, unfinished deletions and protected backups keep `outcome:
 "succeeded"` and exit 0, as in the text form; exit 0 does not mean every entry is
 usable. Storage that is not private, a ref listing Git cannot read, or a failed
 repository discovery give `outcome: "failed"`, exit 1, empty lists and
@@ -1127,14 +1135,16 @@ retention](#rebase-origin-retention-188). Protected backups are listed with thei
 never offered, by either form of `backup done`.
 
 `timber backup done` reviews eligible (usable, unprotected) backups one at a time,
-oldest ID first, showing the same details as `list`, then asks `Delete backup
+oldest ID first, then unfinished deletions and removable leftovers. For each
+backup it shows the same details as `list`, then asks `Delete backup
 <id>? Type y and press Enter to delete [y/N]`. Only `y` or `Y` followed by Enter
 deletes; Enter alone, any other answer (including `yes`) keeps that backup and
 moves to the next. End of input or Ctrl-C stops the review and keeps the rest.
-`timber backup done --all` selects every eligible backup, prints the IDs, the
-count and the total size, and asks once, `Delete all <n> backups (<size>)?`, with
+`timber backup done --all` selects every eligible backup, unfinished deletion and
+removable leftover, prints the IDs, the count and the total size, and asks once, `Delete all <n> backups (<size>)?`, with
 the same rule; selection is not confirmation, and declining deletes nothing. Both
-forms first print protected and unusable entries as not offered. Deletion
+forms first print protected entries, and unusable ones that are not removable
+leftovers, as not offered. Deletion
 requires an interactive terminal (stdin and stdout are terminals and CI is off);
 otherwise both forms refuse with a nonzero exit before reading storage. The human
 command has no noninteractive or force option. Cancellation exits 0. An app deletes
@@ -1165,6 +1175,43 @@ deletion order can leave (a subset of listed blobs, then manifest, then record)
 and any remaining ref names the recorded commit; otherwise it is listed as not
 usable for manual inspection, and the report includes a manual `rm -r` command.
 The summary reports how many were deleted and how many were not fully deleted.
+
+### Leftovers of interrupted backups (#350)
+
+A forced stop, such as `kill -9` or a power loss, can leave `.incomplete-<id>/`
+and, if it came after the record was written, the private ref. A leftover is
+never restorable, can be large, and can hold copies of ignored files such as
+`.env`. `backup done` offers each removable leftover, saying it cannot be
+restored, with its size and, when its record is readable, branch and creation
+time. `backup list` and `backup cleanup` never remove one, and expiry does not
+apply to it.
+
+A leftover is removable only when all of these hold:
+
+- no process is still making it. `owner.json` records the creator's process ID,
+  its kernel start time and the PID namespace of the current boot (on other
+  systems, the platform and hostname). If that process is alive the leftover is
+  left alone, and if it is gone the leftover is removable at once. Without a
+  usable `owner.json` for this machine (leftovers of earlier releases, another
+  container or machine, or after a restart), it is removable only once no file
+  in it has changed for 24 hours. A backup that an earlier release is still
+  making cannot be told apart from a leftover after 24 hours with no file
+  written;
+- it is a private directory, not a link, holding only regular files that
+  creation writes: numbered blobs, `manifest.json`, `record.json`, `owner.json`
+  and the temporary `index` or `index.lock` of a snapshot. A partly written
+  record or manifest does not prevent removal;
+- no `<id>` or `.deleting-<id>` entry shares its ID;
+- either there is no `refs/timber/backups/<id>`, or its record is readable, the
+  ref names the commit the record says it should, and no rebase protects it.
+
+Everything else is listed as not usable with the reason and is never removed.
+After `y`, Timber repeats every check and requires the same directory, files and
+record bytes. It deletes the ref with `git update-ref -d <ref> <commit>`, then
+removes the files by name, the record and `owner.json` last, and the empty
+directory, with no recursion and no link following. A partial removal leaves a
+leftover that a later run can remove; if only the empty directory is left, it
+waits the 24 hours like any leftover without an owner.
 
 `timber done` never deletes or changes backups; its Git and worktree safety
 rules are unchanged. After a successful cleanup it reports the IDs of usable
@@ -1446,10 +1493,19 @@ See [Backup restore outcome](ide-contract.md#backup-restore-outcome).
 `timber __app-backup delete --id <id> --record-sha256 <digest> --result-file <path>`
 is a hidden, noninteractive form for an app that shows one backup and asks for
 confirmation itself. All three options are required, and there is no form that
-selects more than one backup. `<digest>` is the lowercase hex SHA-256 of the exact
-`record.json` bytes of the backup the person confirmed. `timber backup list --json`
-supplies it as `recordSha256` on each usable backup and unfinished deletion. It needs no terminal, asks nothing, and runs every
-check of `backup done` immediately before deletion: the backup must be usable and
+selects more than one backup.
+
+`timber __app-backup delete --name .incomplete-<id> --result-file <path>` removes
+one [leftover](#leftovers-of-interrupted-backups-350) that `backup list --json`
+marks `removable`. It takes no digest: nothing restorable is there, so the name
+is the identity. It runs every check `backup done` runs and refuses any other
+name or state, and `--name` cannot be combined with `--id` or `--record-sha256`.
+
+For a usable backup or unfinished deletion, `<digest>` is the lowercase hex
+SHA-256 of the exact `record.json` bytes of the backup the person confirmed.
+`timber backup list --json` supplies it as `recordSha256` on each usable backup
+and unfinished deletion. The command needs no terminal, asks nothing, and runs
+every check of `backup done` immediately before deletion: the backup must be usable and
 unprotected, its record bytes must match the digest, and the rereads, rename,
 conditional ref deletion and named file removal above follow unchanged. Anything
 else, including an unknown ID, an unusable or substituted entry, a protected
@@ -1464,7 +1520,6 @@ finishes an unfinished `.deleting-<id>` deletion under the `backup done` rules:
 while its `record.json` remains the digest must still match; once the record is
 gone nothing restorable remains and the ID alone identifies it. `backup done`
 can finish it too. See [Backup delete outcome](ide-contract.md#backup-delete-outcome).
-Interactive `backup done` is unchanged.
 
 ## Update notice and `update` (#146)
 

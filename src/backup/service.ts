@@ -1,5 +1,5 @@
 import { rmSync } from "node:fs";
-import { lstat, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { lstat, readFile, realpath, rename, rm, stat, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execaSync } from "execa";
 import { backupGit as git, backupGitEnvironment as environment, disabledHooks } from "./git";
@@ -10,6 +10,7 @@ import { samePath } from "../platform/paths";
 import type { CommandIO } from "../services";
 import type { TerminalTextPrompt } from "../selection";
 import type { BackupProgress } from "./progress";
+import { ownerFile, writeOwner } from "./leftover";
 import { cleanupExpiredBackups, readInventory, reviewBackupDeletion } from "./lifecycle";
 import { describeRetention, isExpired, type BackupSettings } from "./retention";
 import type { RepositoryContext, Worktree, WorktreeInventory } from "../types";
@@ -337,6 +338,8 @@ export async function createBackup(
   const onTerminate = () => interrupted("SIGTERM");
   process.on("SIGINT", onInterrupt); process.on("SIGTERM", onTerminate);
   try {
+    // Tells a later backup done that this run is still going.
+    await writeOwner(working);
     const taken = paused === undefined ? await copyFiles(source, root, working, progress)
       : await storeInGit(source, root, working, id, progress);
     const recheck = await preflight(repository, source.tree, paused);
@@ -361,8 +364,11 @@ export async function createBackup(
       throw new Error("Private backup ref changed unexpectedly; no backup was created.");
     }
     if (await exists(published)) throw new Error("A backup with this ID already exists; retry to generate a new ID.");
-    try { await rename(working, published); }
-    catch { throw new Error("Could not publish the backup; no backup was created."); }
+    try {
+      // A published backup holds only its own files.
+      await unlink(join(working, ownerFile));
+      await rename(working, published);
+    } catch { throw new Error("Could not publish the backup; no backup was created."); }
     if (options.report) Object.assign(options.report, { result: "created", id, worktree: source.tree.path, branch: paused ?? source.tree.branch, commit });
   } catch (error) {
     clearProgress();

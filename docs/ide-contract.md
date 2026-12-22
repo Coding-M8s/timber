@@ -40,6 +40,7 @@ timber pr --title 'Add login' --result-file /private/temp/pr.json -- '/absolute/
 timber backup create --paused-rebase --result-file /private/temp/create.json -- '/absolute/worktree path'
 timber backup restore --result-file /private/temp/restore.json -- '<id>' '/absolute/new directory'
 timber __app-backup delete --id '<id>' --record-sha256 '<digest>' --result-file /private/temp/delete.json
+timber __app-backup delete --name '.incomplete-<id>' --result-file /private/temp/delete.json
 timber __app-arena tools
 timber __app-arena models '<tool>'
 timber __app-arena list
@@ -780,16 +781,27 @@ Human stdout/stderr and exit codes are unchanged. The record has
 deletes one backup the person confirmed in the app, with the rules of the
 [CLI contract](cli-contract.md#backups-for-app-consumers-168). Show the backup's ID,
 branch, creation time, size and the exact command, and pass the `recordSha256`
-from the same entry of [`timber backup list --json`](#backups-for-app-consumers-experimental-v1). The record has `command: "backup-delete"`,
+from the same entry of [`timber backup list --json`](#backups-for-app-consumers-experimental-v1).
+
+`timber __app-backup delete --name <name> --result-file <path>` removes the
+leftover of an interrupted backup instead, for a `notUsable` entry with
+`removable: true`. Show its name, that it cannot be restored, that it can hold
+copies of ignored files, and the exact command.
+
+Either form's record has `command: "backup-delete"`,
 `worktree: null`, `materialized: false`, no `worktrees`, and a `backupDelete`
 object:
 
 | `result` | `outcome` | Exit | Meaning |
 | --- | --- | --- | --- |
-| `deleted` | `succeeded` | 0 | The snapshot directory, private ref and record are gone. |
+| `deleted` | `succeeded` | 0 | The snapshot directory, private ref and record are gone, or the leftover and its ref. |
 | `refused` | `failed` | 1 | Timber kept the backup and changed nothing. `diagnostic` says why. |
 | `partial` | `failed` | 1 | Deletion started and did not finish. The backup is no longer listed as usable or restorable with `backup restore`. |
 
+- With `--name`, `backupDelete.id` is the leftover's ID. `refused` covers any
+  other name, a backup that is still being made or may be, and a leftover that
+  is [not removable](cli-contract.md#leftovers-of-interrupted-backups-350).
+  After `partial`, run the same command again once the cause is fixed.
 - `refused` covers an unknown ID, an unusable, linked or substituted entry, a
   protected backup, a record that differs from the digest, more than one entry
   with that ID, and every change found by the rechecks during deletion. After a
@@ -2928,7 +2940,10 @@ storage, and contacts nothing. The schema, ordering and failure rules are in the
 
 - Timber decides which backups are usable and which are protected; the app shows
   `protection` and `notUsable` as given and does not reimplement those rules.
-  Protected and unusable entries are never offered by `timber backup done`.
+  Protected and unusable entries are never offered by `timber backup done`,
+  except a `notUsable` entry with `removable: true`, the leftover of an
+  interrupted backup. Offer to remove one only when `removable` is true, with
+  [`__app-backup delete --name`](#backup-delete-outcome).
 - Exit 0 with entries under `notUsable` or `unfinished` is normal; read each list.
 - `expiry` is `null` for records without a retention policy. Otherwise its
   `state` (`kept`, `until-deleted`, `not-started`, `expiring` or `expired`) is

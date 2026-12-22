@@ -87,7 +87,8 @@ async function expectTextParity(primary: string, record: BackupListRecord): Prom
     return count;
   };
   expect(section("Unfinished deletions")).toBe(record.unfinished.length);
-  expect(section("Not usable")).toBe(record.notUsable.length);
+  expect(section("Interrupted backups")).toBe(record.notUsable.filter(item => item.removable).length);
+  expect(section("Not usable")).toBe(record.notUsable.filter(item => !item.removable).length);
 }
 
 test("JSON list reports usable, unusable and unfinished entries with the text list's reasons and changes nothing", async () => {
@@ -149,6 +150,8 @@ test("JSON list reports usable, unusable and unfinished entries with the text li
     expect(reasons[moved]).toStartWith("The backup's private Git ref is missing or no longer names its commit");
     expect(reasons["evil\nname"]).toBe("unrecognized entry in backup storage");
     expect(reasons["refs/timber/backups/20260101T000000Z-00000003"]).toBe("private backup ref without a backup directory");
+    // A just-made directory without an owner may still be running, so nothing here is removable.
+    expect(record.notUsable.map(item => item.removable)).toEqual(record.notUsable.map(() => false));
     // Only record facts: no snapshot file names or contents.
     const raw = JSON.stringify(record);
     for (const leak of ["SYNTHETIC_TOKEN", "untracked.txt", "untracked work", ".env", "tracked.txt"]) expect(raw).not.toContain(leak);

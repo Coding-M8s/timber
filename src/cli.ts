@@ -283,7 +283,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
   backup.command("done")
     .description("Review backups one at a time and delete each only after y then Enter")
     .option("--all", "Select every eligible backup and ask once, showing the count and total size")
-    .addHelpText("after", "\nRequires an interactive terminal; the default answer is No. Backups of an active or uncertain\nrebase are protected and never offered. Deletes the snapshot directory, private ref and record together.")
+    .addHelpText("after", "\nRequires an interactive terminal; the default answer is No. Backups of an active or uncertain\nrebase are protected and never offered. Deletes the snapshot directory, private ref and record together.\nAlso offers what an interrupted backup left behind, once no process is still making it.")
     .action(async (options: { all?: boolean }) => {
       if (!handlers.backupDone) throw new Error("Backup handler is unavailable in this embedding.");
       onExitCode(await handlers.backupDone({ all: options.all === true }, context));
@@ -469,6 +469,7 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
   program.command("__app-backup <action>", { hidden: true })
     .option("--id <id>")
     .option("--record-sha256 <digest>")
+    .option("--name <name>")
     .option("--result-file <path>")
     .action(async (action: string, options) => {
       onExitCode(await (await import("./commands/app-backup")).runAppBackup(action, options, context));
