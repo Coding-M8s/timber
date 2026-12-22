@@ -53,10 +53,11 @@ test("publish pushes a round to the hidden ref only; show reads it on another ma
     const shown = capture(b);
     expect(await runReviewShow({}, shown.context, services())).toBe(0);
     expect(shown.stdout.join("")).toContain("Review of feature/login, round 1 of 1 (shared through origin)\nVerdict: changes: ");
+    expect(shown.stdout.join("")).toContain("Score: 78/100\n  -15 push-moves-ref: A failed push leaves the local ref moved.\n  -7 missing-push-test: ");
     const json = capture(b);
     expect(await runReviewShow({ json: true }, json.context, services())).toBe(0);
     expect(JSON.parse(json.stdout.join(""))).toMatchObject({ schemaVersion: 1, branch, remote: "origin", ref, round: 1, rounds: [1],
-      shots: ["sync-output.png"], problem: null, review: { verdict: { state: "changes" } } });
+      shots: ["sync-output.png"], problem: null, review: { verdict: { state: "changes" }, score: { deductions: [{ finding: "push-moves-ref" }, { finding: "missing-push-test" }] } } });
     expect(await git(b, "status", "--porcelain")).toBe("");
   });
 });
@@ -165,6 +166,40 @@ test("damaged content on the ref is skipped with a warning, not trusted", async 
     expect(state.warnings).toContain("Skipped decisions/eve.json: it is not a valid decisions file.");
     expect(state.warnings.some(line => line.startsWith("Round 2 cannot be shown: (document)") || line.startsWith("Round 2 cannot be shown: verdict"))).toBe(true);
     await expect(decide(a, "alice", { finding: "long-name", pick: "fix" })).rejects.toThrow("Round 2 cannot be read");
+  });
+});
+
+// Timber 0.5.5 and older meet a deduction's `finding` as this Timber meets a key it does not know.
+test("a deduction key this Timber does not know makes only that round unreadable, and publish refuses it", async () => {
+  await withReviewRepositories(async ({ directory, a }) => {
+    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    const newer = await example();
+    newer.score.deductions[0].later = "x";
+    const file = join(directory, "newer.json");
+    await writeFile(file, JSON.stringify(newer));
+    const before = await refs(a);
+    const problem = 'score.deductions[0]: Unrecognized key: "later"';
+    await expect(publish(a, file, { shot: [await shot(directory)] })).rejects.toThrow(problem);
+    expect(await refs(a)).toBe(before);
+
+    const session = new ReviewSession(a, branch, "origin");
+    const head = (await session.git.resolve(ref))!;
+    const tree = new Map([...(await session.git.tree(head))].map(([path, entry]) => [path, entry.id]));
+    tree.set("rounds/2/review.json", await session.git.hash(JSON.stringify(newer)));
+    const commit = await session.git.commit(tree, [head], "newer");
+    expect(await session.git.push("origin", commit, ref)).toBe("pushed");
+
+    await expect(runReviewShow({}, capture(a).context, services())).rejects.toThrow(`Round 2 cannot be shown: ${problem}`);
+    const json = capture(a);
+    expect(await runReviewShow({ json: true }, json.context, services())).toBe(0);
+    expect(JSON.parse(json.stdout.join(""))).toMatchObject({ round: 2, rounds: [1, 2], review: null, problem });
+    const first = capture(a);
+    expect(await runReviewShow({ round: "1" }, first.context, services())).toBe(0);
+    await expect(decide(a, "alice", { finding: "long-name", pick: "fix" })).rejects.toThrow("Round 2 cannot be read");
+    const record = await readAppReview(a, "read", a, {}, { discoverRepository: cwd => discoverRepository(cwd),
+      loadConfig: repository => loadRepositoryConfig(repository, {}), listWorktreeInventory: repository => listWorktreeInventory(repository),
+      readLogin: async () => ({ login: "alice" }), env: {} });
+    expect(record).toMatchObject({ outcome: "found", round: 2, review: null, problem });
   });
 });
 

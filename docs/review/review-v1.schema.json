@@ -53,6 +53,10 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 20000
+              },
+              "finding": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
               }
             },
             "required": [

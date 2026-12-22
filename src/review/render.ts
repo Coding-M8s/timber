@@ -27,7 +27,7 @@ export function renderReview(branch: string, remote: string, round: Round, total
   push(`Verdict: ${review.verdict.state}: ${clean(review.verdict.text, "  ")}`);
   if (review.score) {
     push(`Score: ${review.score.value}/100`);
-    for (const line of review.score.deductions) push(`  -${line.points} ${clean(line.reason, "    ")}`);
+    for (const line of review.score.deductions) push(`  -${line.points} ${line.finding === undefined ? "" : `${line.finding}: `}${clean(line.reason, "    ")}`);
   }
   const target = review.target;
   push(`Target: ${clean(target.branch)} at ${target.commit.slice(0, 12)}, base ${clean(target.base)} (merge base ${target.mergeBase.slice(0, 12)}), `

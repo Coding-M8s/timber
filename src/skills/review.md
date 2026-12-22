@@ -57,9 +57,9 @@ unsure, run `timber review <command> --help`.
    round `<n>` whole, shots included: use it only to correct a bad publish, and
    add a new round after the branch changes. Publish names problems in the
    document by their path, such as `findings[2].severity: ...`, up to 20 at a
-   time; rules across fields (repeated slugs, `endLine`, alternative keys) are
-   checked once the shape is right. Fix what it lists and publish again until it
-   succeeds.
+   time; rules across fields (repeated slugs, `endLine`, alternative keys, a
+   deduction's `finding`) are checked once the shape is right. Fix what it lists
+   and publish again until it succeeds.
 8. Check with `timber review show`. Done when it prints the new round.
 
 ### Later rounds
@@ -97,7 +97,12 @@ out of range is refused.
 - `version`: `1`.
 - `verdict`: `state` is `ready`, `caveats`, `changes` or `blocked`, plus `text`.
 - `score` (optional): `value`, an integer 0 to 100, and at most 100
-  `deductions` of `{points, reason}`, `points` an integer 1 to 100.
+  `deductions` of `{points, reason}`, `points` an integer 1 to 100, with an
+  optional `finding`: the slug of the finding the deduction is for. Set it
+  whenever a deduction comes from a finding. Leave it out when the deduction is
+  for something else, such as an unmet requirement. Several deductions may name
+  the same finding. The points of all deductions should add up to 100 minus
+  `value`; Timber does not check the sum.
 - `target`: `branch` (must equal the branch it is published for), `commit`,
   `base`, `mergeBase`, `diff` of `{files, additions, deletions}` (integers 0 or
   more), and optional `pullRequest` of `{number, url}` with an `https` URL, or
@@ -124,6 +129,8 @@ Rules:
   questions together. Alternative keys match `^[a-z0-9][a-z0-9-]{0,31}$`, are
   unique within a finding, and are not `fix`, `leave` or `other`, which are
   always offered.
+- A deduction's `finding` is the slug of a finding in the same document, not of
+  a question or of a finding from an earlier round.
 - An image name, in `evidence[].image` and as the `--shot` file name, matches
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(png|jpe?g|webp|gif)$`: no spaces, and a
   lowercase extension. It is unique within the round. A shot is at most 5 MB, a round at most
@@ -146,8 +153,8 @@ A complete example:
   "score": {
     "value": 78,
     "deductions": [
-      { "points": 15, "reason": "A failed push leaves the local ref moved." },
-      { "points": 7, "reason": "No test covers a rejected push." }
+      { "points": 15, "reason": "A failed push leaves the local ref moved.", "finding": "push-moves-ref" },
+      { "points": 7, "reason": "No test covers a rejected push.", "finding": "missing-push-test" }
     ]
   },
   "target": {

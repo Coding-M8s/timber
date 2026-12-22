@@ -31,11 +31,13 @@
       "deductions": [
         {
           "points": 15,
-          "reason": "A failed push leaves the local ref moved."
+          "reason": "A failed push leaves the local ref moved.",
+          "finding": "push-moves-ref"
         },
         {
           "points": 7,
-          "reason": "No test covers a rejected push."
+          "reason": "No test covers a rejected push.",
+          "finding": "missing-push-test"
         }
       ]
     },

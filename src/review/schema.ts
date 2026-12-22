@@ -16,8 +16,10 @@ const count = z.number().int().min(0);
 const lineNumber = z.number().int().min(1);
 const objectId = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u, "expected a full 40 or 64 character lowercase commit ID");
 
+const slug = z.string().regex(slugPattern, "expected a slug of lowercase letters, digits and hyphens, at most 64 characters");
+
 const finding = z.object({
-  slug: z.string().regex(slugPattern, "expected a slug of lowercase letters, digits and hyphens, at most 64 characters"),
+  slug,
   label: short,
   severity: z.enum(["blocking", "issue", "nit", "thought"]),
   path: text(1000),
@@ -33,7 +35,7 @@ const finding = z.object({
 }).strict();
 
 const question = z.object({
-  slug: z.string().regex(slugPattern, "expected a slug of lowercase letters, digits and hyphens, at most 64 characters"),
+  slug,
   path: text(1000).optional(),
   line: lineNumber.optional(),
   text: long,
@@ -45,7 +47,7 @@ const reviewSchema = z.object({
   verdict: z.object({ state: z.enum(["ready", "caveats", "changes", "blocked"]), text: long }).strict(),
   score: z.object({
     value: z.number().int().min(0).max(100),
-    deductions: z.array(z.object({ points: z.number().int().min(1).max(100), reason: long }).strict()).max(100),
+    deductions: z.array(z.object({ points: z.number().int().min(1).max(100), reason: long, finding: slug.optional() }).strict()).max(100),
   }).strict().optional(),
   target: z.object({
     branch: text(255),
@@ -88,7 +90,7 @@ function where(path: readonly PropertyKey[]): string {
   return out || "(document)";
 }
 
-/** Rules a JSON schema cannot state: unique slugs, line ranges, reserved and unique keys. */
+/** Rules a JSON schema cannot state: unique slugs, line ranges, reserved and unique keys, deductions naming a finding. */
 function crossChecks(review: Review): string[] {
   const problems: string[] = [];
   const seen = new Map<string, string>();
@@ -112,6 +114,12 @@ function crossChecks(review: Review): string[] {
     });
   });
   review.questions?.forEach((item, index) => claim(item.slug, `questions[${index}]`));
+  const findings = new Set(review.findings.map(item => item.slug));
+  review.score?.deductions.forEach((item, index) => {
+    if (item.finding !== undefined && !findings.has(item.finding)) {
+      problems.push(`score.deductions[${index}].finding: ${JSON.stringify(item.finding)} is not the slug of a finding in this review`);
+    }
+  });
   const images = new Set<string>();
   review.evidence?.forEach((item, index) => {
     if (images.has(item.image)) problems.push(`evidence[${index}].image: ${JSON.stringify(item.image)} is repeated`);

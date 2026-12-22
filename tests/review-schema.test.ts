@@ -70,3 +70,30 @@ test("the error message lists every problem on its own line", async () => {
   review.verdict.state = "maybe";
   expect(() => parseReview(JSON.stringify(review))).toThrow(/^The review document is not valid:\n {2}verdict\.state: /u);
 });
+
+test("a deduction may name its finding; several may name the same one, and none has to", async () => {
+  const review = await example();
+  review.score.deductions = [
+    { points: 10, reason: "a", finding: "push-moves-ref" },
+    { points: 5, reason: "b", finding: "push-moves-ref" },
+    { points: 7, reason: "An unmet requirement." },
+  ];
+  expect(parseReview(JSON.stringify(review)).score?.deductions).toEqual(review.score.deductions);
+  for (const line of review.score.deductions) delete line.finding;
+  expect(parseReview(JSON.stringify(review)).score?.deductions).toEqual(review.score.deductions);
+});
+
+test("a deduction naming anything but a finding of the same document is refused", async () => {
+  const review = await example();
+  review.score.deductions = [
+    { points: 15, reason: "a", finding: "push-moves-ref" },
+    { points: 5, reason: "b", finding: "gone" },
+    { points: 2, reason: "c", finding: "offline-mode" },
+  ];
+  expect(problems(review)).toEqual([
+    'score.deductions[1].finding: "gone" is not the slug of a finding in this review',
+    'score.deductions[2].finding: "offline-mode" is not the slug of a finding in this review',
+  ]);
+  review.score.deductions = [{ points: 22, reason: "a", finding: "Bad Slug" }];
+  expect(problems(review)).toEqual(["score.deductions[0].finding: expected a slug of lowercase letters, digits and hyphens, at most 64 characters"]);
+});

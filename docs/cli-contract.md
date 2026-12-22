@@ -394,10 +394,15 @@ refused as written by a newer Timber. The JSON Schema is
 [example-review.json](review/example-review.json) is a complete example. Timber also
 checks rules the schema cannot state: slugs are unique across findings and
 questions, `endLine` needs `line` and is not before it, alternative keys are unique
-per finding and are not `fix`, `leave` or `other`, and evidence images are unique.
+per finding and are not `fix`, `leave` or `other`, a deduction's `finding` is the slug
+of a finding in the same document, and evidence images are unique.
 
 - `verdict`: `state` is `ready`, `caveats`, `changes` or `blocked`, plus `text`.
-- `score` (optional): `value` 0 to 100 and `deductions` of `{points, reason}`.
+- `score` (optional): `value` 0 to 100 and `deductions` of
+  `{points, reason, finding?}`. `finding` is the slug of the finding the deduction is
+  for; without it, the deduction is for something else, such as an unmet requirement.
+  Several deductions may name the same finding. Deductions should add up to 100 minus
+  `value`, but Timber does not check the sum. `show` prints the slug before the reason.
 - `target`: `branch` (must equal the branch it is published for), full `commit` and
   `mergeBase` IDs, `base`, `diff` of `{files, additions, deletions}`, and an optional
   `pullRequest` of `{number, url}` (https) or null.
@@ -413,6 +418,14 @@ per finding and are not `fix`, `leave` or `other`, and evidence images are uniqu
   `failed` or `skipped`.
 - `dismissed` (optional) of `{check, reason}`, `followUps` (optional) of strings,
   `evidence` (optional) of `{image, caption}`.
+
+`finding` on a deduction was added after Timber 0.5.5 without a new document version.
+Timber 0.5.5 and older refuse a document that has it as an unknown key: `publish`
+publishes nothing, `show` says the round cannot be shown and exits 1 (with `--json`,
+`review` is null and `problem` names the key), and `decide` refuses while it is the
+latest round. The message is `score.deductions[0]: Unrecognized key: "finding"`; it does not say to
+update Timber. Rounds without the field, and everyone's decisions, stay readable, and
+`sync` still works. Update Timber to read the round.
 
 ### Storage
 
