@@ -104,6 +104,16 @@ So inside the app:
 - A command run without a terminal, as most agent tool calls are, or with
   `--result-file`, does not hand off. It behaves as outside the app.
 
+## Asking a question (`timber crew ask`)
+
+When the environment has `TIMBER_APP_CREW` set, you can ask the orchestrator or
+the person at the Timber app: write the question to a file and run
+`timber crew ask <file>`. It prints the answer. It may take minutes. Exit status
+3 means no answer yet: run the same command again, with the file unchanged.
+Exit 4 means there is no app to ask right now: go on without the answer if you
+can, and ask again later if you still need it. Do not put secrets in the
+question.
+
 ## Read Timber's state as JSON
 
 Never parse Timber's human output or labels. Use the JSON forms:
