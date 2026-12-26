@@ -388,9 +388,7 @@ unaffected.
 
 `timber crew` lets an agent in a Timber app terminal talk to the app: propose a
 plan, hand out work, wait for a result, ask a question. It needs no terminal, so
-it works from an agent's shell tool. Only `ask` is built. The other five
-commands are specified here and are tracked in issue 353. Their names, and the
-names of their fields, are placeholders until they are built.
+it works from an agent's shell tool.
 
 Which agents can use it, and what the app must do for them, is in
 [crew agent tests](crew-agents.md).
@@ -398,17 +396,26 @@ Which agents can use it, and what the app must do for them, is in
 | Command | Who | Does |
 | --- | --- | --- |
 | `timber crew propose <file>` | orchestrator | Sends a plan and prints the person's decision. |
-| `timber crew delegate <worker> <file> [--role <name> \| --agent <name> [--model <name>]]` | orchestrator | Gives a task and its brief to a role, or to a named agent and model. |
+| `timber crew delegate <worker> <file> [--role <name> \| --agent <name> [--model <name>]]` | orchestrator | Gives a task and its brief to a role, or to a named agent and model. With neither, the app chooses. |
 | `timber crew wait` | orchestrator | Returns when a worker finishes, fails or asks something. |
 | `timber crew send <worker> <file> [--question <id>]` | orchestrator | Sends a follow-up to a running worker, or answers its question. |
 | `timber crew status --json` | orchestrator | Prints workers, queue, pull requests, checks and plan limits. |
 | `timber crew ask <file>` | worker | Asks a question and prints the answer. |
 
-`<worker>` is an issue selector (`GH-12`, `ENG-42`, `github:12`) or, for a
-worker with no issue, `worker:<name>`. `<file>` is a regular file of UTF-8 text,
-not empty and at most 16 KiB. The app decides which session is the orchestrator,
-and whether it does what a command asks. No crew command can merge, force-push,
-remove a worktree or answer a permission prompt.
+`<worker>` is an issue selector (`GH-12`, `ENG-42`, `github:12`, `linear:ENG-42`,
+`jira:ENG-42`) or, for a worker with no issue, `worker:<name>`, whose name is up
+to 64 letters, digits, `.`, `_` and `-`, starting with a letter or digit. Timber
+records one form however the issue is typed: keys in capitals and `github:12` as
+`GH-12`. `linear:` and `jira:` stay, since they name the tracker; the app treats
+`ENG-42` and `linear:ENG-42` as one worker when it knows the tracker. Every
+`worker` the app returns must be one `send` accepts. A role, agent or model name
+is not blank, has no control characters and is at most 128 characters.
+`--question` takes a `questionId` as `wait` printed it.
+
+`<file>` is a regular file of UTF-8 text, not empty and at most 16 KiB. The app
+decides which session is the orchestrator, and whether it does what a command
+asks. No crew command can merge, force-push, remove a worktree or answer a
+permission prompt.
 
 ### The session folder
 
@@ -433,7 +440,8 @@ It stays the same for as long as the session lives, across restarts of the app.
 the app sets the file's modification time to now every 2 seconds. A process that
 only holds sessions for the app, and cannot show a question, must not.
 
-Before writing anything Timber checks, in this order:
+Before writing anything Timber checks the app, in this order, and only then the
+command's arguments and file (exit 1):
 
 | Found | Meaning | Exit |
 | --- | --- | --- |
@@ -499,9 +507,15 @@ and Timber prints them:
 | `status` | `status` | the status as one JSON object |
 
 Timber reads the reply, prints it, and only then removes the request and then the
-reply. A reply that cannot be read is removed with its request and the command
-fails, so the next run asks anew. When two runs of one command wait at once, one
-prints the reply and the other may fail saying another run received it.
+reply. A reply that cannot be read, including one without its command's fields,
+is removed with its request and the command fails, so the next run asks anew.
+The error says what may already have happened: the app may have accepted a
+`delegate` or `send`, and a `wait` event counts as delivered, so check `status`.
+When two runs of one command wait at once, one prints the reply and the other may
+fail saying another run received it, so run one `wait` at a time.
+
+`status` shares this: after exit 3 or an interrupted run, the next `status` may
+print the older snapshot. Run it once more for a current one.
 
 The app:
 
@@ -538,17 +552,36 @@ orchestrator running, and for an `ask` from the orchestrator's own session, the
 question goes to the person only.
 
 The other events are `{ "type": "finished" | "failed", "worker": "...",
-"text": "..." }`. `wait` returns one event. The app queues events while nobody
-waits, and counts one delivered only when the request of the `wait` that got it
-is gone, so running `wait` again never loses one.
+"text": "..." }`. `wait` returns one event, printed as the app sent it. The app
+queues events while nobody waits, and counts one delivered only when the request
+of the `wait` that got it is gone, so running `wait` again never loses one. An
+older Timber cannot read, and so discards, an event type it does not know: the
+app sends a new type only to a Timber known to support it.
+
+`propose` prints `{ "decision": "approved", "text": "" }`. `delegate` and `send`
+print `The Timber app accepted it.`
 
 `delegate` and `send` run at once inside an approved plan and wait for the
 person's approval outside one. The app refuses a `delegate` for a worker that is
 already running.
 
-`status` is `{ "schemaVersion": 1, "workers": [], "queue": [],
-"pullRequests": [], "checks": [], "limits": [] }`, with these entries. A reader
-ignores fields it does not know.
+`timber crew status --json` prints the app's status as one JSON object on one
+line, here spread out:
+
+```json
+{
+  "schemaVersion": 1,
+  "workers": [{ "worker": "GH-12", "state": "running", "role": "web", "agent": "codex", "model": null, "questionId": null }],
+  "queue": [{ "worker": "worker:docs" }],
+  "pullRequests": [{ "worker": "GH-12", "number": 34, "url": "https://github.com/o/r/pull/34", "state": "open" }],
+  "checks": [{ "worker": "GH-12", "state": "pending" }],
+  "limits": [{ "agent": "codex", "usedPercent": 41.5, "resetsAt": "2026-12-27T00:00:00Z" }]
+}
+```
+
+`--json` is required. All five lists are always present, empty when there is
+nothing. A reader checks `schemaVersion` and ignores fields it does not know;
+Timber passes such fields through.
 
 | List | Entry fields |
 | --- | --- |

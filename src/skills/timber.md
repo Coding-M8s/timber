@@ -114,6 +114,27 @@ Exit 4 means there is no app to ask right now: go on without the answer if you
 can, and ask again later if you still need it. Do not put secrets in the
 question.
 
+## Running a crew (orchestrator)
+
+If you are asked to orchestrate from a terminal with `TIMBER_APP_CREW` set:
+
+- `timber crew propose <file>`: send your plan. Prints the person's decision
+  (`approved`, `changed` or `rejected`) and their text as JSON.
+- `timber crew delegate <worker> <file> [--role <name> | --agent <name>
+  [--model <name>]]`: hand out a task. `<worker>` is an issue (`GH-12`,
+  `ENG-42`) or `worker:<name>`; the file is its brief.
+- `timber crew wait`: prints one event as JSON: `question`, `finished` or
+  `failed`. Run one `wait` at a time.
+- `timber crew send <worker> <file>`: follow up. Answer a `question` event by
+  adding `--question <questionId>`.
+- `timber crew status --json`: workers, queue, pull requests, checks and plan
+  limits. After an exit 3, the next one may be old: run it once more.
+
+Files are UTF-8 text, at most 16 KiB, with no secrets. `delegate` and `send`
+outside an approved plan wait for the person. On exit 3, run the identical
+command again, with the file unchanged, so nothing is sent twice. Exit 5 means
+the app refused: read the reason and do not just repeat it.
+
 ## Read Timber's state as JSON
 
 Never parse Timber's human output or labels. Use the JSON forms:

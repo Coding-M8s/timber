@@ -182,9 +182,9 @@ const handlers: CommandHandlers = {
       relocateBaseAssociation, relocateIssueLink,
     });
   }),
-  crewAsk: lazy(async () => {
-    const { askThroughApp } = await import("./app-crew");
-    return (file, context) => askThroughApp(file, context, { env: process.env, uid: process.getuid?.(),
+  crew: lazy(async () => {
+    const { runCrewCommand } = await import("./app-crew-commands");
+    return (request, context) => runCrewCommand(request, context, { env: process.env, uid: process.getuid?.(),
       deliver: text => new Promise((resolve, reject) => {
         // A closed pipe also emits "error", which unheard would print a stack trace after the command's own message.
         process.stdout.once("error", () => {});

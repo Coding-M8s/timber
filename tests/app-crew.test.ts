@@ -1,61 +1,15 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { askThroughApp, type CrewTiming } from "../src/app-crew";
+import type { CrewTiming } from "../src/app-crew";
 import { runCli, placeholderHandlers } from "../src/cli";
+import type { CrewRequest } from "../src/services";
+import { crew, session, withApp } from "./helpers/crew-app";
 
 const posix = process.platform !== "win32";
-const session = "session-1";
-const quick: CrewTiming = { pollMs: 5, silenceMs: 10_000, waitMs: 5_000 };
 
-/** The app's side of one session folder. */
-async function fakeApp(commands: string[] = ["ask"], version = 1) {
-  const root = await mkdtemp(join(tmpdir(), "timber crew "));
-  const folder = join(root, "app");
-  await mkdir(folder, { mode: 0o700 });
-  await chmod(folder, 0o700);
-  const write = async (name: string, value: unknown) => {
-    const temporary = join(folder, `.${name}.tmp`);
-    await writeFile(temporary, typeof value === "string" ? value : JSON.stringify(value), { mode: 0o600 });
-    await rename(temporary, join(folder, name));
-  };
-  const start = () => write("app", { schemaVersion: version, session, commands });
-  await start();
-  const requests = async () => (await readdir(folder)).filter(name => name.endsWith(".request.json"));
-  const request = async (): Promise<{ id: string; text: string; session: string }> => {
-    for (let attempt = 0; attempt < 2000; attempt++) {
-      const [name] = await requests();
-      if (name !== undefined) return JSON.parse(await readFile(join(folder, name), "utf8"));
-      await Bun.sleep(5);
-    }
-    throw new Error("No request arrived.");
-  };
-  const answer = async (text: string, from = "person") => {
-    const { id } = await request();
-    await write(`${id}.reply.json`, { schemaVersion: 1, id, outcome: "answered", from, text });
-  };
-  const question = join(root, "question.md");
-  await writeFile(question, "Which port?\n");
-  return { root, folder, question, write, start, requests, request, answer, remove: () => rm(root, { recursive: true, force: true }) };
-}
-
-function ask(file: string, env: Record<string, string | undefined>, timing: Partial<CrewTiming> = {}) {
-  const output = { stdout: "", stderr: "" };
-  const status = askThroughApp(file, { cwd: "/", io: {
-    stdout: text => { output.stdout += text; }, stderr: text => { output.stderr += text; },
-  } }, { env, uid: process.getuid?.(), timing: { ...quick, ...timing }, deliver: async text => { output.stdout += text; } });
-  return { output, status };
-}
-
-async function withApp(run: (app: Awaited<ReturnType<typeof fakeApp>>) => Promise<void>, ...options: Parameters<typeof fakeApp>) {
-  const app = await fakeApp(...options);
-  try {
-    await run(app);
-  } finally {
-    await app.remove();
-  }
-}
+const ask = (file: string, env: Record<string, string | undefined>, timing: Partial<CrewTiming> = {}) =>
+  crew({ command: "ask", file }, env, timing);
 
 test.skipIf(!posix)("ask leaves one private request and prints the answer", async () => {
   await withApp(async app => {
@@ -278,12 +232,28 @@ test.skipIf(!posix || process.getuid?.() === 0)("a folder the sandbox will not l
   });
 });
 
-test("crew ask dispatches its file and keeps the handler's exit status", async () => {
-  const files: string[] = [];
-  const status = await runCli(["crew", "ask", "question.md"], {
+test("each crew command dispatches its arguments and keeps the handler's exit status", async () => {
+  const requests: CrewRequest[] = [];
+  const run = (argv: string[]) => runCli(["crew", ...argv], {
     context: { cwd: "/repo", io: { stdout() {}, stderr() {} } },
-    handlers: { ...placeholderHandlers, crewAsk: async file => { files.push(file); return 3; } },
+    handlers: { ...placeholderHandlers, crew: async request => { requests.push(request); return 3; } },
   });
-  expect(status).toBe(3);
-  expect(files).toEqual(["question.md"]);
+  const cases: [string[], CrewRequest][] = [
+    [["ask", "question.md"], { command: "ask", file: "question.md" }],
+    [["propose", "plan.md"], { command: "propose", file: "plan.md" }],
+    [["delegate", "GH-12", "brief.md"], { command: "delegate", worker: "GH-12", file: "brief.md" }],
+    [["delegate", "worker:docs", "brief.md", "--role", "web"], { command: "delegate", worker: "worker:docs", file: "brief.md", role: "web" }],
+    [["delegate", "12", "brief.md", "--agent", "codex", "--model", "o9"],
+      { command: "delegate", worker: "12", file: "brief.md", agent: "codex", model: "o9" }],
+    [["wait"], { command: "wait" }],
+    [["send", "GH-12", "note.md"], { command: "send", worker: "GH-12", file: "note.md" }],
+    [["send", "GH-12", "note.md", "--question", "abc"], { command: "send", worker: "GH-12", file: "note.md", question: "abc" }],
+    [["status", "--json"], { command: "status" }],
+  ];
+  for (const [argv, request] of cases) {
+    expect(await run(argv)).toBe(3);
+    expect(requests.at(-1)).toEqual(request);
+  }
+  expect(await run(["status"])).toBe(1);
+  expect(requests).toHaveLength(cases.length);
 });

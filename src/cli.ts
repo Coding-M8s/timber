@@ -6,7 +6,7 @@ import type { ArenaNewOptions, ArenaResumeOptions, ArenaPickOptions } from "./ar
 import { Command, CommanderError } from "commander";
 import { version } from "../package.json";
 import { FormattedError, safeDiagnostic } from "./display";
-import type { CommandContext, CommandHandlers, NewOptions, OpenOptions } from "./services";
+import type { CommandContext, CommandHandlers, CrewRequest, NewOptions, OpenOptions } from "./services";
 import type { CleanupOptions } from "./types";
 import type { AppIssuesOptions } from "./app-issues/read";
 import type { IssueUpdateOptions } from "./app-issue-update/read";
@@ -368,13 +368,31 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     });
 
   const crew = program.command("crew").description("Talk to the Timber app from one of its terminals");
-  crew.command("ask <file>")
-    .description("Ask the orchestrator, or the person at the app, the question in a file and print the answer")
-    .addHelpText("after", "\nNeeds no interactive terminal. The answer goes to stdout.\nExit status: 0 answered, 1 failed, 3 no answer yet (run the same command again), 4 no Timber app to ask, 5 the app refused.")
-    .action(async (file: string) => {
-      if (!handlers.crewAsk) throw new Error("Crew handler is unavailable in this embedding.");
-      onExitCode(await handlers.crewAsk(file, context));
-    });
+  const crewCommand = (usage: string, description: string) => crew.command(usage).description(description)
+    .addHelpText("after", "\nNeeds no interactive terminal. The reply goes to stdout.\nExit status: 0 done, 1 failed, 3 nothing yet (run the same command again), 4 no Timber app to talk to, 5 the app refused.");
+  const runCrew = async (request: CrewRequest) => {
+    if (!handlers.crew) throw new Error("Crew handler is unavailable in this embedding.");
+    onExitCode(await handlers.crew(request, context));
+  };
+  crewCommand("propose <file>", "Send the plan in a file and print the person's decision")
+    .action((file: string) => runCrew({ command: "propose", file }));
+  crewCommand("delegate <worker> <file>", "Give the task brief in a file to an issue or worker:<name>")
+    .option("--role <name>", "Give it to this role")
+    .option("--agent <name>", "Give it to this agent instead of a role")
+    .option("--model <name>", "Model for --agent")
+    .action((worker: string, file: string, options: { role?: string; agent?: string; model?: string }) =>
+      runCrew({ command: "delegate", worker, file, ...options }));
+  crewCommand("wait", "Wait until a worker finishes, fails or asks, and print that event as JSON")
+    .action(() => runCrew({ command: "wait" }));
+  crewCommand("send <worker> <file>", "Send the follow-up in a file to a worker, or answer its question")
+    .option("--question <id>", "Answer the question with this questionId")
+    .action((worker: string, file: string, options: { question?: string }) =>
+      runCrew({ command: "send", worker, file, ...options }));
+  crewCommand("status", "Print workers, queue, pull requests, checks and plan limits")
+    .requiredOption("--json", "Print one JSON object")
+    .action(() => runCrew({ command: "status" }));
+  crewCommand("ask <file>", "Ask the orchestrator, or the person at the app, the question in a file and print the answer")
+    .action((file: string) => runCrew({ command: "ask", file }));
   program.command("setup")
     .description("Guide repository settings or machine defaults without launching tools")
     .option("--global", "Configure defaults for all repositories on this machine", false)
