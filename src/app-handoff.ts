@@ -69,7 +69,8 @@ export async function resolveAppHandoff(environment: AppHandoffEnvironment, io: 
   return { setupInApp: environment.setup === "1", handOff: record => writeRecord(directory, record) };
 }
 
-async function folderProblem(directory: string, uid: number | undefined): Promise<string | null> {
+/** Why a folder named by the app cannot be used, or null. Shared with `timber crew`. */
+export async function folderProblem(directory: string, uid: number | undefined): Promise<string | null> {
   if (!isAbsolute(directory)) return "is not an absolute path";
   const info = await lstat(directory).catch(() => null);
   if (info === null) return "names a folder that does not exist";

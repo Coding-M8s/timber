@@ -2488,6 +2488,19 @@ was wanted. When setup was left to the app, the write failure and an editor
 failure before the handoff end with a line of their own:
 `Setup has not run. Run it with: timber open --setup [--workflow <name>] -- '<absolute-worktree-path>'`.
 
+### Timber app crew commands
+
+`timber crew ask <file>` asks the question in a file from a Timber app terminal
+and prints the answer, from the orchestrator agent or the person at the app. It
+needs no terminal and no repository, and changes no Git state. The answer goes
+to stdout with control characters other than line breaks and tabs escaped;
+everything else goes to stderr. It exits 0 when answered, 1 on failure, 3 when
+there is no answer yet (run the same command again), 4 when there is no app to
+ask (outside the app, too old or not running) and 5 when the app refused. The
+[crew contract](ide-contract.md#crew-commands-experimental-v1) has the files,
+checks and time limits, and specifies the other crew commands, which are not
+built.
+
 ## Guided configuration (TIM-18)
 
 `timber setup` guides configuration in the primary checkout from its root, a nested

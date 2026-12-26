@@ -367,6 +367,14 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
         : await runMachineCommand("arena-pick", context, machineContext => arenaPick(name, options, machineContext), resultFile));
     });
 
+  const crew = program.command("crew").description("Talk to the Timber app from one of its terminals");
+  crew.command("ask <file>")
+    .description("Ask the orchestrator, or the person at the app, the question in a file and print the answer")
+    .addHelpText("after", "\nNeeds no interactive terminal. The answer goes to stdout.\nExit status: 0 answered, 1 failed, 3 no answer yet (run the same command again), 4 no Timber app to ask, 5 the app refused.")
+    .action(async (file: string) => {
+      if (!handlers.crewAsk) throw new Error("Crew handler is unavailable in this embedding.");
+      onExitCode(await handlers.crewAsk(file, context));
+    });
   program.command("setup")
     .description("Guide repository settings or machine defaults without launching tools")
     .option("--global", "Configure defaults for all repositories on this machine", false)

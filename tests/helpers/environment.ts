@@ -19,6 +19,8 @@ process.env.XDG_DATA_HOME = join(root, "data");
 // tests running `new` would otherwise hand their worktrees to the live app.
 delete process.env.TIMBER_APP_HANDOFF;
 delete process.env.TIMBER_APP_HANDOFF_SETUP;
+delete process.env.TIMBER_APP_STATUS;
+delete process.env.TIMBER_APP_CREW;
 mkdirSync(join(root, "state/timber"), { recursive: true });
 writeFileSync(join(root, "state/timber/setup-hint-shown"), "1\n");
 process.once("exit", () => { rmSync(root, { recursive: true, force: true }); });

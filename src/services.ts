@@ -216,6 +216,8 @@ export interface CommandHandlers {
   update?(options: { check?: boolean; version?: string }, context: CommandContext): Promise<number>;
   updateCheck?(context: CommandContext): Promise<number>;
   rebase?(input: string, options: RebaseOptions, context: CommandContext): Promise<number>;
+  /** Optional for existing embedders; production entry point wires the Timber app's crew commands. */
+  crewAsk?(file: string, context: CommandContext): Promise<number>;
   /** Optional for existing embedders; production entry point wires publishing. */
   publish?(input: string, context: CommandContext): Promise<number>;
   /** Optional for existing embedders; production entry point wires base changes. */

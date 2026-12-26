@@ -384,6 +384,208 @@ the user passed `--no-setup`, or setup already ran in the terminal.
 opening an existing worktree, and runs without an interactive terminal are
 unaffected.
 
+## Crew commands (experimental v1)
+
+`timber crew` lets an agent in a Timber app terminal talk to the app: propose a
+plan, hand out work, wait for a result, ask a question. It needs no terminal, so
+it works from an agent's shell tool. Only `ask` is built. The other five
+commands are specified here and are tracked in issue 353. Their names, and the
+names of their fields, are placeholders until they are built.
+
+Which agents can use it, and what the app must do for them, is in
+[crew agent tests](crew-agents.md).
+
+| Command | Who | Does |
+| --- | --- | --- |
+| `timber crew propose <file>` | orchestrator | Sends a plan and prints the person's decision. |
+| `timber crew delegate <worker> <file> [--role <name> \| --agent <name> [--model <name>]]` | orchestrator | Gives a task and its brief to a role, or to a named agent and model. |
+| `timber crew wait` | orchestrator | Returns when a worker finishes, fails or asks something. |
+| `timber crew send <worker> <file> [--question <id>]` | orchestrator | Sends a follow-up to a running worker, or answers its question. |
+| `timber crew status --json` | orchestrator | Prints workers, queue, pull requests, checks and plan limits. |
+| `timber crew ask <file>` | worker | Asks a question and prints the answer. |
+
+`<worker>` is an issue selector (`GH-12`, `ENG-42`, `github:12`) or, for a
+worker with no issue, `worker:<name>`. `<file>` is a regular file of UTF-8 text,
+not empty and at most 16 KiB. The app decides which session is the orchestrator,
+and whether it does what a command asks. No crew command can merge, force-push,
+remove a worktree or answer a permission prompt.
+
+### The session folder
+
+The app sets `TIMBER_APP_CREW` in its own terminal sessions only, never passing
+on one it inherited. It names a folder made for that one session, with
+`mkdtemp` under `/tmp`, owned by the user with mode 0700. It must be under
+`/tmp`: Codex's sandbox mounts `$XDG_RUNTIME_DIR` read-only and Antigravity
+hides it, so the app cannot put it beside the handoff folder. Only Linux has
+been tested. When the app starts Codex it also passes
+`-c shell_environment_policy.set.TIMBER_APP_CREW="<folder>"`, so a user policy
+that trims the environment does not hide the app.
+
+The app keeps a file named `app` there, written atomically:
+
+```json
+{ "schemaVersion": 1, "session": "0b7c1c52-2f4e-4c8a-9a50-6d9e0a3f6a11", "commands": ["ask"] }
+```
+
+`session` is the app's id for the session (letters, digits and `-`, at most 64).
+It stays the same for as long as the session lives, across restarts of the app.
+`commands` lists the crew commands this app can answer. While it can answer them,
+the app sets the file's modification time to now every 2 seconds. A process that
+only holds sessions for the app, and cannot show a question, must not.
+
+Before writing anything Timber checks, in this order:
+
+| Found | Meaning | Exit |
+| --- | --- | --- |
+| No `TIMBER_APP_CREW`, `TIMBER_APP_HANDOFF` or `TIMBER_APP_STATUS` | Outside the Timber app, or an agent that does not pass these variables on | 4 |
+| No `TIMBER_APP_CREW`, but one of the other two | The app is too old | 4 |
+| The folder or its `app` file is missing | The app is not running | 4 |
+| `schemaVersion` above 1 | The app is newer: update Timber | 4 |
+| `schemaVersion` below 1, or `commands` without this command | The app is too old for this command | 4 |
+| A folder that is a link, not private, or not the user's, or an `app` file that cannot be read | Broken or unsafe | 1 |
+
+### Records
+
+Each command leaves one request file, `<command>-<hash>.request.json`, mode
+0600, written to a dot-file and linked into place:
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "9f1c2a44d8e0b3a17c5f0e6b2d4a8c10",
+  "command": "ask",
+  "session": "0b7c1c52-2f4e-4c8a-9a50-6d9e0a3f6a11",
+  "text": "Which port should the server use?\n"
+}
+```
+
+`id` is 32 random hex digits, new for each request. `session` is copied from the
+`app` file. `text` is the file's content; its path is not recorded. `<hash>` is
+the first 32 hex digits of the SHA-256 of a JSON array of the command and all its
+arguments, with the file's content in place of its path and `null` for an option
+not given:
+
+| Command | Hashed array | Record fields besides the five above |
+| --- | --- | --- |
+| `ask` | `["ask", text]` | none |
+| `propose` | `["propose", text]` | none |
+| `delegate` | `["delegate", worker, role, agent, model, text]` | `worker`, and `role`, `agent`, `model` when given |
+| `wait` | `["wait"]` | no `text` |
+| `send` | `["send", worker, question, text]` | `worker`, and `questionId` when given |
+| `status` | `["status"]` | no `text` |
+
+The same command run again therefore finds its own request and keeps waiting on
+it, instead of asking, delegating or sending twice. Changed text or arguments
+make a new request; the old one stays until the session ends. Timber replaces a
+request whose `session` is not the one in the `app` file.
+
+The app answers with `<id>.reply.json`, at most 128 KiB, written atomically:
+
+```json
+{ "schemaVersion": 1, "id": "9f1c2a44d8e0b3a17c5f0e6b2d4a8c10", "outcome": "answered", "from": "person", "text": "8080." }
+```
+
+or `{ "schemaVersion": 1, "id": "...", "outcome": "refused", "reason": "..." }`,
+whose reason Timber prints. `from` is `person` or `orchestrator`. An `answered`
+reply to another command carries these fields in place of `from` and `text`,
+and Timber prints them:
+
+| Command | Reply fields | Standard output |
+| --- | --- | --- |
+| `ask` | `from`, `text` | the text; who answered goes to stderr |
+| `propose` | `decision` (`approved`, `changed`, `rejected`), `text` (the edited plan or a note, possibly empty) | one JSON object with both |
+| `delegate`, `send` | none | one line saying the app accepted it |
+| `wait` | `event` | the event as one JSON object |
+| `status` | `status` | the status as one JSON object |
+
+Timber reads the reply, prints it, and only then removes the request and then the
+reply. A reply that cannot be read is removed with its request and the command
+fails, so the next run asks anew. When two runs of one command wait at once, one
+prints the reply and the other may fail saying another run received it.
+
+The app:
+
+- reads only regular `*.request.json` files of at most 128 KiB, and treats every
+  field as untrusted;
+- answers `refused` to any record with a readable `id` that it will not take,
+  such as one whose `session` is not the one it made that folder for, or a
+  command it does not know. It never leaves such a record unanswered, since the
+  command would wait on it for ever;
+- never changes or removes a request: a request gone means its reply was
+  received, unless it named another session, which Timber replaces;
+- writes at most one reply for an `id` and never overwrites one, so the first
+  answer wins;
+- stores the reply even when no command is waiting for it.
+
+Any process of the same user can write in the folder, so a record is a request
+from a session, never proof or authority. Timber puts nothing from its
+environment in a record except the session id. Do not put secrets in a question,
+brief or message.
+
+### Questions
+
+The app shows every `ask` to the person at once. With an orchestrator running,
+its `wait` also returns the question:
+
+```json
+{ "type": "question", "worker": "GH-12", "questionId": "9f1c2a44d8e0b3a17c5f0e6b2d4a8c10", "text": "Which port?" }
+```
+
+`questionId` is the request's `id`. The orchestrator answers with
+`timber crew send GH-12 <file> --question <id>`. The first answer wins: a later
+`send` for that question is refused, saying it was already answered. With no
+orchestrator running, and for an `ask` from the orchestrator's own session, the
+question goes to the person only.
+
+The other events are `{ "type": "finished" | "failed", "worker": "...",
+"text": "..." }`. `wait` returns one event. The app queues events while nobody
+waits, and counts one delivered only when the request of the `wait` that got it
+is gone, so running `wait` again never loses one.
+
+`delegate` and `send` run at once inside an approved plan and wait for the
+person's approval outside one. The app refuses a `delegate` for a worker that is
+already running.
+
+`status` is `{ "schemaVersion": 1, "workers": [], "queue": [],
+"pullRequests": [], "checks": [], "limits": [] }`, with these entries. A reader
+ignores fields it does not know.
+
+| List | Entry fields |
+| --- | --- |
+| `workers` | `worker`, `state` (`queued`, `running`, `waiting`, `finished`, `failed`), `role`, `agent`, `model`, `questionId` (the last four may be null) |
+| `queue` | `worker` |
+| `pullRequests` | `worker`, `number`, `url`, `state` (`open`, `draft`, `merged`, `closed`) |
+| `checks` | `worker`, `state` (`pending`, `passed`, `failed`) |
+| `limits` | `agent`, `usedPercent`, `resetsAt` (ISO 8601, or null) |
+
+### Exit status and time limits
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Done. The reply is on standard output. |
+| 1 | Failed: a bad argument or file, a folder the agent's sandbox blocks or that cannot be used, an unreadable reply, or another run of the command received the answer. |
+| 3 | Nothing yet. Run the same command again. |
+| 4 | No app to talk to: outside the app, too old, newer, or not running. |
+| 5 | The app refused. The reason is on stderr. |
+
+An interrupted command ends by its signal (130 for Ctrl+C) and leaves its
+request, as exit 3 does.
+
+One run waits 100 seconds for a reply, then exits 3. That is under the 120
+seconds after which Claude Code and OpenCode move a command to the background;
+Codex, Antigravity and Grok Build background it sooner and keep it running.
+
+While it waits:
+
+- The app quits: it removes `app`, and the command exits 4 at once. If the app
+  crashes, `app` stops being touched and the command exits 4 after 15 seconds of
+  polling. Time the machine sleeps does not count.
+- The app quits and keeps the session: it keeps the folder and its requests. The
+  next run of the app takes up the same folder, writes `app` again and reads the
+  requests there, so running the command again resumes it.
+- The session ends, also because the app quits without keeping it: the app
+  removes the folder, and its questions with it.
+
 ## Review mode for agent sessions
 
 The app may set `TIMBER_AGENT_REVIEWS` (`on` or `off`) and

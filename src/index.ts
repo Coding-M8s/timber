@@ -70,7 +70,8 @@ const machineListing = (process.argv[2] === "ls" && process.argv.slice(3).includ
   || (process.argv[2] === "arena" && process.argv[3] === "pick" && process.argv.slice(4).includes("--json"))
   || process.argv[2] === "uninstall"
   // Agents and the app run these; first-use setup advice is noise to them.
-  || process.argv[2] === "skills";
+  || process.argv[2] === "skills"
+  || process.argv[2] === "crew";
 if (!completing && !machineListing) {
   const { showInstallationHint } = await import("./guidance");
   await showInstallationHint(io);
@@ -180,6 +181,15 @@ const handlers: CommandHandlers = {
       planArenaRename: rename.planArenaRename, renameArenaBranch: rename.renameArenaBranch, moveArenaWorktree: rename.moveArenaWorktree,
       relocateBaseAssociation, relocateIssueLink,
     });
+  }),
+  crewAsk: lazy(async () => {
+    const { askThroughApp } = await import("./app-crew");
+    return (file, context) => askThroughApp(file, context, { env: process.env, uid: process.getuid?.(),
+      deliver: text => new Promise((resolve, reject) => {
+        // A closed pipe also emits "error", which unheard would print a stack trace after the command's own message.
+        process.stdout.once("error", () => {});
+        process.stdout.write(text, error => error ? reject(error) : resolve());
+      }) });
   }),
   uninstall: lazy(async () => {
     const { createUninstallHandler } = await import("./commands/uninstall");
