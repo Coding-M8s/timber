@@ -3,7 +3,8 @@
 This additive interface is experimental. It supports repository inventory,
 ordinary New/Open outcomes, Rebase, Publish and PR outcomes, reading, saving and
 checking settings for app consumers, reading each worktree's pull request,
-listing who can review a worktree's pull request, reading a worktree's linked
+reading the end of a failing check's log, listing who can review a worktree's
+pull request, reading a worktree's linked
 issue, listing recovery backups, creating, restoring or
 deleting one recovery backup, and listing, launching, creating and picking arenas.
 It does not change the existing
@@ -11,6 +12,7 @@ human CLI, release version, setup/provider/workflow behavior, or platform promis
 No IDE consumer is included. Rebase, Publish and PR records, native cleanup approval,
 [settings for app consumers](#settings-for-app-consumers-experimental-v1),
 [pull requests for app consumers](#pull-requests-for-app-consumers-experimental-v1),
+[check logs for app consumers](#check-logs-for-app-consumers-experimental-v1),
 [reviewers for app consumers](#reviewers-for-app-consumers-experimental-v1),
 [linked issues for app consumers](#linked-issues-for-app-consumers-experimental-v1),
 [issue updates for app consumers](#issue-updates-for-app-consumers-experimental-v1),
@@ -1609,6 +1611,64 @@ On Bitbucket Cloud:
   a URL from Bitbucket. `complete` is false when more remain. Each call costs
   the requests of `__app-pr` for one branch plus one per page; see the rate
   limit note above.
+
+## Check logs for app consumers (experimental v1)
+
+An app can send a failing check back to whoever opened the pull request with
+the end of its log, using one hidden, read-only command run in any worktree of
+the repository:
+
+```sh
+timber __app-pr log --url <check url> --json
+```
+
+`<check url>` is a `runs[].url` from `__app-pr`. Both options are required. A
+missing or blank option, `--branch`, or `--url` with another action or none is a
+usage error: exit 1, a message on stderr, and no record. A Timber older than
+this command rejects it the same way, so an app should treat a missing record as
+"not available". Otherwise Timber prints one JSON object plus newline to stdout
+and exits 0 when the outcome is `found` or `none`, or 1 when it is `failed`. It
+never prompts (run it with stdin closed), never writes files, never fetches or
+changes a ref, and never acts on the pull request. Reading the login, every
+request and the whole log download together stop after 15 seconds.
+
+```ts
+type CheckLogRecord = {
+  schemaVersion: 1;
+  url: string;                // as passed with --url
+  outcome: "found" | "none" | "failed";
+  reason: "offline" | "sign-in-needed" | "not-github" | "failed" | null; // non-null only when failed
+  diagnostic: string | null;  // terminal-safe failure text, not a stable code; non-null only when failed
+  log: string | null;         // non-null only when found; may be empty
+  truncated: boolean;         // true when earlier lines were left out
+};
+```
+
+- A log is read only for a GitHub Actions job link of the selected github.com
+  repository: `https://github.com/<owner>/<repo>/actions/runs/<run>/job/<job>`.
+  Owner and repository are compared without case; a query or fragment is
+  ignored. The link must name the repository as the selected remote does, so a
+  remote URL from before a rename gives `none`.
+- `none` covers any other link (another repository, another app's check, a
+  commit status), a job with no log yet or any more, and Bitbucket for now.
+  Timber reads no login and contacts nothing for another link or on Bitbucket.
+- `log` is whole lines joined with `\n`, at most 16 KiB of UTF-8. It ends at the
+  last line that is an `##[error]` command, or at the end of the log when there
+  is none. Timestamps are kept. Escape sequences and control characters are
+  removed, and each tab becomes one space. A line is never cut: when the line
+  the log has to end with is longer than 16 KiB, `log` is empty and `truncated`
+  is true. Later lines, such as cleanup steps after the error, do not set
+  `truncated`.
+- Timber reads the job log endpoint and follows its one redirect to the download
+  over `https`, without the token. The whole log is read to find the last error,
+  so a very large log can run past the time limit and report `offline`.
+- Failures use the reasons of `__app-pr`, as for comments. A repository that is
+  missing or inaccessible is `failed`, not `none`; a refused download is
+  `failed`, never `sign-in-needed`. Timber never retries on its own.
+- The log is untrusted text from the host, and it may hold secrets. The only
+  value Timber hides, as `[hidden]`, is the GitHub token it used for the call.
+  Timber does not try to remove other secrets; the consumer must, before showing
+  or sending the text. Do not render it as trusted markup or pass it to a shell.
 
 ## Reviewers for app consumers (experimental v1)
 

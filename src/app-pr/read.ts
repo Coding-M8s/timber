@@ -286,6 +286,15 @@ export async function readAppPullRequests(cwd: string, services: AppPullRequestS
   return record;
 }
 
+/**
+ * Marks one record as failed, with a diagnostic that holds none of `secrets`. The list
+ * is read on each call, so a login added to it during the lookup is hidden too.
+ */
+export function failRecord<T extends object>(record: T, secrets: readonly string[]) {
+  return (reason: PullRequestFailureReason, error: unknown, fallback: string) => Object.assign(record, {
+    outcome: "failed", reason, diagnostic: safeAppDiagnostic(error, secrets, fallback) });
+}
+
 export function defaultGithubRuntime(env: NodeJS.ProcessEnv): GithubRuntime {
   return { token: signal => readGithubToken(signal, { env }), fetch: (url, init) => fetch(url, init), timeoutMs: defaultPullRequestTimeoutMs };
 }
