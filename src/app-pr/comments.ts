@@ -1,4 +1,4 @@
-import { knownSecrets, safeAppDiagnostic } from "../app-config/input";
+import { knownSecrets } from "../app-config/input";
 import { readBitbucketPullRequestComments } from "../bitbucket/pull-request-comments";
 import { readBitbucketPullRequests } from "../bitbucket/pull-requests";
 import { readGithubPullRequestComments } from "../github/pull-request-comments";
@@ -7,7 +7,7 @@ import { readPullRequests, readPullRequestToken } from "../github/pull-requests"
 import type { PullRequestFailureReason, PullRequestLookupFailure, PullRequestSummary } from "../github/pull-requests";
 import type { PullRequestRepository } from "../github/repository";
 import type { RepositoryContext } from "../types";
-import { headsFor, hostName, lookupBitbucketLogin, notSupported, selectedPullRequestRepository, withLookupDeadline } from "./read";
+import { failRecord, headsFor, hostName, lookupBitbucketLogin, notSupported, selectedPullRequestRepository, withLookupDeadline } from "./read";
 import type { AppPullRequestServices } from "./read";
 
 interface AppPullRequestCommentsRecord {
@@ -70,8 +70,7 @@ export async function readAppPullRequestComments(cwd: string, branch: string,
   const record: AppPullRequestCommentsRecord = { schemaVersion: 1, branch, pullRequestRepository: null, outcome: "none",
     reason: null, diagnostic: null, pullRequest: null, complete: true, comments: [] };
   const secrets = knownSecrets(services.env);
-  const fail = (reason: PullRequestFailureReason, error: unknown, fallback: string) => Object.assign(record, {
-    outcome: "failed", reason, diagnostic: safeAppDiagnostic(error, secrets, fallback) });
+  const fail = failRecord(record, secrets);
   let repository: RepositoryContext;
   let selected: PullRequestRepository | null;
   try {

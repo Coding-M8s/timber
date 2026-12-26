@@ -172,6 +172,17 @@ export async function readPullRequestToken(runtime: GithubRuntime, signal: Abort
 
 const timedOut = () => new PullRequestLookupFailure("offline", "GitHub did not answer in time; check connectivity and try again.");
 
+/** What a refused status means for a request that carried the login; GitHub's text is never read. */
+export function githubStatusFailure(status: number): PullRequestLookupFailure {
+  if (status === 401) {
+    return new PullRequestLookupFailure("sign-in-needed", "GitHub rejected the login; check your environment token or sign in with gh auth login.");
+  }
+  if (status === 403 || status === 429) {
+    return new PullRequestLookupFailure("failed", "GitHub denied access or rate limited the request; check permissions and rate limits.");
+  }
+  return new PullRequestLookupFailure("failed", `GitHub request failed with status ${status}; try again later.`);
+}
+
 /** One read-only GraphQL request; failures are PullRequestLookupFailures that never carry GitHub's text. */
 export async function post(body: unknown, token: string, runtime: GithubRuntime, signal: AbortSignal): Promise<unknown> {
   let response: Response;
@@ -187,13 +198,7 @@ export async function post(body: unknown, token: string, runtime: GithubRuntime,
   }
   if (!response.ok || response.redirected) {
     void response.body?.cancel().catch(() => {});
-    if (response.status === 401) {
-      throw new PullRequestLookupFailure("sign-in-needed", "GitHub rejected the login; check your environment token or sign in with gh auth login.");
-    }
-    if (response.status === 403 || response.status === 429) {
-      throw new PullRequestLookupFailure("failed", "GitHub denied access or rate limited the request; check permissions and rate limits.");
-    }
-    throw new PullRequestLookupFailure("failed", `GitHub request failed with status ${response.status}; try again later.`);
+    throw githubStatusFailure(response.status);
   }
   try { return await response.json(); } catch {
     if (signal.aborted) throw timedOut();

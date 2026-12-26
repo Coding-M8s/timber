@@ -487,8 +487,9 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
 
   program.command("__app-pr [action]", { hidden: true })
     .option("--branch <branch>")
+    .option("--url <url>")
     .option("--json")
-    .action(async (action: string | undefined, options: { branch?: string; json?: boolean }) => {
+    .action(async (action: string | undefined, options: { branch?: string; url?: string; json?: boolean }) => {
       onExitCode(await (await import("./commands/app-pr")).runAppPullRequestAction(action, options, context));
     });
 

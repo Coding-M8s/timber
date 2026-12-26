@@ -356,7 +356,8 @@ bare `#<n>` names a Bitbucket issue, so a GitHub issue is mentioned as
 known, and its link or `owner/repo#<n>` count as an existing mention. Without a
 known GitHub repository, no GitHub mention is added. Jira and Linear keys are
 mentioned as `Refs <KEY>`. `__app-pr` reads pull requests, `__app-pr comments`
-reads a pull request's review comments, and `__app-reviewers`
+reads a pull request's review comments, `__app-pr log` reads the end of a failing
+GitHub Actions job's log, and `__app-reviewers`
 lists who can review one, on both GitHub and Bitbucket Cloud; see the
 [IDE contract](ide-contract.md).
 
