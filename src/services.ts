@@ -211,13 +211,20 @@ export interface OpenOptions {
   agent?: boolean;
 }
 
+/** One `timber crew` command as typed; its arguments are checked when it is sent. */
+export type CrewRequest =
+  | { command: "propose" | "ask"; file: string }
+  | { command: "delegate"; worker: string; file: string; role?: string; agent?: string; model?: string }
+  | { command: "send"; worker: string; file: string; question?: string }
+  | { command: "wait" | "status" };
+
 export interface CommandHandlers {
   /** Optional for existing embedders; production entry point wires updates. */
   update?(options: { check?: boolean; version?: string }, context: CommandContext): Promise<number>;
   updateCheck?(context: CommandContext): Promise<number>;
   rebase?(input: string, options: RebaseOptions, context: CommandContext): Promise<number>;
   /** Optional for existing embedders; production entry point wires the Timber app's crew commands. */
-  crewAsk?(file: string, context: CommandContext): Promise<number>;
+  crew?(request: CrewRequest, context: CommandContext): Promise<number>;
   /** Optional for existing embedders; production entry point wires publishing. */
   publish?(input: string, context: CommandContext): Promise<number>;
   /** Optional for existing embedders; production entry point wires base changes. */

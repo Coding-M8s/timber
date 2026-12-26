@@ -1,17 +1,17 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, open, rm, type FileHandle } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { APP_HANDOFF_VARIABLE, folderProblem } from "./app-handoff";
 import { safeDiagnostic, safeDisplay } from "./display";
-import type { CommandContext } from "./services";
+import type { CommandContext, CrewRequest } from "./services";
 
 /**
- * `timber crew ask`: a question from an agent in a Timber app terminal. Timber
+ * How `timber crew` reaches the Timber app from one of its terminals: Timber
  * leaves one request file in the session's private folder and the app answers
- * there. Neither side needs a terminal. The contract is in docs/ide-contract.md,
- * "Crew commands".
+ * there. Neither side needs a terminal. What each command sends and prints is in
+ * app-crew-commands.ts; the contract is in docs/ide-contract.md, "Crew commands".
  */
 const APP_CREW_VARIABLE = "TIMBER_APP_CREW";
 /** Older apps set this or TIMBER_APP_HANDOFF, so it marks an app that is too old. */
@@ -19,9 +19,7 @@ const APP_STATUS_VARIABLE = "TIMBER_APP_STATUS";
 
 const CREW_EXIT = { answered: 0, failed: 1, notYet: 3, noApp: 4, refused: 5 } as const;
 
-/** The most a question file may hold, in bytes. */
-const QUESTION_LIMIT = 16 * 1024;
-/** The most an `app`, request or reply file may hold: a full question with every byte escaped still fits. */
+/** The most an `app`, request or reply file may hold: a full text file with every byte escaped still fits. */
 const RECORD_LIMIT = 128 * 1024;
 
 export interface CrewTiming {
@@ -35,11 +33,11 @@ export interface CrewTiming {
 // Under the 120 s after which Claude Code and OpenCode move a command to the background.
 const TIMING: CrewTiming = { pollMs: 250, silenceMs: 15_000, waitMs: 100_000 };
 
-interface CrewDependencies {
+export interface CrewDependencies {
   env: Record<string, string | undefined>;
   /** The current user's id, or undefined where the platform has none. */
   uid: number | undefined;
-  /** Write the answer to stdout, resolving once it is written. */
+  /** Write the reply to stdout, resolving once it is written. */
   deliver(text: string): Promise<void>;
   timing?: CrewTiming;
 }
@@ -47,19 +45,36 @@ interface CrewDependencies {
 const appFile = z.object({ schemaVersion: z.number().int(), session: z.string().regex(/^[A-Za-z0-9-]{1,64}$/u),
   commands: z.array(z.string()) });
 const requestFile = z.object({ schemaVersion: z.literal(1), id: z.string().regex(/^[0-9a-f]{32}$/u),
-  command: z.literal("ask"), session: z.string(), text: z.string() });
+  command: z.string(), session: z.string() });
 const replyFile = z.discriminatedUnion("outcome", [
-  z.object({ schemaVersion: z.literal(1), id: z.string(), outcome: z.literal("answered"),
-    from: z.enum(["person", "orchestrator"]), text: z.string() }),
+  // The other fields of an answer differ by command, which checks them itself.
+  z.looseObject({ schemaVersion: z.literal(1), id: z.string(), outcome: z.literal("answered") }),
   z.object({ schemaVersion: z.literal(1), id: z.string(), outcome: z.literal("refused"), reason: z.string() }),
 ]);
 
+/** A crew command, checked and ready to send. */
+export interface CrewCommand {
+  name: CrewRequest["command"];
+  /** The arguments hashed after the command's name, so that running it again finds its request. */
+  hashed: (string | null)[];
+  /** The request's fields besides the ones every request has. */
+  fields: Record<string, string>;
+  /** Checks the fields of an `answered` reply and answers what to print: stdout, and a note for stderr. */
+  answer: z.ZodType<{ stdout: string; note?: string }>;
+  /** Said when one run ends before the app has replied. */
+  notYet: string;
+  /** What the app keeps for a later run if it quits, such as "question". */
+  kept: string;
+  /** Said when the reply cannot be read: what may already have happened, and what to do. */
+  unreadable: string;
+}
+
 /** Ends the command with this exit status and this line on stderr. */
-class CrewExit extends Error {
+export class CrewExit extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-const fail = (message: string) => new CrewExit(CREW_EXIT.failed, message);
+export const fail = (message: string) => new CrewExit(CREW_EXIT.failed, message);
 const noApp = (message: string) => new CrewExit(CREW_EXIT.noApp, message);
 const APP_GONE = "The Timber app is not running, so nobody can answer.";
 
@@ -91,7 +106,7 @@ async function readUpTo(file: FileHandle, limit: number): Promise<Buffer> {
 }
 
 /** The text of a regular file of at most `limit` bytes, or null when there is none. Never follows a link unless asked. */
-async function readText(path: string, limit: number, follow = false): Promise<string | null> {
+export async function readText(path: string, limit: number, follow = false): Promise<string | null> {
   let file: FileHandle;
   try {
     // O_NONBLOCK so that a FIFO cannot hold the command. Windows has no O_NOFOLLOW.
@@ -148,37 +163,24 @@ async function appFolder(env: CrewDependencies["env"], uid: number | undefined):
   return directory;
 }
 
-/** The session id from the running app's `app` file, once it says the app can answer `ask`. */
-async function appSession(directory: string): Promise<string> {
+/** The session id from the running app's `app` file, once it says the app can answer this command. */
+async function appSession(directory: string, command: string): Promise<string> {
   const app = await readRecord(join(directory, "app"), appFile);
   if (app === null) throw noApp(APP_GONE);
   if (app === undefined) throw fail("The Timber app's `app` file could not be read.");
   if (app.schemaVersion > 1) throw noApp("The Timber app is newer than this timber. Run: timber update");
-  if (app.schemaVersion < 1 || !app.commands.includes("ask")) {
-    throw noApp("This Timber app is too old for timber crew ask. Update the app.");
+  if (app.schemaVersion < 1 || !app.commands.includes(command)) {
+    throw noApp(`This Timber app is too old for timber crew ${command}. Update the app.`);
   }
   return app.session;
 }
 
-async function readQuestion(path: string, shown: string): Promise<string> {
-  let text: string | null;
-  try {
-    text = await readText(path, QUESTION_LIMIT, true);
-  } catch (error) {
-    if (error instanceof CrewExit) throw error;
-    throw fail(`Could not read ${safeDisplay(shown)} (${errorCode(error)}).`);
-  }
-  if (text === null) throw fail(`There is no file ${safeDisplay(shown)}.`);
-  if (text.trim() === "") throw fail(`${safeDisplay(shown)} is empty.`);
-  return text;
-}
-
 /**
- * Leave the request, or join the one an earlier run of the same question left,
+ * Leave the request, or join the one an earlier run of the same command left,
  * and answer its id. `link` puts the finished file in place only when there is
  * none, so two runs at once share one request.
  */
-async function leaveRequest(directory: string, path: string, session: string, text: string): Promise<string> {
+async function leaveRequest(directory: string, path: string, session: string, { name, fields }: CrewCommand): Promise<string> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const existing = await readRecord(path, requestFile);
     if (existing === undefined) throw fail(`${safeDisplay(path)} is not a request Timber wrote. Delete it and run again.`);
@@ -191,7 +193,7 @@ async function leaveRequest(directory: string, path: string, session: string, te
     const temporary = join(directory, `.${id}.tmp`);
     const file = await open(temporary, "wx", 0o600);
     try {
-      await file.writeFile(`${JSON.stringify({ schemaVersion: 1, id, command: "ask", session, text })}\n`);
+      await file.writeFile(`${JSON.stringify({ schemaVersion: 1, id, command: name, session, ...fields })}\n`);
       await file.sync();
       await file.close();
       await link(temporary, path);
@@ -207,18 +209,19 @@ async function leaveRequest(directory: string, path: string, session: string, te
 }
 
 /** App text on the terminal: line breaks and tabs stay, every other control character is shown escaped. */
-function printable(text: string): string {
+export function printable(text: string): string {
   return text.replaceAll("\r\n", "\n").split("\n").map(line => line.split("\t").map(safeDiagnostic).join("\t")).join("\n");
 }
 
 interface Waiting {
+  command: CrewCommand;
   directory: string;
   requestPath: string;
   id: string;
 }
 
 /** Print the reply to this request if the app has written it; answers the exit status, or null when there is none yet. */
-async function takeReply({ directory, requestPath, id }: Waiting, context: CommandContext,
+async function takeReply({ command, directory, requestPath, id }: Waiting, context: CommandContext,
   deliver: CrewDependencies["deliver"]): Promise<number | null> {
   const path = join(directory, `${id}.reply.json`);
   const reply = await readRecord(path, replyFile);
@@ -228,22 +231,22 @@ async function takeReply({ directory, requestPath, id }: Waiting, context: Comma
     if ((await readRecord(requestPath, requestFile))?.id === id) await rm(requestPath, { force: true });
     await rm(path, { force: true });
   };
-  if (reply === undefined || reply.id !== id) {
-    await discard();
-    throw fail("The Timber app's reply could not be read. Run the command again to ask anew.");
-  }
-  if (reply.outcome === "refused") {
+  if (reply?.id === id && reply.outcome === "refused") {
     await discard();
     throw new CrewExit(CREW_EXIT.refused, `The Timber app refused: ${safeDiagnostic(reply.reason)}`);
   }
-  const answer = printable(reply.text);
-  // Deleted only once written, so a closed pipe does not lose the answer.
-  try {
-    await deliver(answer.endsWith("\n") ? answer : `${answer}\n`);
-  } catch (error) {
-    throw fail(`Could not print the answer (${errorCode(error)}). Run the command again to get it.`);
+  const output = reply?.id === id ? command.answer.safeParse(reply).data : undefined;
+  if (output === undefined) {
+    await discard();
+    throw fail(`The Timber app's reply could not be read. ${command.unreadable}`);
   }
-  context.io.stderr(`Answered by the ${reply.from === "person" ? "person in the Timber app" : "orchestrator"}.\n`);
+  // Deleted only once written, so a closed pipe does not lose the reply.
+  try {
+    await deliver(output.stdout);
+  } catch (error) {
+    throw fail(`Could not print the app's reply (${errorCode(error)}). Run the command again to get it.`);
+  }
+  if (output.note !== undefined) context.io.stderr(output.note);
   await discard();
   return CREW_EXIT.answered;
 }
@@ -271,10 +274,10 @@ function heartbeat(path: string, { pollMs, silenceMs }: CrewTiming): () => Promi
   };
 }
 
-/** Why the wait ends once the app is gone, saying the question is kept only while its folder is there. */
-async function appQuit(directory: string): Promise<CrewExit> {
-  const kept = await lstat(directory).then(() => true, () => false);
-  return noApp(kept ? `${APP_GONE} Your question is kept; run the same command again once the app is back.` : APP_GONE);
+/** Why the wait ends once the app is gone, saying the request is kept only while its folder is there. */
+async function appQuit({ directory, command }: Waiting): Promise<CrewExit> {
+  const there = await lstat(directory).then(() => true, () => false);
+  return noApp(there ? `${APP_GONE} Your ${command.kept} is kept; run the same command again once the app is back.` : APP_GONE);
 }
 
 async function awaitReply(waiting: Waiting, context: CommandContext, deliver: CrewDependencies["deliver"],
@@ -289,7 +292,7 @@ async function awaitReply(waiting: Waiting, context: CommandContext, deliver: Cr
       // The app may have answered and then quit since the look above.
       const last = await takeReply(waiting, context, deliver);
       if (last !== null) return last;
-      throw await appQuit(directory);
+      throw await appQuit(waiting);
     }
     if ((await readRecord(requestPath, requestFile))?.id !== id) {
       const last = await takeReply(waiting, context, deliver);
@@ -297,24 +300,29 @@ async function awaitReply(waiting: Waiting, context: CommandContext, deliver: Cr
       throw fail("Another run of this command already received the answer.");
     }
     if (performance.now() - started >= timing.waitMs) {
-      throw new CrewExit(CREW_EXIT.notYet, "No answer yet. Run the same command again to keep waiting.");
+      throw new CrewExit(CREW_EXIT.notYet, `${waiting.command.notYet} Run the same command again to keep waiting.`);
     }
     await new Promise(done => setTimeout(done, timing.pollMs));
   }
 }
 
-/** `timber crew ask <file>`. Answers the exit status; the answer goes to stdout, everything else to stderr. */
-export async function askThroughApp(file: string, context: CommandContext, dependencies: CrewDependencies): Promise<number> {
+/**
+ * Send one crew command and print its reply. `prepare` checks the arguments and
+ * reads the file, and runs only once there is an app that can answer. Answers
+ * the exit status; the reply goes to stdout, everything else to stderr.
+ */
+export async function throughApp(name: CrewCommand["name"], prepare: () => Promise<CrewCommand>, context: CommandContext,
+  dependencies: CrewDependencies): Promise<number> {
   const { env, uid, deliver, timing = TIMING } = dependencies;
   try {
     const directory = await appFolder(env, uid);
     try {
-      const session = await appSession(directory);
-      const text = await readQuestion(resolve(context.cwd, file), file);
-      const hash = createHash("sha256").update(JSON.stringify(["ask", text])).digest("hex").slice(0, 32);
-      const requestPath = join(directory, `ask-${hash}.request.json`);
-      const id = await leaveRequest(directory, requestPath, session, text);
-      return await awaitReply({ directory, requestPath, id }, context, deliver, timing);
+      const session = await appSession(directory, name);
+      const command = await prepare();
+      const hash = createHash("sha256").update(JSON.stringify([name, ...command.hashed])).digest("hex").slice(0, 32);
+      const requestPath = join(directory, `${name}-${hash}.request.json`);
+      const id = await leaveRequest(directory, requestPath, session, command);
+      return await awaitReply({ command, directory, requestPath, id }, context, deliver, timing);
     } catch (error) {
       throw folderError(directory, error);
     }

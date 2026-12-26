@@ -2490,16 +2490,27 @@ failure before the handoff end with a line of their own:
 
 ### Timber app crew commands
 
-`timber crew ask <file>` asks the question in a file from a Timber app terminal
-and prints the answer, from the orchestrator agent or the person at the app. It
-needs no terminal and no repository, and changes no Git state. The answer goes
-to stdout with control characters other than line breaks and tabs escaped;
-everything else goes to stderr. It exits 0 when answered, 1 on failure, 3 when
-there is no answer yet (run the same command again), 4 when there is no app to
-ask (outside the app, too old or not running) and 5 when the app refused. The
+`timber crew` lets an agent in a Timber app terminal talk to the app:
+
+- `ask <file>` asks the question in a file and prints the answer, from the
+  orchestrator agent or the person at the app.
+- `propose <file>` sends a plan and prints the person's decision.
+- `delegate <worker> <file> [--role <name> | --agent <name> [--model <name>]]`
+  gives a task to a role, or to a named agent and model.
+- `send <worker> <file> [--question <id>]` follows up with a running worker, or
+  answers its question.
+- `wait` returns when a worker finishes, fails or asks something.
+- `status --json` prints workers, queue, pull requests, checks and plan limits.
+
+`<worker>` is an issue selector or `worker:<name>`. The commands need no terminal
+and no repository, and change no Git state; they only ask, and the app decides.
+The reply goes to stdout with terminal control characters escaped (`ask` keeps
+line breaks and tabs); everything else goes to stderr. They exit 0 when done, 1
+on failure, 3 when there is nothing yet (run the same command again), 4 when
+there is no app to talk to (outside the app, too old or not running) and 5 when
+the app refused. The
 [crew contract](ide-contract.md#crew-commands-experimental-v1) has the files,
-checks and time limits, and specifies the other crew commands, which are not
-built.
+checks, time limits and output formats.
 
 ## Guided configuration (TIM-18)
 

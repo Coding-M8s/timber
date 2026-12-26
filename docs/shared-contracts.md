@@ -20,7 +20,8 @@ in source; update them and their consumers together when a shared interface chan
 | [editor.ts](../src/editor.ts), [agent.ts](../src/agent.ts) | Separate editor and foreground agent launching |
 | [editor-terminals](../src/editor-terminals) | Orca and VS Code terminal handoff and private runner protocol |
 | [app-handoff.ts](../src/app-handoff.ts) | Handing a created worktree to a Timber app terminal |
-| [app-crew.ts](../src/app-crew.ts) | Questions from agents in Timber app terminals, as request and reply files |
+| [app-crew.ts](../src/app-crew.ts) | Request and reply files between agents in Timber app terminals and the app |
+| [app-crew-commands.ts](../src/app-crew-commands.ts) | What each `timber crew` command checks, sends and prints |
 | [arena](../src/arena) | Attempt selection, planning, records, and recovery |
 | [backup](../src/backup) | Private worktree snapshots, records, verification, restore, listing, and confirmed deletion |
 | [completion](../src/completion) | Read-only candidate lookup and shell adapters |

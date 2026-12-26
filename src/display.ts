@@ -7,7 +7,7 @@ function codePointEscape(character: string): string {
 }
 
 /** JSON rendering is readable for paths while explicitly escaping DEL, C1 and line separators. */
-export function jsonDisplay(value: string): string {
+export function jsonDisplay(value: unknown): string {
   return JSON.stringify(value).replace(extendedControls, codePointEscape);
 }
 
