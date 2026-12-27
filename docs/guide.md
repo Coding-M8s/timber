@@ -486,7 +486,9 @@ of this command. Apps can read the outcome from a
 login, or `GH_TOKEN`/`GITHUB_TOKEN` when set. On a bitbucket.org remote it opens
 the pull request on Bitbucket Cloud with the login saved under **Connections** in
 `timber setup` (an Atlassian email and an API token with the
-`read:pullrequest:bitbucket` and `write:pullrequest:bitbucket` scopes), or
+`read:pullrequest:bitbucket` and `write:pullrequest:bitbucket` scopes; add
+`read:repository:bitbucket` so an app can show how the checks of earlier commits
+ended), or
 `BITBUCKET_EMAIL` and `BITBUCKET_API_TOKEN` when set. Add `--body <text>` for a
 description and `--draft` for a draft. `--reviewer alice` or
 `--reviewer my-org/my-team` on GitHub, or `--reviewer <Atlassian account ID>` on

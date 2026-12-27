@@ -3,8 +3,9 @@
 This additive interface is experimental. It supports repository inventory,
 ordinary New/Open outcomes, Rebase, Publish and PR outcomes, reading, saving and
 checking settings for app consumers, reading each worktree's pull request,
-reading the end of a failing check's log, listing who can review a worktree's
-pull request, reading a worktree's linked
+reading when a pull request was opened and merged and how its first checks
+ended, reading the end of a failing check's log, listing who can review a
+worktree's pull request, reading a worktree's linked
 issue, listing recovery backups, creating, restoring or
 deleting one recovery backup, and listing, launching, creating and picking arenas.
 It does not change the existing
@@ -12,6 +13,7 @@ human CLI, release version, setup/provider/workflow behavior, or platform promis
 No IDE consumer is included. Rebase, Publish and PR records, native cleanup approval,
 [settings for app consumers](#settings-for-app-consumers-experimental-v1),
 [pull requests for app consumers](#pull-requests-for-app-consumers-experimental-v1),
+[pull request history for app consumers](#pull-request-history-for-app-consumers-experimental-v1),
 [check logs for app consumers](#check-logs-for-app-consumers-experimental-v1),
 [reviewers for app consumers](#reviewers-for-app-consumers-experimental-v1),
 [linked issues for app consumers](#linked-issues-for-app-consumers-experimental-v1),
@@ -1611,6 +1613,114 @@ On Bitbucket Cloud:
   a URL from Bitbucket. `complete` is false when more remain. Each call costs
   the requests of `__app-pr` for one branch plus one per page; see the rate
   limit note above.
+
+## Pull request history for app consumers (experimental v1)
+
+An app can show how long a branch's pull request took to merge and whether its
+checks passed the first time, with one hidden, read-only command run in any
+worktree of the repository. It is first in Timber 0.5.8:
+
+```sh
+timber __app-pr history --branch <branch> --json
+```
+
+It is a separate action because it needs several requests for each pull
+request, which `__app-pr` cannot afford on every read. Usage errors, the exit
+status, the channels, the 15 second limit and the logins are those of
+[`__app-pr comments`](#pull-request-comments-for-app-consumers-experimental-v1),
+and so is everything it promises about not prompting, writing, fetching or
+changing a ref.
+
+```ts
+type PullRequestHistoryRecord = {
+  schemaVersion: 1;
+  branch: string;             // as passed with --branch
+  pullRequestRepository: { host: "github" | "bitbucket"; owner: string; name: string } | null;
+  outcome: "found" | "none" | "failed";
+  reason: "offline" | "sign-in-needed" | "not-github" | "failed" | null; // non-null only when failed
+  diagnostic: string | null;  // non-null only when failed
+  pullRequest: {              // non-null only when found
+    number: number;
+    url: string;
+    state: "open" | "draft" | "merged" | "closed";
+    createdAt: string;        // ISO 8601, as the host gives it
+    mergedAt: string | null;  // ISO 8601; null unless merged
+    firstChecks: "passing" | "failing" | "pending" | "none" | null;
+  } | null;
+};
+```
+
+- The pull request is the one `__app-pr` shows for the branch: an open one,
+  otherwise the newest, merged or closed.
+- `firstChecks` is the combined result of the checks on the earliest head of
+  the pull request that has any, including heads a force push has since
+  replaced. A head is a commit the branch pointed at when the pull request was
+  opened or after it was pushed to; other commits in the pull request are not
+  looked at.
+- `none` means every head could be read and none has checks. `null` means the
+  host does not say, and is never filled in from a later head, except as noted
+  for GitHub retention below.
+- The result is what the host holds now. A check run again on the same commit
+  replaces its first result, on both hosts.
+- A failed request fails the whole record, so retry later. Where a host refuses
+  or lacks only what `firstChecks` needs, as listed below, the record is
+  `found` with `firstChecks: null` and the dates stand.
+
+On GitHub, `createdAt` and `mergedAt` are the pull request's fields, and the
+requests are:
+
+1. The pull request lookup of `__app-pr` for the one branch.
+2. One GraphQL query for the pull request's dates, head branch and head
+   repository.
+3. `GET /repos/{owner}/{repo}/activity` of the head repository for the head
+   branch, 100 entries a page, at most 10 pages. This log names every commit
+   pushed to the branch, replaced ones included.
+4. One GraphQL query per 20 heads for their `statusCheckRollup` in the base
+   repository, stopping at the first head with a result, at most 100 heads.
+
+`firstChecks` is `null` on GitHub when the head repository was deleted, when
+GitHub answers 404 or 403 (not a rate limit) for the activity log, when the log
+does not reach from the pull request's opening to its current head (such as
+after a branch rename), when a commit is gone, or past either limit. GitHub
+documents no token permission or retention for the activity log.
+
+GitHub deletes checks and commit statuses by the repository's Actions retention
+setting, at most 90 days on a public repository, and then answers as for a
+commit that never had any. So a head without checks that was pushed more than 90
+days ago gives `null`. Checks GitHub still holds are used however old. A
+repository with a shorter retention can still be misread: Timber cannot see that
+setting, and reports a later head's checks or `none` once an earlier head's
+checks are deleted.
+
+On Bitbucket Cloud, `createdAt` is `created_on`, and `mergedAt` is `closed_on`
+of a merged pull request. The requests are:
+
+1. The pull request lists of `__app-pr` for the one branch, without statuses.
+2. `GET pullrequests/{id}` for the dates and the current head.
+3. `GET pullrequests/{id}/activity`, 50 entries a page, at most 10 pages. Each
+   update names the source commit at that time, in the source repository, so
+   heads of a fork and replaced heads are included.
+4. `GET commit/{hash}/statuses` for each head, oldest first, stopping at the
+   first with statuses, at most 20 heads.
+
+Reading a commit's statuses needs the `read:repository:bitbucket` scope, which
+`__app-pr` does not. Without it, `firstChecks` is reported only when the
+current head is the only one: Timber then reads
+`GET pullrequests/{id}/statuses` and counts the entries that name that commit.
+Otherwise it is `null`. A history costs about 4 requests plus one per head
+read, against the limit of about 1,000 an hour that `__app-pr` shares.
+
+`firstChecks` is also `null` on Bitbucket when a commit answers 404, when an
+activity entry does not have the expected shape (Atlassian's API description
+does not define it), when a status list has another page or an unreadable entry
+and no failure, when no head has statuses and the activity does not name the
+current head, or past either limit.
+
+Atlassian documents no retention for build statuses. On the public repository
+`atlassian/aws-s3-deploy`, two heads replaced by force pushes on 2025-01-31
+still answered with their statuses on 2026-12-26, 23 months later. A head with no
+statuses is believed for one year from its push; older than that it gives
+`null`.
 
 ## Check logs for app consumers (experimental v1)
 

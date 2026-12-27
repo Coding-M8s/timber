@@ -330,6 +330,9 @@ are optional: [`__app-reviewers`](ide-contract.md#reviewers-for-app-consumers-ex
 uses them to list workspace members and leave out the signed-in user, and
 `read:user:bitbucket` lets `timber review list`, `timber done`, `timber review delete`
 and `__app-pr` tell whether the signed-in account opened a pull request.
+`read:repository:bitbucket` is optional too:
+[`__app-pr history`](ide-contract.md#pull-request-history-for-app-consumers-experimental-v1)
+uses it to read the checks of a pull request's earlier commits.
 
 After the push, list `GET /repositories/<workspace>/<repo>/pullrequests` with
 `state=OPEN`, `pagelen=50` and a `q` filter on `state = "OPEN"` and the source

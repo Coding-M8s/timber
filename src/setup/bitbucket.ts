@@ -28,7 +28,7 @@ export function createBitbucketSetupSession(env: NodeJS.ProcessEnv = process.env
       store ??= await readBitbucketCredentialStore(env, prompt.signal);
       io.stdout(`Personal credentials: ${safeDisplay(store.path)}\n`);
       destination = await explainSecretStorage(env, io, prompt, store.saved()?.secret.keyring !== undefined);
-      io.stdout("timber pr uses this login to open pull requests on bitbucket.org. Create an API token with scopes under Atlassian account settings > Security: https://id.atlassian.com/manage-profile/security/api-tokens\nChoose Bitbucket and the scopes read:pullrequest:bitbucket and write:pullrequest:bitbucket. Add read:workspace:bitbucket and read:user:bitbucket to let apps suggest reviewers and tell which pull requests you opened. Pushing still uses your Git login.\n");
+      io.stdout("timber pr uses this login to open pull requests on bitbucket.org. Create an API token with scopes under Atlassian account settings > Security: https://id.atlassian.com/manage-profile/security/api-tokens\nChoose Bitbucket and the scopes read:pullrequest:bitbucket and write:pullrequest:bitbucket. Add read:workspace:bitbucket and read:user:bitbucket to let apps suggest reviewers and tell which pull requests you opened, and read:repository:bitbucket to let apps see how the checks of earlier commits ended. Pushing still uses your Git login.\n");
       if (env.BITBUCKET_EMAIL !== undefined || env.BITBUCKET_API_TOKEN !== undefined) {
         io.stdout("BITBUCKET_EMAIL and BITBUCKET_API_TOKEN override the saved login at runtime; an incomplete or invalid pair fails without fallback. Unset them to use the saved login.\n");
       }

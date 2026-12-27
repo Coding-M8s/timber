@@ -76,13 +76,13 @@ const gitCheckSchema = z.object({ type: z.literal("git_mergeability_check"), sta
  * it is plain lower-case hex of at least that length, so it can never be read as a ref
  * name and a prefix match stays unlikely to hit another commit.
  */
-const commitHash = (hash: unknown): string | null => typeof hash === "string" && /^[0-9a-f]{12,64}$/u.test(hash) ? hash : null;
+export const commitHash = (hash: unknown): string | null => typeof hash === "string" && /^[0-9a-f]{12,64}$/u.test(hash) ? hash : null;
 const headCommit = (node: PullRequestNode): string | null => commitHash(node.source.commit?.hash);
 
 const link = (url: string | null | undefined) => typeof url === "string" && url.startsWith("https://") ? url : null;
 
 /** Bitbucket's answer for a status code; never its body, which is not read. */
-function rejected(code: number): Error {
+export function rejected(code: number): Error {
   if (code === 401) {
     return new PullRequestLookupFailure("sign-in-needed",
       "Bitbucket did not accept the login; check BITBUCKET_EMAIL and BITBUCKET_API_TOKEN or run timber setup.");
@@ -101,14 +101,15 @@ function rejected(code: number): Error {
 
 /**
  * One GET; a failure that is not Bitbucket's answer means Bitbucket was not reached in time.
- * With `follow`, one redirect to another repository API path is followed.
+ * With `follow`, one redirect to another repository API path is followed. `onStatus` words
+ * a refused status; a PullRequestLookupFailure it returns is thrown as it is.
  */
 export async function get<T>(route: string, runtime: BitbucketRuntime, signal: AbortSignal, validate: (body: unknown) => T,
-  follow = false): Promise<T> {
+  follow = false, onStatus: (code: number) => Error = rejected): Promise<T> {
   try {
     return await bitbucketRequest(route, runtime, validate, {
       timeout: "Bitbucket did not answer in time; check connectivity and try again.",
-      malformed: invalid, rejected, signal, ...(follow ? { follow: apiRoute } : {}),
+      malformed: invalid, rejected: onStatus, signal, ...(follow ? { follow: apiRoute } : {}),
     });
   } catch (error) {
     if (error instanceof PullRequestLookupFailure) throw error;
