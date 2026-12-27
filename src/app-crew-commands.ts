@@ -23,11 +23,11 @@ const nullable = z.string().nullable();
 // Unknown fields pass through: whoever reads the output ignores the ones it does not know.
 const event = z.discriminatedUnion("type", [
   z.looseObject({ type: z.literal("question"), worker, questionId: z.string(), text: z.string() }),
-  z.looseObject({ type: z.enum(["finished", "failed"]), worker, text: z.string() }),
+  z.looseObject({ type: z.enum(["opened", "ready", "stuck", "finished", "failed"]), worker, text: z.string() }),
 ]);
 const status = z.looseObject({
   schemaVersion: z.literal(1),
-  workers: z.array(z.looseObject({ worker, state: z.enum(["queued", "running", "waiting", "finished", "failed"]),
+  workers: z.array(z.looseObject({ worker, state: z.enum(["queued", "running", "waiting", "opened", "ready", "stuck", "merged", "closed", "finished", "failed"]),
     role: nullable, agent: nullable, model: nullable, questionId: nullable })),
   queue: z.array(z.looseObject({ worker })),
   pullRequests: z.array(z.looseObject({ worker, number: z.number().int(), url: z.string(),
@@ -104,6 +104,13 @@ function optionName(option: string, value: string | undefined): string | null {
   return value;
 }
 
+/**
+ * Sent with `wait` and `status`: this Timber reads the events and states of a
+ * worker's pull request. Without it the app keeps to `finished`, which an
+ * older Timber can read.
+ */
+const READS = "pull-states";
+
 /** The record's fields for the options that were given. */
 function given(fields: Record<string, string | null>): Record<string, string> {
   return Object.fromEntries(Object.entries(fields).filter((field): field is [string, string] => field[1] !== null));
@@ -140,7 +147,7 @@ async function sent(request: CrewRequest, cwd: string): Promise<Pick<CrewCommand
   switch (request.command) {
     case "wait":
     case "status":
-      return { hashed: [], fields: {} };
+      return { hashed: [], fields: { reads: READS } };
     case "ask":
     case "propose": {
       const text = await fileText(request.file, cwd);

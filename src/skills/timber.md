@@ -161,8 +161,12 @@ orchestrator may do it, ask the person to start the orchestrator, or use `add`.
 - `timber crew delegate <worker> <file> [--role <name> | --agent <name>
   [--model <name>]]`: hand out a task. The file is its brief, at
   most 4,000 characters.
-- `timber crew wait`: prints one event as JSON: `question`, `finished` or
-  `failed`. Run one `wait` at a time.
+- `timber crew wait`: prints one event as JSON: `question`, `opened` (a
+  worker's pull request is open), `ready` (its checks and review passed),
+  `stuck` (its `text` says why), `finished` (its agent ended without a pull
+  request) or `failed`. An older app reports an opened pull request as
+  `finished`. Tell the person a pull request can be merged only after `ready`.
+  Run one `wait` at a time.
 - `timber crew send <worker> <file>`: follow up. Answer a `question` event by
   adding `--question <questionId>`.
 - `timber crew status --json`: workers, queue, pull requests, checks and plan
