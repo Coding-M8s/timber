@@ -1,6 +1,6 @@
 ---
 name: timber
-description: Use when reviewing any branch, pull request or diff, or writing, publishing or applying a Timber review report. Creates, opens and lists Git worktrees with the Timber CLI instead of git worktree add, when starting work on a branch or tracker issue in its own folder, opening an existing branch or reading a repository's worktrees, in a repository where Timber is installed or that has a .timber.toml file.
+description: Use when reviewing any branch, pull request or diff, or writing, publishing or applying a Timber review report. Also for orchestration (timber crew), and Git worktrees with the Timber CLI, not git worktree add, when starting work on a branch or tracker issue in its own folder, opening an existing branch or reading a repository's worktrees, where Timber is installed or a .timber.toml exists.
 ---
 
 # Timber

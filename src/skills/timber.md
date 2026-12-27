@@ -104,25 +104,63 @@ So inside the app:
 - A command run without a terminal, as most agent tool calls are, or with
   `--result-file`, does not hand off. It behaves as outside the app.
 
-## Asking a question (`timber crew ask`)
+## Orchestration (`timber crew`)
 
-When the environment has `TIMBER_APP_CREW` set, you can ask the orchestrator or
-the person at the Timber app: write the question to a file and run
-`timber crew ask <file>`. It prints the answer. It may take minutes. Exit status
-3 means no answer yet: run the same command again, with the file unchanged.
-Exit 4 means there is no app to ask right now: go on without the answer if you
-can, and ask again later if you still need it. Do not put secrets in the
-question.
+The Timber app can have one agent plan a repository's work and hand it to
+others. `timber crew` is how agents in the app's terminals take part.
 
-## Running a crew (orchestrator)
+- The **Orchestration board** is the app's screen of a repository's workers.
+- A **worker** is a worktree linked to an issue, or one the app made for a task
+  with no issue, and the agent working in it.
+- The **orchestrator** is the agent in the primary checkout that proposes a plan,
+  hands out its tasks and follows them. It is not a worker.
+- A **plan** is the list of tasks the orchestrator proposes and a person
+  approves.
 
-If you are asked to orchestrate from a terminal with `TIMBER_APP_CREW` set:
+A worktree linked to an issue shows on the board by itself. It is not in the
+plan until it is added.
+
+A person makes a session the orchestrator, with Start or "Plan..." on the
+orchestrator's tile on the board. A session cannot make itself one.
+
+These commands work only when the environment has `TIMBER_APP_CREW` set.
+
+| Command | Who may run it |
+| --- | --- |
+| `ask`, `add` | any session |
+| `propose`, `delegate`, `wait`, `send`, `status` | the orchestrator only |
+
+Files are UTF-8 text, at most 16 KiB, with no secrets. `<worker>` is an issue
+(`GH-12`, `ENG-42`, `linear:ENG-42`) or `worker:<name>`.
+
+On exit 3 there is no reply yet, which may take minutes: run the identical
+command again, with the file unchanged, so nothing is sent twice. Exit 4 means
+there is no app to ask: you are outside the Timber app, or it is too old or not
+running. Go on without it if you can, or tell the person. Exit 5 means the app
+refused: read the reason and do not just repeat the command. If only the
+orchestrator may do it, ask the person to start the orchestrator, or use `add`.
+
+### Any session
+
+- `timber crew ask <file>`: ask the orchestrator or the person at the app the
+  question in the file. It prints the answer. After exit 4, ask again later if
+  you still need it.
+- `timber crew add <worker> [file]`: ask the person to add an issue or
+  `worker:<name>` to the orchestrator's plan, for example when told to "put
+  issue 12 into orchestration". The optional file is a brief for the task, at
+  most 4,000 characters. Prints JSON with `decision` and `text`. Read
+  `decision`: exit 0 does not mean it was added. `approved` and `changed` (the
+  person edited the task first) mean it was; `rejected` means it was not, and
+  `text` may say why. `add` needs a Timber app version that answers it. An older
+  one gets exit 4, saying to update the app, and nothing is sent.
+
+### The orchestrator
 
 - `timber crew propose <file>`: send your plan. Prints the person's decision
   (`approved`, `changed` or `rejected`) and their text as JSON.
 - `timber crew delegate <worker> <file> [--role <name> | --agent <name>
-  [--model <name>]]`: hand out a task. `<worker>` is an issue (`GH-12`,
-  `ENG-42`) or `worker:<name>`; the file is its brief.
+  [--model <name>]]`: hand out a task. The file is its brief, at
+  most 4,000 characters.
 - `timber crew wait`: prints one event as JSON: `question`, `finished` or
   `failed`. Run one `wait` at a time.
 - `timber crew send <worker> <file>`: follow up. Answer a `question` event by
@@ -130,10 +168,38 @@ If you are asked to orchestrate from a terminal with `TIMBER_APP_CREW` set:
 - `timber crew status --json`: workers, queue, pull requests, checks and plan
   limits. After an exit 3, the next one may be old: run it once more.
 
-Files are UTF-8 text, at most 16 KiB, with no secrets. `delegate` and `send`
-outside an approved plan wait for the person. On exit 3, run the identical
-command again, with the file unchanged, so nothing is sent twice. Exit 5 means
-the app refused: read the reason and do not just repeat it.
+`delegate` and `send` outside an approved plan wait for the person.
+
+### The plan file
+
+`propose` takes a JSON file:
+
+```json
+{
+  "goal": "Make sign-in reliable",
+  "tasks": [
+    { "title": "Fix the login redirect", "brief": "Make GH-12 pass, with a test.", "issue": "GH-12" },
+    {
+      "title": "Log failed sign-ins",
+      "brief": "Log each failed sign-in without the password.",
+      "newIssue": { "title": "Log failed sign-ins", "body": "Nothing records them today." }
+    },
+    { "title": "Fix a typo", "brief": "Fix the typo in the sign-in help text.", "branch": "fix-typo" }
+  ]
+}
+```
+
+- `goal`: optional, at most 4,000 characters. A longer one is dropped.
+- `tasks`: 1 to 20, in the order they should start. No two for one worker.
+- `title`: one line, at most 200 characters. `brief`: at most 4,000 characters.
+- Exactly one of `issue`, `newIssue` and `branch`. `issue` names its tracker:
+  `GH-12`, `linear:ENG-12` or `jira:ENG-12`, never a bare `ENG-12`. `newIssue`
+  has a `title` of one line, at most 200 characters, and an optional `body` of
+  at most 8,000; it is made only if the person approves. `branch` is a task
+  with no issue: at most 64 letters, digits, `.`, `_` and `-`, starting with a
+  letter or digit, and not one that reads as an issue, such as `12` or `abc-12`.
+- `agent`, `model` and `effort` are optional. Leave them out unless the person
+  asked.
 
 ## Read Timber's state as JSON
 

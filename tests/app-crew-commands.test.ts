@@ -6,7 +6,7 @@ import type { CrewRequest } from "../src/services";
 import { crew, fakeApp, session, withApp } from "./helpers/crew-app";
 
 const posix = process.platform !== "win32";
-const all = ["propose", "delegate", "wait", "send", "status", "ask"];
+const all = ["propose", "delegate", "wait", "send", "status", "ask", "add"];
 const id = "a".repeat(32);
 
 type App = Awaited<ReturnType<typeof fakeApp>>;
@@ -137,12 +137,43 @@ test.skipIf(!posix)("status prints the app's status with its schema version and 
   }, all);
 });
 
+test.skipIf(!posix)("add sends the worker, with the brief only when given one, and prints the decision", async () => {
+  await withApp(async app => {
+    const file = await brief(app);
+    const plain = await exchange(app, { command: "add", worker: "github:12" }, ["add", "GH-12", null], { worker: "GH-12" },
+      { decision: "rejected", text: "Not now." });
+    expect(plain).toEqual({ stdout: '{"decision":"rejected","text":"Not now."}\n', stderr: "" });
+    const briefed = await exchange(app, { command: "add", worker: "worker:docs", file }, ["add", "worker:docs", "Do it.\n"],
+      { worker: "worker:docs", text: "Do it.\n" }, { decision: "approved", text: "" });
+    expect(briefed.stdout).toBe('{"decision":"approved","text":""}\n');
+  }, all);
+});
+
+test.skipIf(!posix)("add run again after no decision yet does not ask twice", async () => {
+  await withApp(async app => {
+    const first = crew({ command: "add", worker: "gh-12" }, env(app), { waitMs: 30 });
+    expect(await first.status).toBe(3);
+    expect(first.output.stderr).toBe("No decision yet. Run the same command again to keep waiting.\n");
+    const { id: asked } = await app.request();
+    const second = crew({ command: "add", worker: "github:12" }, env(app));
+    expect((await app.request()).id).toBe(asked);
+    expect(await app.requests()).toHaveLength(1);
+    await app.reply({ decision: "changed", text: "Another agent." });
+    expect(await second.status).toBe(0);
+    expect(second.output.stdout).toBe('{"decision":"changed","text":"Another agent."}\n');
+  }, all);
+});
+
 test.skipIf(!posix)("a refusal reaches the agent in plain words", async () => {
   await withApp(async app => {
     const running = crew({ command: "delegate", worker: "GH-12", file: await brief(app) }, env(app));
     await app.reply({ outcome: "refused", reason: "GH-12 is already running." });
     expect(await running.status).toBe(5);
     expect(running.output).toEqual({ stdout: "", stderr: "error: The Timber app refused: GH-12 is already running.\n" });
+    const added = crew({ command: "add", worker: "GH-12" }, env(app));
+    await app.reply({ outcome: "refused", reason: "Orchestration is off." });
+    expect(await added.status).toBe(5);
+    expect(added.output).toEqual({ stdout: "", stderr: "error: The Timber app refused: Orchestration is off.\n" });
   }, all);
 });
 
@@ -153,6 +184,7 @@ test.skipIf(!posix)("an unreadable reply says what may already have happened", a
       [{ command: "propose", file }, { from: "person", text: "Sure." }, /proposes the plan anew/u],
       [{ command: "delegate", worker: "GH-12", file }, { schemaVersion: 2 }, /may already have accepted it/u],
       [{ command: "send", worker: "GH-12", file }, { id: "other" }, /may already have accepted it/u],
+      [{ command: "add", worker: "GH-12" }, { decision: "added", text: "" }, /may already have decided/u],
       [{ command: "wait" }, { event: { type: "stalled", worker: "GH-12", text: "" } }, /event may have been lost/u],
       [{ command: "status" }, { status: { schemaVersion: 2 } }, /Run the command again\./u],
     ];
@@ -181,9 +213,11 @@ test.skipIf(!posix)("a bad file or argument is refused before anything is sent",
       [{ command: "propose", file: bad }, message],
       [{ command: "delegate", worker: "GH-12", file: bad }, message],
       [{ command: "send", worker: "GH-12", file: bad }, message],
+      [{ command: "add", worker: "GH-12", file: bad }, message],
     ]);
     for (const worker of ["12", "docs", "worker:", "worker:a b", ""]) {
       cases.push([{ command: "delegate", worker, file }, /is not a worker/u]);
+      cases.push([{ command: "add", worker }, /is not a worker/u]);
     }
     cases.push(
       [{ command: "send", worker: "github:012", file }, /Invalid GitHub issue selector/u],
@@ -207,7 +241,7 @@ test.skipIf(!posix)("a bad file or argument is refused before anything is sent",
 test.skipIf(!posix)("an app that cannot answer a command is named before its arguments are checked", async () => {
   await withApp(async app => {
     const missing = join(app.root, "missing.md");
-    const requests: CrewRequest[] = [{ command: "propose", file: missing }, { command: "delegate", worker: "12", file: missing },
+    const requests: CrewRequest[] = [{ command: "propose", file: missing }, { command: "add", worker: "12" }, { command: "delegate", worker: "12", file: missing },
       { command: "wait" }, { command: "send", worker: "12", file: missing }, { command: "status" }];
     for (const request of requests) {
       const old = crew(request, env(app));

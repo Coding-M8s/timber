@@ -576,6 +576,15 @@ version, so updating Timber updates what agents read. Install again after an upd
 changed. A skill you edited is left alone unless you pass `--force`. Targets, agent ids and `status --json` are in the
 [CLI contract](cli-contract.md#agent-skills-288).
 
+## Orchestration in the Timber app
+
+In a terminal of the Timber app, agents use `timber crew` to take part in
+orchestration: one orchestrator proposes a plan and hands work to others, and
+you approve. Any session can ask you to add an issue to that plan with
+`timber crew add GH-12`, which needs an app version that answers it. The agent
+guide (`timber skills get timber`) explains who may run which command; the
+[CLI contract](cli-contract.md#timber-app-crew-commands) lists them.
+
 ## Remove Timber
 
 ```bash

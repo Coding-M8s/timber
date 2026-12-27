@@ -41,10 +41,13 @@ const MAY_BE_ACCEPTED = "The app may already have accepted it: check timber crew
 
 type Replies = Pick<CrewCommand, "answer" | "notYet" | "kept" | "unreadable">;
 
+/** What the person at the app decided, printed as one JSON object. */
+const decision = z.object({ decision: z.enum(["approved", "changed", "rejected"]), text: z.string() })
+  .transform(reply => ({ stdout: jsonLine(reply) }));
+
 const replies: Record<CrewRequest["command"], Replies> = {
   propose: {
-    answer: z.object({ decision: z.enum(["approved", "changed", "rejected"]), text: z.string() })
-      .transform(reply => ({ stdout: jsonLine(reply) })),
+    answer: decision,
     notYet: "No decision yet.", kept: "plan", unreadable: "Running the command again proposes the plan anew.",
   },
   delegate: { answer: accepted, notYet: "Not accepted yet.", kept: "task", unreadable: MAY_BE_ACCEPTED },
@@ -57,6 +60,10 @@ const replies: Record<CrewRequest["command"], Replies> = {
   status: {
     answer: z.object({ status }).transform(reply => ({ stdout: jsonLine(reply.status) })),
     notYet: "No status yet.", kept: "request", unreadable: "Run the command again.",
+  },
+  add: {
+    answer: decision, notYet: "No decision yet.", kept: "request",
+    unreadable: "The person may already have decided: ask them to check the Orchestration board before running it again.",
   },
   ask: {
     answer: z.object({ from: z.enum(["person", "orchestrator"]), text: z.string() }).transform(({ from, text }) => {
@@ -144,6 +151,11 @@ async function sent(request: CrewRequest, cwd: string): Promise<Pick<CrewCommand
       const { role, agent, model } = assignee(request);
       const text = await fileText(request.file, cwd);
       return { hashed: [name, role, agent, model, text], fields: { ...given({ worker: name, role, agent, model }), text } };
+    }
+    case "add": {
+      const name = workerName(request.worker);
+      const text = request.file === undefined ? null : await fileText(request.file, cwd);
+      return { hashed: [name, text], fields: given({ worker: name, text }) };
     }
     case "send": {
       const name = workerName(request.worker);

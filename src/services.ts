@@ -216,6 +216,7 @@ export type CrewRequest =
   | { command: "propose" | "ask"; file: string }
   | { command: "delegate"; worker: string; file: string; role?: string; agent?: string; model?: string }
   | { command: "send"; worker: string; file: string; question?: string }
+  | { command: "add"; worker: string; file?: string | undefined }
   | { command: "wait" | "status" };
 
 export interface CommandHandlers {

@@ -8,7 +8,8 @@ import { execa } from "execa";
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 
 /** Run the real CLI without a terminal and answer its one request with these reply fields. */
-async function answered(command: string, argv: string[], reply: Record<string, unknown>) {
+async function answered(command: string, argv: string[], reply: Record<string, unknown>,
+  check: (request: Record<string, unknown>) => void = () => {}) {
   const root = await mkdtemp(join(tmpdir(), "timber crew cli "));
   try {
     const folder = join(root, "app");
@@ -25,7 +26,9 @@ async function answered(command: string, argv: string[], reply: Record<string, u
       await Bun.sleep(20);
       name = (await readdir(folder)).find(file => file.endsWith(".request.json"));
     }
-    const { id } = JSON.parse(await readFile(join(folder, name), "utf8"));
+    const request = JSON.parse(await readFile(join(folder, name), "utf8"));
+    check(request);
+    const { id } = request;
     await writeFile(join(folder, ".reply.tmp"), JSON.stringify({ schemaVersion: 1, id, outcome: "answered", ...reply }));
     await rename(join(folder, ".reply.tmp"), join(folder, `${id}.reply.json`));
     return await running;
@@ -44,6 +47,16 @@ test.skipIf(process.platform === "win32")("crew ask without a terminal prints on
   expect(outside.exitCode).toBe(4);
   expect(outside.stderr).toStartWith("error: timber crew works only in a terminal of the Timber app.");
   expect(outside.stdout).toBe("");
+});
+
+test.skipIf(process.platform === "win32")("crew add without a file sends no text and prints only the decision", async () => {
+  const result = await answered("add", ["GH-12"], { decision: "approved", text: "" }, request => {
+    expect(request).toMatchObject({ command: "add", worker: "GH-12" });
+    expect(request).not.toHaveProperty("text");
+  });
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ decision: "approved", text: "" });
+  expect(result.stderr).toBe("");
 });
 
 test.skipIf(process.platform === "win32")("crew status --json without a terminal prints only the status on stdout", async () => {
