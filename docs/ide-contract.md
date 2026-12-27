@@ -401,7 +401,7 @@ Which agents can use it, and what the app must do for them, is in
 | --- | --- | --- |
 | `timber crew propose <file>` | orchestrator | Sends a plan and prints the person's decision. |
 | `timber crew delegate <worker> <file> [--role <name> \| --agent <name> [--model <name>]]` | orchestrator | Gives a task and its brief to a role, or to a named agent and model. With neither, the app chooses. |
-| `timber crew wait` | orchestrator | Returns when a worker finishes, fails or asks something. |
+| `timber crew wait` | orchestrator | Returns when a worker opens a pull request, is ready or stuck, finishes, fails or asks something. |
 | `timber crew send <worker> <file> [--question <id>]` | orchestrator | Sends a follow-up to a running worker, or answers its question. |
 | `timber crew status --json` | orchestrator | Prints workers, queue, pull requests, checks and plan limits. |
 | `timber crew ask <file>` | any session | Asks a question and prints the answer. |
@@ -483,9 +483,9 @@ not given:
 | `ask` | `["ask", text]` | none |
 | `propose` | `["propose", text]` | none |
 | `delegate` | `["delegate", worker, role, agent, model, text]` | `worker`, and `role`, `agent`, `model` when given |
-| `wait` | `["wait"]` | no `text` |
+| `wait` | `["wait"]` | `reads`; no `text` |
 | `send` | `["send", worker, question, text]` | `worker`, and `questionId` when given |
-| `status` | `["status"]` | no `text` |
+| `status` | `["status"]` | `reads`; no `text` |
 | `add` | `["add", worker, text]` | `worker`; `text` only when a file was given |
 
 The same command run again therefore finds its own request and keeps waiting on
@@ -559,8 +559,24 @@ its `wait` also returns the question:
 orchestrator running, and for an `ask` from the orchestrator's own session, the
 question goes to the person only.
 
-The other events are `{ "type": "finished" | "failed", "worker": "...",
-"text": "..." }`. `wait` returns one event, printed as the app sent it. The app
+The other events are about a worker: `{ "type": "opened" | "ready" | "stuck" |
+"finished" | "failed", "worker": "...", "text": "..." }`.
+
+| `type` | Meaning |
+| --- | --- |
+| `opened` | Its pull request is open. |
+| `ready` | Every check passed, and the app's review passed or is off. A pull request with no checks counts as passed. Told once for a commit. |
+| `stuck` | Nothing moves it on by itself. `text` says why, and `reason` is `checks`, `review` or `pending`. `ready` can still follow. |
+| `finished` | Its agent ended without a pull request. |
+| `failed` | It did not start. |
+
+A `wait` or `status` record carries `"reads": "pull-states"`, which says that
+this Timber reads `opened`, `ready` and `stuck` events, and the worker states of
+the same names with `merged` and `closed`. To a record without it the app sends
+`finished` for an opened pull request, no `ready` or `stuck`, and only the older
+worker states.
+
+`wait` returns one event, printed as the app sent it. The app
 queues events while nobody waits, and counts one delivered only when the request
 of the `wait` that got it is gone, so running `wait` again never loses one. An
 older Timber cannot read, and so discards, an event type it does not know: the
@@ -593,7 +609,7 @@ Timber passes such fields through.
 
 | List | Entry fields |
 | --- | --- |
-| `workers` | `worker`, `state` (`queued`, `running`, `waiting`, `finished`, `failed`), `role`, `agent`, `model`, `questionId` (the last four may be null) |
+| `workers` | `worker`, `state` (`queued`, `running`, `waiting`, `opened`, `ready`, `stuck`, `merged`, `closed`, `finished`, `failed`), `role`, `agent`, `model`, `questionId` (the last four may be null) |
 | `queue` | `worker` |
 | `pullRequests` | `worker`, `number`, `url`, `state` (`open`, `draft`, `merged`, `closed`) |
 | `checks` | `worker`, `state` (`pending`, `passed`, `failed`) |

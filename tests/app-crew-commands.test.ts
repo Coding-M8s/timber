@@ -112,7 +112,7 @@ test.skipIf(!posix)("wait can be run again after its time limit and never misses
     expect(JSON.parse(second.output.stdout)).toEqual(event);
     expect(await readdir(app.folder)).toEqual(["app"]);
 
-    const next = await exchange(app, { command: "wait" }, ["wait"], {}, { event: { type: "finished", worker: "worker:docs", text: "Done." } });
+    const next = await exchange(app, { command: "wait" }, ["wait"], { reads: "pull-states" }, { event: { type: "finished", worker: "worker:docs", text: "Done." } });
     expect(next.stdout).toBe('{"type":"finished","worker":"worker:docs","text":"Done."}\n');
     const failed = crew({ command: "wait" }, env(app));
     expect((await app.request()).id).not.toBe(requestId);
@@ -132,7 +132,22 @@ test.skipIf(!posix)("status prints the app's status with its schema version and 
       limits: [{ agent: "codex", usedPercent: 41.5, resetsAt: null }],
       paused: false,
     };
-    const output = await exchange(app, { command: "status" }, ["status"], {}, { status });
+    const output = await exchange(app, { command: "status" }, ["status"], { reads: "pull-states" }, { status });
+    expect(JSON.parse(output.stdout)).toEqual(status);
+  }, all);
+});
+
+test.skipIf(!posix)("wait and status read the events and states of a worker's pull request", async () => {
+  await withApp(async app => {
+    for (const type of ["opened", "ready", "stuck"]) {
+      const event = { type, worker: "GH-12", text: "Pull request #4.", reason: "checks" };
+      const output = await exchange(app, { command: "wait" }, ["wait"], { reads: "pull-states" }, { event });
+      expect(JSON.parse(output.stdout)).toEqual(event);
+    }
+    const workers = ["opened", "ready", "stuck", "merged", "closed"].map((state, index) => (
+      { worker: `GH-${index + 1}`, state, role: null, agent: null, model: null, questionId: null }));
+    const status = { schemaVersion: 1, workers, queue: [], pullRequests: [], checks: [], limits: [] };
+    const output = await exchange(app, { command: "status" }, ["status"], { reads: "pull-states" }, { status });
     expect(JSON.parse(output.stdout)).toEqual(status);
   }, all);
 });
