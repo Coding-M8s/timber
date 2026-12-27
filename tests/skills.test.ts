@@ -12,7 +12,7 @@ import { skillTopics } from "../src/skills/topics";
 // Changing the stub? Add this digest to previousStubDigests in src/skills/stub.ts,
 // so unedited stubs from this release are upgraded rather than taken as edited.
 test("the stub's digest is pinned and its name matches its folder", () => {
-  expect(stubDigest(stubMarkdown)).toBe("b7479fe6cd8e1ce2757299dc7fe9a86f7b094439c252f8ad4f9a5711a0d29376");
+  expect(stubDigest(stubMarkdown)).toBe("f09c5ed864a71bc243d4386c706e4651b414afef1e4002c9cfa68d55e66e07a6");
   expect(stubMarkdown).toStartWith("---\nname: timber\ndescription: ");
   const description = /^description: (.*)$/mu.exec(stubMarkdown)![1]!;
   expect(description.length).toBeLessThanOrEqual(1024);
@@ -36,6 +36,8 @@ test("the stub's description leads with the review trigger and keeps every earli
   // 405 is the length of the 0.5.3 description: the reordered one may not grow.
   expect(description.length).toBeLessThanOrEqual(405);
   for (const trigger of [
+    "orchestration",
+    "timber crew",
     "Git worktrees",
     "the Timber CLI",
     "git worktree add",
@@ -171,6 +173,29 @@ test("the review guide's example is the documented example, and Timber accepts i
   const documented = await readFile(new URL("../docs/review/example-review.json", import.meta.url), "utf8");
   expect(JSON.parse(blocks[0]!)).toEqual(JSON.parse(documented));
   expect(parseReview(blocks[0]!).version).toBe(1);
+});
+
+test("the guide says who may run each crew command, and that add needs a newer app", () => {
+  const text = guide("timber");
+  expect(text).toContain("| `ask`, `add` | any session |");
+  expect(text).toContain("| `propose`, `delegate`, `wait`, `send`, `status` | the orchestrator only |");
+  expect(text.replace(/\s+/gu, " ")).toContain("`add` needs a Timber app version that answers it");
+});
+
+// The app parses this file (parsePlanFile in timber-app) and cannot be imported here: check its shape.
+test("the guide's plan example keeps the app's plan format", () => {
+  const [block] = [...guide("timber").matchAll(/^```json\n([\s\S]*?)^```$/gmu)].map(match => match[1]!);
+  const plan = JSON.parse(block!) as { goal: string; tasks: Record<string, unknown>[] };
+  expect(plan.goal.length).toBeLessThanOrEqual(4000);
+  const kinds = plan.tasks.map(task => {
+    expect(String(task.title).length).toBeLessThanOrEqual(200);
+    expect(String(task.brief).length).toBeLessThanOrEqual(4000);
+    const named = ["issue", "newIssue", "branch"].filter(key => key in task);
+    expect(named).toHaveLength(1);
+    if (typeof task.issue === "string") expect(task.issue).toMatch(/^(?:GH-[1-9][0-9]*|(?:linear|jira):[A-Z]+-[1-9][0-9]*)$/u);
+    return named[0];
+  });
+  expect(kinds).toEqual(["issue", "newIssue", "branch"]);
 });
 
 test("the shipped guides and stub have no em dashes", () => {
@@ -337,7 +362,7 @@ test("an unedited stub from an earlier Timber is outdated, and install replaces 
   });
 });
 
-test.each(["stub-0.5.0.md", "stub-0.5.1.md", "stub-0.5.3.md"])("the stub an earlier Timber installed (%s) is outdated, and install replaces it", async fixture => {
+test.each(["stub-0.5.0.md", "stub-0.5.1.md", "stub-0.5.3.md", "stub-0.5.8.md"])("the stub an earlier Timber installed (%s) is outdated, and install replaces it", async fixture => {
   await withHome(async home => {
     const old = await readFile(new URL(`./fixtures/skills/${fixture}`, import.meta.url), "utf8");
     await mkdir(join(home.root, ".agents", "skills", "timber"), { recursive: true });

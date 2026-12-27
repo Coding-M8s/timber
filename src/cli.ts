@@ -388,6 +388,8 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--question <id>", "Answer the question with this questionId")
     .action((worker: string, file: string, options: { question?: string }) =>
       runCrew({ command: "send", worker, file, ...options }));
+  crewCommand("add <worker> [file]", "Ask the person at the app to add an issue or worker:<name> to the orchestrator's plan")
+    .action((worker: string, file: string | undefined) => runCrew({ command: "add", worker, file }));
   crewCommand("status", "Print workers, queue, pull requests, checks and plan limits")
     .requiredOption("--json", "Print one JSON object")
     .action(() => runCrew({ command: "status" }));

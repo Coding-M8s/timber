@@ -391,8 +391,8 @@ unaffected.
 ## Crew commands (experimental v1)
 
 `timber crew` lets an agent in a Timber app terminal talk to the app: propose a
-plan, hand out work, wait for a result, ask a question. It needs no terminal, so
-it works from an agent's shell tool.
+plan, hand out work, wait for a result, ask a question, ask to add an issue to
+the plan. It needs no terminal, so it works from an agent's shell tool.
 
 Which agents can use it, and what the app must do for them, is in
 [crew agent tests](crew-agents.md).
@@ -404,7 +404,8 @@ Which agents can use it, and what the app must do for them, is in
 | `timber crew wait` | orchestrator | Returns when a worker finishes, fails or asks something. |
 | `timber crew send <worker> <file> [--question <id>]` | orchestrator | Sends a follow-up to a running worker, or answers its question. |
 | `timber crew status --json` | orchestrator | Prints workers, queue, pull requests, checks and plan limits. |
-| `timber crew ask <file>` | worker | Asks a question and prints the answer. |
+| `timber crew ask <file>` | any session | Asks a question and prints the answer. |
+| `timber crew add <worker> [file]` | any session | Asks the person to add a task to the plan and prints the decision. |
 
 `<worker>` is an issue selector (`GH-12`, `ENG-42`, `github:12`, `linear:ENG-42`,
 `jira:ENG-42`) or, for a worker with no issue, `worker:<name>`, whose name is up
@@ -416,10 +417,10 @@ records one form however the issue is typed: keys in capitals and `github:12` as
 is not blank, has no control characters and is at most 128 characters.
 `--question` takes a `questionId` as `wait` printed it.
 
-`<file>` is a regular file of UTF-8 text, not empty and at most 16 KiB. The app
-decides which session is the orchestrator, and whether it does what a command
-asks. No crew command can merge, force-push, remove a worktree or answer a
-permission prompt.
+`<file>` is a regular file of UTF-8 text, not empty and at most 16 KiB. It is
+optional for `add` only. The app decides which session is the orchestrator, and
+whether it does what a command asks. No crew command can merge, force-push,
+remove a worktree or answer a permission prompt.
 
 ### The session folder
 
@@ -485,6 +486,7 @@ not given:
 | `wait` | `["wait"]` | no `text` |
 | `send` | `["send", worker, question, text]` | `worker`, and `questionId` when given |
 | `status` | `["status"]` | no `text` |
+| `add` | `["add", worker, text]` | `worker`; `text` only when a file was given |
 
 The same command run again therefore finds its own request and keeps waiting on
 it, instead of asking, delegating or sending twice. Changed text or arguments
@@ -506,6 +508,7 @@ and Timber prints them:
 | --- | --- | --- |
 | `ask` | `from`, `text` | the text; who answered goes to stderr |
 | `propose` | `decision` (`approved`, `changed`, `rejected`), `text` (the edited plan or a note, possibly empty) | one JSON object with both |
+| `add` | `decision` (`approved`, `changed`, `rejected`), `text` (see [Adding to the plan](#adding-to-the-plan)) | one JSON object with both |
 | `delegate`, `send` | none | one line saying the app accepted it |
 | `wait` | `event` | the event as one JSON object |
 | `status` | `status` | the status as one JSON object |
@@ -515,6 +518,7 @@ reply. A reply that cannot be read, including one without its command's fields,
 is removed with its request and the command fails, so the next run asks anew.
 The error says what may already have happened: the app may have accepted a
 `delegate` or `send`, and a `wait` event counts as delivered, so check `status`.
+For `add`, the person may already have decided.
 When two runs of one command wait at once, one prints the reply and the other may
 fail saying another run received it, so run one `wait` at a time.
 
@@ -594,6 +598,32 @@ Timber passes such fields through.
 | `pullRequests` | `worker`, `number`, `url`, `state` (`open`, `draft`, `merged`, `closed`) |
 | `checks` | `worker`, `state` (`pending`, `passed`, `failed`) |
 | `limits` | `agent`, `usedPercent`, `resetsAt` (ISO 8601, or null) |
+
+### Adding to the plan
+
+`timber crew add <worker> [file]` lets any session ask to put a task into the
+orchestrator's plan. Nothing joins the plan or starts before a person approves
+it in the app.
+
+The file is the task's proposed brief, which the person can edit. Without one
+the record has no `text`, which the app must accept: it is not an empty brief.
+The person writes the brief then, or, for a worker that is already running,
+none is needed, since nothing is typed into its session.
+
+| Outcome | Meaning | `text` | Exit |
+| --- | --- | --- | --- |
+| `answered`, `decision` `approved` | Added as asked | a note, possibly empty | 0 |
+| `answered`, `decision` `changed` | Added after the person edited it | what changed, in words | 0 |
+| `answered`, `decision` `rejected` | The person said no | their reason, possibly empty | 0 |
+| `refused` | The app cannot take the request | the `reason` | 5 |
+
+The app refuses, for example, with orchestration off, with no orchestrator
+running, or for a worker already in the plan or queued, and says which and what
+to do. A person's "no" is `rejected`, never `refused`. An app that does not
+list `add` in `commands` is sent nothing.
+
+The plan file `propose` takes is the app's format. The example in Timber's agent
+guide (`timber skills get timber`) is one the app must keep accepting.
 
 ### Exit status and time limits
 
