@@ -202,6 +202,8 @@ type PublishRecord = {
   remote: string | null;       // remote the branch is published to
   upstream: string | null;     // upstream as refs/remotes/<remote>/<branch>
   pushedCommit: string | null; // commit now on the remote; null unless published or up-to-date
+  forced: boolean;             // this run replaced commits on the remote; absent before Timber had --force-with-lease
+  replacedCommit: string | null; // commit the remote branch was at before; null unless forced
 };
 
 type PullRequestRecord = {
@@ -887,7 +889,7 @@ the run stopped before the worktree was selected. On `refused` and `failed`,
 `current` is read back from disk, so it shows what is saved now.
 
 
-`timber publish <branch-or-worktree> --result-file <path>` pushes a worktree's
+`timber publish <branch-or-worktree> [--force-with-lease=<commit>] --result-file <path>` pushes a worktree's
 branch, so an app never pushes on its own. Target selection, the push, human
 stdout/stderr and exit codes are the same as without the flag; see the
 [CLI contract](cli-contract.md#publish-a-worktrees-branch-154). Git's own output
@@ -898,7 +900,7 @@ The record has `command: "publish"`, `materialized: false`, no `worktrees`, and 
 
 | `result` | `outcome` | Exit | Meaning |
 | --- | --- | --- | --- |
-| `published` | `succeeded` | 0 | The remote branch was created or fast-forwarded to `pushedCommit`. |
+| `published` | `succeeded` | 0 | The remote branch was created or fast-forwarded to `pushedCommit`, or replaced by it when `forced` is true. |
 | `up-to-date` | `succeeded` | 0 | The remote branch already was at `pushedCommit`. No commit was pushed. |
 | `refused` | `failed` | 1 | Timber declined, or the remote branch has moved on. Nothing was pushed and no local ref changed. |
 | `failed` | `failed` | 1 | An operation broke: a missing sign-in, the network, the remote, a Git hook, or Git itself. |
@@ -914,9 +916,19 @@ The record has `command: "publish"`, `materialized: false`, no `worktrees`, and 
   says which.
 - A remote branch has moved on when it holds commits the local branch does not
   contain. That includes a branch that was rebased or amended after it was
-  published. Timber never force-pushes, so the user has to integrate or
-  force-push with Git. Pushing tags and creating pull requests are not part of
+  published. Timber never force-pushes without `--force-with-lease`, so the
+  user has to integrate the commits or choose to replace them. Pushing tags and creating pull requests are not part of
   this command.
+- `--force-with-lease=<commit>` [replaces a rewritten branch](cli-contract.md#replace-a-rewritten-branch-367)
+  only if the remote branch is still at `<commit>`, a full commit ID. Pass the
+  commit whose replacement the user confirmed, never one read again afterwards.
+  `forced` is then true and `replacedCommit` is that commit. Both stay false and
+  null when nothing was replaced: `up-to-date`, a push that only fast-forwarded,
+  and every stop. `refused` also covers a remote branch at another commit, even
+  one already fetched, or deleted; a branch with no upstream; the remote's
+  default branch, or one that cannot be determined; a remote with several push
+  URLs; and a commit that is not a full ID. A Timber without the option exits 1
+  with an unknown option error and writes no result file.
 - Timber never waits for a password, passphrase or credential prompt, with or
   without a terminal. A remote that needs a sign-in ends as `failed`, and
   `diagnostic` says a sign-in is needed. The user signs in outside Timber (a

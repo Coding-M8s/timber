@@ -229,7 +229,9 @@ The result file must not exist yet: use a new name for each run. Read
 - `timber rebase <branch>`: rebase onto the saved base. Conflicts are left for
   you to resolve with `git rebase --continue` or `--abort` in that worktree.
 - `timber publish <branch>`: push the branch and set its upstream. Never
-  force-pushes.
+  force-pushes, except with `--force-with-lease=<commit>`, which replaces the
+  remote branch if it is still at that commit. Never use that flag unless the
+  person asks for it.
 - `timber pr <branch> --title "<title>"`: publish and open a pull request.
 - `timber review publish|show|decide|decisions|sync|list`: shared review reports.
   Run `timber skills get review` before any review of a branch, pull request or

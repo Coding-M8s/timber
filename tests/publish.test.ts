@@ -29,7 +29,9 @@ test("publish selects one registered worktree without launch services and never 
   const publish = mock(async () => 0);
   const h = harness({ publishWorktree: publish });
   expect(await h.invoke(["publish", tree.path])).toBe(0);
-  expect(publish).toHaveBeenCalledWith(repository, tree, config, h.context.io, undefined);
+  expect(publish).toHaveBeenCalledWith(repository, tree, config, h.context.io, undefined, {});
+  expect(await h.invoke(["publish", "--force-with-lease=abc", tree.path])).toBe(0);
+  expect(publish).toHaveBeenLastCalledWith(repository, tree, config, h.context.io, undefined, { forceWithLease: "abc" });
 
   const skipped = mock(async () => 0);
   const cancelled = harness({ resolveOpenTarget: async () => ({ kind: "ambiguous", candidates: [found("/repo/b"), found("/repo/a")] }),

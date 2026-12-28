@@ -85,7 +85,7 @@ Run these inside the Git repository you want to work on:
 | `timber rebase my-feature` | Rebase onto its saved base; [bases and recovery](docs/worktree-bases.md) |
 | `timber rebase my-feature --resolve` | Let your assistant resolve conflicts; [assisted resolution](docs/rebase-resolve.md) |
 | `timber base my-feature --set origin/main` | Save or correct its base without rebasing (`--clear` removes it); [bases](docs/worktree-bases.md) |
-| `timber publish my-feature` | Push its branch and set the upstream; never force-pushes |
+| `timber publish my-feature` | Push its branch and set the upstream; never force-pushes, except over a commit you name with [`--force-with-lease=<commit>`](docs/guide.md#publish-a-branch) |
 | `timber pr my-feature --title "Add login"` | Publish it and open a GitHub or Bitbucket pull request against its saved base |
 | `timber review show` | Read the branch's shared review; `publish`, `decide` and `sync` share reports and decisions, `list` and `delete` clear old ones; [reviews](docs/guide.md#share-a-review) |
 | `timber skills install` | Install a skill that teaches coding agents to use Timber; [agent skills](docs/guide.md#teach-coding-agents-to-use-timber) |

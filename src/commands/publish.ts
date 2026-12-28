@@ -6,7 +6,7 @@ import { selectRegisteredWorktree } from "./select-worktree";
 export function createPublishHandler(
   services: Pick<CommandServices, "discoverRepository" | "loadConfig" | "resolveOpenTarget" | "publishWorktree">,
 ): NonNullable<CommandHandlers["publish"]> {
-  return async (input, context) => {
+  return async (input, options, context) => {
     // Result-file mode reports through the record; a stop before the push is a refusal.
     const report = context.machine ? createPublishReport() : undefined;
     if (report) context.machine?.publish(report);
@@ -22,6 +22,6 @@ export function createPublishHandler(
       { inspectStatus: report !== undefined });
     if (selected === null) { context.io.stdout("Cancelled.\n"); return 0; }
     await context.machine?.worktree(selected, false);
-    return services.publishWorktree(repository, selected, config, context.io, report);
+    return services.publishWorktree(repository, selected, config, context.io, report, options);
   };
 }
