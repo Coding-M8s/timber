@@ -29,7 +29,7 @@ to describe Linux, including Orca and POSIX process-group behavior.
 9. `ls` lists the current repository's primary and linked worktrees, including ones created outside Timber, and identifies the primary worktree. It reports modified and untracked files but does not read ignored files, and runs worktree statuses and saved base and issue reads a few worktrees at a time; `done`, cleanup and `rebase` still read ignored files for the worktree they act on.
 10. `done` resolves cleanup targets among registered worktrees; remote-only and unchecked branches do not make a single matching worktree ambiguous. Multiple worktrees use the five-option chooser (or a capped diagnostic without a terminal), and selection is revalidated by absolute path and branch before cleanup. Cancellation succeeds without mutation. `done` never removes the primary worktree. For ordinary cleanup, modified or untracked files block removal, and unpublished or unknown publication blocks removal unless commits are contained in the validated base or content integration is proven. A successful exact live upstream query confirming the configured remote branch is absent authorizes automatic removal and local branch deletion regardless of local commit integration or modified/untracked files. Report this reason before removal. Missing upstream configuration or tracking cache, remote failures, timeouts and malformed responses are not proof of deletion. For other file/commit preservation refusals, interactive cleanup shows the reason and asks whether to delete anyway, defaulting to No. Accepting authorizes discarding local commits and modified/untracked files for the exact selected identity, tip and file state; cancelling succeeds without hooks or mutation. Noninteractive cleanup refuses when confirmation is required; no force CLI flag is exposed. Unknown file status, invalid identity/metadata, locks, stale registrations, primary worktrees and in-progress Git operations remain hard failures. Revalidate tracked/untracked file contents, index state, target and applicable upstream evidence after confirmation/hooks before removal; changed state stops cleanup. Ignored runtime file changes do not invalidate discard when ignored files are being discarded; --keep-ignored remains enforced, including inside initialized submodules. Keep options remain enforced.
 11. Except for confirmed upstream deletion or explicit interactive discard under rule 10, delete a local branch only when every local commit is reachable from its verified live remote upstream, its commits are contained in the validated base, or Git proves content integration: a successful virtual merge produces exactly the validated base tree, or the complete local tip tree matches a commit reachable from the pinned validated base. Historical tree equality preserves the complete snapshot even after later base edits or reverts, without requiring the original commit IDs or a live feature upstream. Recheck the target and preservation evidence before removal and branch deletion. Publication-only cleanup must verify the live upstream after the final local safety reads and again after worktree removal; changed upstream identity or lost publication retains the local branch. A missing base does not block verified publication, but a validated local base branch cannot be deleted. Use only built-in merge behavior: reject custom merge-driver configuration and disable renormalization for this proof. Virtual merge conflicts alone never authorize deletion; historical integration requires exact full-tree equality from a successful, hash-validated history read rooted only at the pinned base commit. Unsupported Git operations and uncertain integration evidence never authorize deletion through these proofs. `--keep-branch` retains the local branch; clean published worktree cleanup does not require integration with or without this option. Do not infer safety from a closed PR. Detached worktrees require commit ancestry into the validated base or explicit interactive discard. Confirmed upstream-deletion cleanup pins the remote identity and rechecks live absence before removal and local branch deletion; changed or unknown upstream evidence retains the worktree, or the local branch if removal already completed. Explicit discard skips commit-preservation proofs but not conditional ref deletion or base/identity checks.
-12. No `--force` CLI option. Git force removal is internal and permitted only under rule 10 discard authorization. No remote branch deletion, automatic stash, or implicit process killing. The one remote ref `done` deletes is the branch's review ref: by default only when the signed-in user's own GitHub or Bitbucket pull request from the branch merged its last commit, and always with `--delete-review` (see [review refs and done](#review-refs-and-done-285) and [deleting a merged author's review](#delete-a-merged-authors-review-289)).
+12. No `--force` CLI option for worktrees, branches or pushes; the one forced push is [`publish --force-with-lease=<commit>`](#replace-a-rewritten-branch-367). Git force removal is internal and permitted only under rule 10 discard authorization. No remote branch deletion, automatic stash, or implicit process killing. The one remote ref `done` deletes is the branch's review ref: by default only when the signed-in user's own GitHub or Bitbucket pull request from the branch merged its last commit, and always with `--delete-review` (see [review refs and done](#review-refs-and-done-285) and [deleting a merged author's review](#delete-a-merged-authors-review-289)).
 13. `done` discards ignored files and directories, including `.env`, with the worktree by default. `--keep-ignored` refuses cleanup when ignored content exists, leaving those files, the worktree, and branch in their original locations; it does not copy them elsewhere. Retain `--discard-ignored` as a compatibility option. Reject combining it with `--keep-ignored`. Neither ignored-file option authorizes bypassing modified/untracked files or commit/integration checks; rule 10 controls discard authorization. Document the default in CLI help and the README. Recovery backups are outside the worktree and are kept; see [backup lifecycle](#backup-list-deletion-and-done-lifecycle-120).
 14. Editors default to off, including when a command is configured without `enabled = true`. `new` and `open` accept `--editor` and `--no-editor`; explicit enable or disable overrides `[editor].enabled`. Agent launching is opt-in and uses either the invoking terminal or explicitly selected editor terminals; see the launch contracts below.
 15. CLI success means required Git/setup work completed. If editor/agent startup fails after creation, retain the workspace and explain how to retry. Editor launch success is process startup only: Timber returns promptly and does not report a later nonzero editor exit, even when editor args include `--wait`.
@@ -176,7 +176,7 @@ stash, clean, push or force-push automatically.
 
 ## Publish a worktree's branch (#154)
 
-`timber publish <branch-or-worktree>` pushes the branch of an existing
+`timber publish <branch-or-worktree> [--force-with-lease=<commit>]` pushes the branch of an existing
 Git-registered worktree. Selection matches `rebase`: exact branch, absolute path,
 or delimiter-boundary ticket matching, filtered to registered worktrees, with the
 existing chooser or capped diagnostic; cancellation does not push. Never create a
@@ -193,7 +193,7 @@ identifies one, and set the upstream with the push. Revalidate the selected path
 reciprocal Git identity, checked-out branch and tip before the push.
 
 Run one `git push` in the target cwd with a literal argument array and closed
-stdin. Never force, with or without a lease; never push tags; never delete a
+stdin. Never force, except [over a named commit](#replace-a-rewritten-branch-367); never push tags; never delete a
 remote ref. Disable terminal, askpass, credential-manager and SSH prompts, so a
 remote that needs a sign-in fails with a sign-in reason instead of waiting.
 Ordinary Git hooks remain Git's responsibility. Do not fetch, pull, rebase or
@@ -202,10 +202,33 @@ create pull requests.
 Published and up-to-date return zero and report worktree, branch, remote,
 upstream and the commit on the remote. A remote branch that has moved on
 (a non-fast-forward rejection) is a refusal: nothing is pushed, no local ref or
-branch setting changes, and the diagnostic says Timber never force-pushes.
+branch setting changes, and the diagnostic says Timber never force-pushes without
+`--force-with-lease=<commit>`.
 Distinguish that refusal from sign-in, network, remote-side and hook failures.
 Every refusal and failure returns exit 1. Git's own output and remote messages
 go to stderr with control characters escaped.
+
+### Replace a rewritten branch (#367)
+
+`--force-with-lease=<commit>` replaces the remote branch only if it is still at
+`<commit>`. It is the only way Timber forces a push. The commit is required and
+is a full commit ID; refuse a short ID, ref name or all-zero ID, so the caller
+always names the commit it looked at. Pass it to Git as the explicit expected
+value, `--force-with-lease=refs/heads/<branch>:<commit>`. Never use Git's form
+without a value, which trusts the remote-tracking ref that any fetch moves, and
+never `--force` or a `+` refspec.
+
+Before the push, refuse a branch with no upstream, a remote with several push
+URLs, and the remote's default branch. Read the default branch live from the
+repository the push would change, not from local refs, and refuse when it cannot
+be determined. A remote branch at any other commit, or deleted, is a refusal:
+nothing is pushed and no local ref or branch setting changes.
+
+A push that replaced commits reports `Force-published` with the new and the
+replaced commit. A remote branch already at the local tip is up to date whatever
+commit was named, and a push that only fast-forwards is an ordinary one. All
+other publish rules apply unchanged. `timber pr` has no such option and never
+forces. Help and the agent guide tell agents to use it only when the person asks.
 
 ## Open a pull request (#157)
 
@@ -238,7 +261,7 @@ that has moved on is refused by the push itself, which also changes nothing.
 After preflight, read the login once
 (on GitHub: `GH_TOKEN`, `GITHUB_TOKEN`, then `gh auth token`, with prompts
 disabled; on Bitbucket: the login below); a missing login fails before the push. Publish with exactly the rules of
-`timber publish`, even when a pull request already exists, so the pull request
+`timber publish` without `--force-with-lease`, even when a pull request already exists, so the pull request
 gets the latest commits.
 
 After the push, list open pull requests filtered by `<head-owner>:<branch>` and

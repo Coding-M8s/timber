@@ -14,7 +14,7 @@ import type { NewBranchInspection } from "./git/new-collision";
 import type { IssueLink, IssueLinkRead, IssueLinkWrite } from "./git/issue-link";
 import type { BackupListRecord, ObservedRebase } from "./backup/lifecycle";
 import type { BaseWording, RebaseReport, RebaseRunOptions } from "./git/rebase";
-import type { PublishReport } from "./git/publish";
+import type { PublishOptions, PublishReport } from "./git/publish";
 import type { PullRequestOptions, PullRequestReport } from "./github/pull-request";
 import type { TerminalChooser, TerminalTextPrompt } from "./selection";
 import type { BackupCreateOptions, BackupRestoreReport } from "./backup/service";
@@ -84,9 +84,9 @@ export interface CommandServices {
   /** Select a saved/explicit base, fetch remote bases and rebase only a verified, clean registered worktree. */
   rebaseWorktree(repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig,
     explicitBase: string | undefined, io: CommandIO, report?: RebaseReport, options?: RebaseRunOptions): Promise<number>;
-  /** Push a verified registered worktree's branch under its own name; never forces or prompts. */
+  /** Push a verified registered worktree's branch under its own name; forces only over an explicitly named commit and never prompts. */
   publishWorktree(repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig,
-    io: CommandIO, report?: PublishReport): Promise<number>;
+    io: CommandIO, report?: PublishReport, options?: PublishOptions): Promise<number>;
   /** Publish a verified registered worktree's branch, then open or report its GitHub or Bitbucket pull request; never prompts. */
   openPullRequest(repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig,
     options: PullRequestOptions, io: CommandIO, report?: PullRequestReport): Promise<number>;
@@ -227,7 +227,7 @@ export interface CommandHandlers {
   /** Optional for existing embedders; production entry point wires the Timber app's crew commands. */
   crew?(request: CrewRequest, context: CommandContext): Promise<number>;
   /** Optional for existing embedders; production entry point wires publishing. */
-  publish?(input: string, context: CommandContext): Promise<number>;
+  publish?(input: string, options: PublishOptions, context: CommandContext): Promise<number>;
   /** Optional for existing embedders; production entry point wires base changes. */
   base?(input: string, options: BaseOptions, context: CommandContext): Promise<number>;
   /** Optional for existing embedders; production entry point wires pull requests. */

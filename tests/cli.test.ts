@@ -106,6 +106,14 @@ test("ls help describes a real read-only worktree command", async () => {
   expect(result.stdout).not.toContain("placeholder");
 });
 
+test("publish help names the one forced push and keeps agents from choosing it", async () => {
+  const result = await cli("publish", "--help");
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toContain("--force-with-lease <commit>");
+  expect(result.stdout).toContain("Never force-pushes, except with --force-with-lease=<commit>");
+  expect(result.stdout).toContain("Agents: use it only when the person asks for it.");
+});
+
 test("open help describes the implemented existing-target behavior", async () => {
   const result = await cli("open", "--help");
   expect(result.exitCode).toBe(0);

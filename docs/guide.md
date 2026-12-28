@@ -471,10 +471,25 @@ upstream goes to that upstream's remote. A branch without one goes to the
 configured `remote`, or to the only remote, and that becomes its upstream.
 Modified and untracked files are not pushed and do not block publishing.
 
-Timber never force-pushes. If the remote branch has commits yours does not
-contain, including after you rebased or amended published commits, publish
-refuses and changes nothing; integrate or force-push with Git yourself. It also
-never asks for a password or passphrase: sign in with your Git credential
+If the remote branch has commits yours does not contain, including after you
+rebased or amended published commits, publish refuses and changes nothing.
+Timber never force-pushes, with one exception that you ask for by naming the
+commit you mean to replace:
+
+```bash
+git fetch origin
+git log my-feature..origin/my-feature     # the commits that will be replaced
+git rev-parse origin/my-feature           # the commit to name
+timber publish my-feature --force-with-lease=<commit>
+```
+
+If the remote is at any other commit by then,
+publish refuses and changes nothing, even when a fetch already brought the new
+commit in. The commit must be the full ID. The remote's default branch and a
+branch with no upstream are always refused. Coding agents should use the flag
+only when you ask for it. `timber pr` never force-pushes.
+
+Publish never asks for a password or passphrase: sign in with your Git credential
 helper, SSH agent or the GitHub CLI first. Tags and pull requests are not part
 of this command. Apps can read the outcome from a
 [result file](ide-contract.md#publish-outcome).

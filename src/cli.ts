@@ -195,14 +195,16 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
 
   program.command("publish <branch-or-worktree>")
     .description("Push an existing worktree's branch to its remote and set its upstream")
+    .option("--force-with-lease <commit>", "Replace the remote branch, only if it is still at this full commit ID")
     .option("--result-file <path>", "Write an experimental v1 JSON outcome to a new file")
-    .addHelpText("after", "\nPushes the branch under its own name to its upstream remote, or to the configured or only remote.\nNever force-pushes, pushes tags or prompts for credentials. A remote that has moved on is refused.")
-    .action(async (input: string, options: { resultFile?: string }) => {
+    .addHelpText("after", "\nPushes the branch under its own name to its upstream remote, or to the configured or only remote.\nNever pushes tags or prompts for credentials. A remote that has moved on is refused.\nNever force-pushes, except with --force-with-lease=<commit>: that updates a branch you rebased or amended after\npublishing it, and is refused if the remote branch is at any other commit, has no upstream here, or is the\nremote's default branch. Agents: use it only when the person asks for it.")
+    .action(async (input: string, options: { forceWithLease?: string; resultFile?: string }) => {
       const publish = handlers.publish;
       if (!publish) throw new Error("Publish handler is unavailable in this embedding.");
+      const normalized = options.forceWithLease === undefined ? {} : { forceWithLease: options.forceWithLease };
       onExitCode(options.resultFile === undefined
-        ? await publish(input, context)
-        : await runMachineCommand("publish", context, machineContext => publish(input, machineContext), options.resultFile));
+        ? await publish(input, normalized, context)
+        : await runMachineCommand("publish", context, machineContext => publish(input, normalized, machineContext), options.resultFile));
     });
 
   program.command("pr <branch-or-worktree>")
