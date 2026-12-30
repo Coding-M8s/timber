@@ -251,6 +251,7 @@ describe("notice", () => {
     ["--result-file=", { argv: ["open", "x", "--result-file=/tmp/r"] }],
     ["app-config", { argv: ["__app-config", "read"] }],
     ["completion", { argv: ["completion", "bash"] }],
+    ["shell-init", { argv: ["shell-init", "bash"] }],
     ["update command", { argv: ["update"] }],
   ];
   for (const [name, override] of skips) {

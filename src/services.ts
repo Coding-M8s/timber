@@ -169,6 +169,11 @@ export interface CommandContext {
   ask?: TerminalTextPrompt;
   /** Present only in an interactive terminal of the Timber app with a usable handoff folder. */
   appHandoff?: AppHandoff;
+  /**
+   * Called by `new` and `open` with the worktree the invoking terminal should end in, never for
+   * one handed to the app. The move happens only if the command then succeeds.
+   */
+  enter?(worktreePath: string): void;
 }
 
 /** Exactly one of `set` or `clear`. */

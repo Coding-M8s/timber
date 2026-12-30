@@ -299,6 +299,7 @@ export function createOpenHandler(
       context.io.stdout(`${created ? "Created" : "Opened existing"} worktree at ${safeDisplay(worktree.path)}\n`);
       if (!services.launchEditorTerminals) throw new Error("Editor terminal integration is unavailable; workspace retained.");
       reportSkippedSetup(created && hasSetup, options.setup === false, worktree.path, workflowName, context);
+      context.enter?.(worktree.path);
       await services.launchEditorTerminals({ repository, worktree, config: editorConfig, agent: agentCommand,
         setup: runsSetup,
         ...(workflowName === null ? {} : { workflowName }),
@@ -322,12 +323,12 @@ export function createOpenHandler(
     }
 
     context.io.stdout(`${created ? "Created" : "Opened existing"} worktree at ${safeDisplay(worktree.path)}\n`);
-    if (editor.kind === "failed") return;
     // Only a worktree this run created moves to the Timber app; opening an existing one stays here.
-    if (created && context.appHandoff) {
+    if (editor.kind !== "failed" && created && context.appHandoff) {
       return handOffToApp(context.appHandoff, "open", repository, worktree, agentCommand !== null, setupInApp, context.io);
     }
-    if (agentCommand === null) return;
+    context.enter?.(worktree.path);
+    if (editor.kind === "failed" || agentCommand === null) return;
     return reportAgentResult(await services.launchAgent(worktree, agentCommand), worktree, context.io, workflowName);
   };
 }

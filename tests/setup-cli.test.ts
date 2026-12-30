@@ -13,7 +13,7 @@ const target: SetupTarget = { scope: "repository", path: file.path, file,
   repository: repositoryFixture(), branches: ["main"], tracked: false, exclude: null };
 
 async function setup(options: { interactive?: boolean; tracked?: boolean; existing?: boolean; save?: boolean; cancel?: boolean; global?: boolean } = {}) {
-  let stdout = ""; let stderr = ""; let writes = 0; let prompted = false; let installs = 0;
+  let stdout = ""; let stderr = ""; let writes = 0; let prompted = false; let installs = 0; let shown = 0;
   const questions: string[] = [];
   const destination = { ...target, tracked: options.tracked ?? false,
     file: { ...file, source: options.existing ? 'remote = "upstream"' : null,
@@ -32,12 +32,13 @@ async function setup(options: { interactive?: boolean; tracked?: boolean; existi
     prompt: () => { prompted = true; return prompt; }, checkExecutable: async () => true,
     save: async (_target, source, approved) => { writes++; expect(source).toContain("# Timber"); expect(approved).toBe(false); },
     installCompletions: async () => { expect(writes).toBe(1); installs++; },
+    showShellInit: () => { expect(installs).toBe(1); shown++; },
   });
   const code = await runCli(["setup", ...(options.global ? ["--global"] : [])], {
     handlers: { ...placeholderHandlers, setup: handler }, context: { cwd: "/repo", interactive: options.interactive ?? true,
       io: { stdout: text => { stdout += text; }, stderr: text => { stderr += text; } } },
   });
-  return { code, stdout, stderr, writes, prompted, questions, installs };
+  return { code, stdout, stderr, writes, prompted, questions, installs, shown };
 }
 
 test("setup opens directly on the settings menu with its repository destination", async () => {
@@ -45,6 +46,7 @@ test("setup opens directly on the settings menu with its repository destination"
   expect(result.code).toBe(0);
   expect(result.writes).toBe(1);
   expect(result.installs).toBe(1);
+  expect(result.shown).toBe(1);
   expect(result.questions).toHaveLength(1);
   expect(result.questions[0]).toContain("Settings - this repository");
   expect(result.questions[0]).toContain("/repo/.timber.toml");
@@ -74,6 +76,7 @@ test("declining replacement and cancelling setup never writes settings", async (
     expect(result.code).toBe(0);
     expect(result.writes).toBe(0);
     expect(result.installs).toBe(0);
+    expect(result.shown).toBe(0);
     expect(result.stdout).toContain("Cancelled");
   }
 });

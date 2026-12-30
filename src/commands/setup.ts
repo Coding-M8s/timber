@@ -22,6 +22,8 @@ export interface SetupServices {
   jira?: (commonGitDir: string | null) => JiraSetupSession;
   /** Runs after a successful save; reports its own failures instead of throwing. */
   installCompletions?(io: CommandIO): Promise<void>;
+  /** Prints the lines that load the shell function, after a successful save. */
+  showShellInit?(io: CommandIO): void;
 }
 
 /** Only repository setup changes a repository's credential selection. */
@@ -93,6 +95,7 @@ export function createSetupHandler(services: SetupServices): CommandHandlers["se
         }
         done(`Saved ${target.scope === "global" ? "machine defaults" : "repository settings"} at ${safeDisplay(target.path)}\n`);
         await services.installCompletions?.(context.io);
+        services.showShellInit?.(context.io);
         return;
       }
     } catch (error) {

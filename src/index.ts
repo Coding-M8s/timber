@@ -4,6 +4,10 @@
 // only pays for the code it actually runs.
 import type { CommandHandlers, CommandIO } from "./services";
 import { isStandaloneMain } from "./platform/standalone";
+import { isInside, takeShellDirectoryFile, writeShellDirectory } from "./shell-init/directory";
+
+// Before anything can start a process.
+const shellDirectoryFile = takeShellDirectoryFile();
 
 if (process.argv[2] === "__editor-task") {
   const { runEditorTask } = await import("./editor-terminals/runner");
@@ -23,6 +27,7 @@ const io: CommandIO = {
 
 const { createTerminalChooser, createTerminalTextPrompt, shouldEnableInteractiveSelection } = await import("./selection");
 const completing = process.argv[2] === "completion"
+  || process.argv[2] === "shell-init"
   || process.argv[2] === "__complete"
   || process.argv[2] === "__complete-words";
 const choose = !completing && shouldEnableInteractiveSelection({
@@ -36,10 +41,11 @@ const ci = process.env.CI?.toLowerCase();
 const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true
   && (!ci || ci === "0" || ci === "false");
 // Only commands that can create a worktree hand off, so others never warn about the folder.
-// A run that writes a --result-file belongs to a program, not a person, so it never moves the app.
-const appHandoff = (process.argv[2] === "new" || process.argv[2] === "open")
+// A run that writes a --result-file belongs to a program, not a person, so it never moves the app or the terminal.
+const personOpens = (process.argv[2] === "new" || process.argv[2] === "open")
   && !process.argv.slice(3).some(argument => argument === "--result-file" || argument.startsWith("--result-file=")
-    || argument === "-h" || argument === "--help")
+    || argument === "-h" || argument === "--help");
+const appHandoff = personOpens
   ? await (async () => {
     const { APP_HANDOFF_SETUP_VARIABLE, APP_HANDOFF_VARIABLE, resolveAppHandoff } = await import("./app-handoff");
     return resolveAppHandoff({ value: process.env[APP_HANDOFF_VARIABLE], setup: process.env[APP_HANDOFF_SETUP_VARIABLE],
@@ -197,9 +203,10 @@ const handlers: CommandHandlers = {
       uid: process.getuid?.() });
   }),
   setup: lazy(async () => {
-    const [{ createSetupHandler }, storage, { checkExecutable }, jira, github, linear, bitbucket, { installCompletions }, setupPrompt] = await Promise.all([
+    const [{ createSetupHandler }, storage, { checkExecutable }, jira, github, linear, bitbucket, { installCompletions }, { showShellInit }, setupPrompt] = await Promise.all([
       import("./commands/setup"), import("./setup/storage"), import("./setup/executable"), import("./setup/jira"),
-      import("./setup/github"), import("./setup/linear"), import("./setup/bitbucket"), import("./completion/install"), prompt(),
+      import("./setup/github"), import("./setup/linear"), import("./setup/bitbucket"), import("./completion/install"),
+      import("./shell-init/scripts"), prompt(),
     ]);
     return createSetupHandler({ inspectTarget: storage.inspectSetupTarget, save: storage.saveSetupConfig, checkExecutable,
       jira: commonGitDir => jira.createJiraSetupSession(process.env, undefined, commonGitDir),
@@ -207,6 +214,7 @@ const handlers: CommandHandlers = {
       linear: commonGitDir => linear.createLinearSetupSession(process.env, undefined, commonGitDir),
       bitbucket: bitbucket.createBitbucketSetupSession,
       installCompletions: io => installCompletions(io),
+      showShellInit: io => showShellInit(io),
       prompt: setupPrompt });
   }),
   new: lazy(async () => {
@@ -322,6 +330,7 @@ const handlers: CommandHandlers = {
 };
 
 const { runCli } = await import("./cli");
+let enteredWorktree: string | undefined;
 process.exitCode = await runCli(process.argv.slice(2), {
   handlers,
   context: {
@@ -331,8 +340,22 @@ process.exitCode = await runCli(process.argv.slice(2), {
     ...(choose ? { choose } : {}),
     ...(ask ? { ask } : {}),
     ...(appHandoff ? { appHandoff } : {}),
+    ...(personOpens ? { enter: (path: string) => { enteredWorktree = path; } } : {}),
   },
 });
+// A failed command, including an agent that ended with an error, leaves the terminal where it was.
+if (enteredWorktree !== undefined && process.exitCode === 0) {
+  if (shellDirectoryFile !== undefined) {
+    try {
+      await writeShellDirectory(shellDirectoryFile, enteredWorktree);
+    } catch (error) {
+      const { safeDiagnostic } = await import("./display");
+      io.stderr(`warning: Could not move the terminal into the worktree: ${safeDiagnostic(error instanceof Error ? error.message : String(error))}\n`);
+    }
+  } else if (interactive && !isInside(process.cwd(), enteredWorktree)) {
+    io.stderr((await import("./shell-init/scripts")).shellInitHint());
+  }
+}
 const { notifyAfterCommand } = await import("./update/runtime");
 await notifyAfterCommand(process.argv.slice(2), io);
 await (await import("./platform/keyring-move")).runScheduledKeyringMoves();

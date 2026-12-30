@@ -5,6 +5,7 @@ import type { ArenaGroupToken } from "./arena/types";
 import type { ArenaNewOptions, ArenaResumeOptions, ArenaPickOptions } from "./arena/types";
 import { Command, CommanderError } from "commander";
 import { version } from "../package.json";
+import { shellInitLines } from "./shell-init/lines";
 import { FormattedError, safeDiagnostic } from "./display";
 import type { CommandContext, CommandHandlers, CrewRequest, NewOptions, OpenOptions } from "./services";
 import type { CleanupOptions } from "./types";
@@ -747,6 +748,20 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
       const script = completionScript(shell);
       if (script === undefined) {
         throw new Error("Supported completion shells: Bash, Zsh, Fish, and PowerShell. Run timber completion bash, timber completion zsh, timber completion fish, or timber completion powershell.");
+      }
+      context.io.stdout(script);
+    });
+
+  program.command("shell-init")
+    .argument("<shell>", "bash, zsh, fish, or powershell")
+    .description("Print a shell function that moves the terminal into the worktree after timber open and timber new; does not modify shell startup files")
+    .addHelpText("after", `\nAdd the line for your shell to its startup file, then open a new terminal:\n${Object.values(shellInitLines)
+      .map(({ file, line }) => `  ${file}\n    ${line}\n`).join("")}`)
+    .action(async (shell: string) => {
+      const { shellInitScript } = await import("./shell-init/scripts");
+      const script = shellInitScript(shell);
+      if (script === undefined) {
+        throw new Error("Supported shells: Bash, Zsh, Fish, and PowerShell. Run timber shell-init bash, timber shell-init zsh, timber shell-init fish, or timber shell-init powershell.");
       }
       context.io.stdout(script);
     });

@@ -25,6 +25,7 @@ in source; update them and their consumers together when a shared interface chan
 | [arena](../src/arena) | Attempt selection, planning, records, and recovery |
 | [backup](../src/backup) | Private worktree snapshots, records, verification, restore, listing, and confirmed deletion |
 | [completion](../src/completion) | Read-only candidate lookup and shell adapters |
+| [shell-init](../src/shell-init) | Shell functions that move the terminal into a worktree, and the file they read |
 | [review](../src/review) | Review documents, decisions and their hidden refs |
 | [skills](../src/skills) | The guide for coding agents, the review guide's mode from `TIMBER_AGENT_REVIEWS` and `TIMBER_REVIEW_PUBLISH`, the stub skill, and the folders it is installed in |
 
