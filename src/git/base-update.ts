@@ -13,7 +13,7 @@ import { inspectWorktree, listWorktreeInventory } from "./worktrees";
 import { gitOperation } from "./operations";
 import { readBaseAssociation, writeBaseAssociation } from "./base-metadata";
 import { isFullCommitHash, refuseAbbreviatedHash, resolveTagBase, verifyCommitBase } from "./commit-base";
-import { gitCommand } from "../platform/git-command";
+import { gitCommand, longPathArgs } from "../platform/git-command";
 import { PrivateFolderError } from "../platform/private-storage";
 
 export const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
@@ -68,7 +68,7 @@ export const baseUpdateEnvironment = {
 
 export async function git(cwd: string, args: readonly string[], timeout?: number, verbs = rebaseVerbs) {
   try {
-    return await execa(gitCommand(), [...args], {
+    return await execa(gitCommand(), [...longPathArgs, ...args], {
       cwd, stdin: "ignore", reject: false, env: baseUpdateEnvironment, stripFinalNewline: false,
       ...(timeout === undefined ? {} : { timeout }),
     });
@@ -97,7 +97,7 @@ export interface OwnedGitResult {
  */
 export async function runOwnedGit(cwd: string, args: readonly string[], env: Record<string, string> = {}): Promise<OwnedGitResult> {
   let requestedSignal: NodeJS.Signals | null = null;
-  const child = execa(gitCommand(), [...args], {
+  const child = execa(gitCommand(), [...longPathArgs, ...args], {
     cwd, stdin: "ignore", reject: false, env: { ...baseUpdateEnvironment, ...env }, detached: process.platform !== "win32",
   });
   // POSIX owns a process group. Windows shares the console for Ctrl-C and

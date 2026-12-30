@@ -4,7 +4,7 @@ import { listWorktreeInventory } from "../git/worktrees";
 import { validateArenaAttempt } from "./storage";
 import type { ArenaAttemptRecord, ArenaLocation, ArenaManifest } from "./types";
 import type { RepositoryContext } from "../types";
-import { gitCommand } from "../platform/git-command";
+import { gitCommand, longPathArgs } from "../platform/git-command";
 
 export interface DiffStat { files: number; insertions: number; deletions: number }
 
@@ -64,7 +64,7 @@ export async function summarizeArenaAttempt(
   try {
     const tree = await validateArenaAttempt(repository, manifest, attempt, location);
     if (tree.status.kind !== "known") throw new Error(`file status is unknown: ${tree.status.reason}`);
-    const run = async (args: string[]) => (await execa(gitCommand(), args, {
+    const run = async (args: string[]) => (await execa(gitCommand(), [...longPathArgs, ...args], {
       cwd: tree.path, stdin: "ignore", timeout: 8000, env: { GIT_OPTIONAL_LOCKS: "0" },
     })).stdout;
     const base = manifest.base.commit;

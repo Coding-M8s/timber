@@ -1,5 +1,5 @@
 import { execa } from "execa";
-import { gitCommand } from "../platform/git-command";
+import { gitCommand, longPathArgs } from "../platform/git-command";
 
 export const backupGitEnvironment = {
   GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "false", SSH_ASKPASS: "false", GCM_INTERACTIVE: "Never",
@@ -7,13 +7,13 @@ export const backupGitEnvironment = {
 };
 export const disabledHooks = process.platform === "win32" ? "NUL" : "/dev/null";
 /** For plumbing that reads or writes names and contents: no repository code, and objects as they are. */
-const plumbing = ["--no-replace-objects", "-c", `core.hooksPath=${disabledHooks}`, "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false"];
+const plumbing = [...longPathArgs, "--no-replace-objects", "-c", `core.hooksPath=${disabledHooks}`, "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false"];
 const cannotStart = "Could not start Git for backup; check the Git installation and repository access.";
 
 /** Hooks are repository code; backup commands never run them. */
 export async function backupGit(cwd: string, args: readonly string[]) {
   try {
-    return await execa(gitCommand(), ["-c", `core.hooksPath=${disabledHooks}`, ...args], { cwd, stdin: "ignore", reject: false, env: backupGitEnvironment });
+    return await execa(gitCommand(), [...longPathArgs, "-c", `core.hooksPath=${disabledHooks}`, ...args], { cwd, stdin: "ignore", reject: false, env: backupGitEnvironment });
   } catch {
     throw new Error(cannotStart);
   }
