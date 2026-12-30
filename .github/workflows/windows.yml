@@ -1,13 +1,14 @@
 name: Windows CI
 
-# Windows runs once per PR push and after merge to main. Docs-only changes skip it.
+# Windows runs once per PR push and after merge to main, docs-only changes
+# included: the main ruleset requires the "windows" check, and a skipped
+# workflow never reports it, which leaves the PR unable to merge.
 # PRs run typecheck and source tests; the slow standalone .exe acceptance runs on
 # main, on demand, and in the release workflow.
 on:
   push:
     branches: [main]
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
 
 # A newer push to the same PR cancels its superseded run.
