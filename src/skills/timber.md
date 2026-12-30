@@ -46,7 +46,8 @@ Useful options:
   start with the issue ID and a hyphen, such as `GH-12-` or `ENG-42-`.
 - `-c`: allow a closed issue. It does not reopen it.
 - `--no-setup`: skip the repository's `post_create` setup hooks. Run them later
-  with `timber open --setup <branch>`.
+  with `timber open --setup <branch>`. Files listed in `[copy_ignored]` are
+  still copied from the primary checkout.
 - `--workflow <name>` (or `-w <name>`): use a named workflow from the
   repository's `.timber.toml`, which can add its own setup hooks.
 - `--assign`: assign the issue to the person's tracker account.

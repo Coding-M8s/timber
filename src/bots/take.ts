@@ -11,6 +11,8 @@ import { selectWorkflow } from "../workflow";
 import { BOT_PLACEHOLDER_PATTERN, botNameError, type TriggeredBotSettings } from "./file";
 import { BotFailure, botBlocked, botListOptions, botTracker, botWorkflowDigest, checkBotTracker, checkedKey, isClaimed, matchesField, namedBot } from "./check";
 import { cleanLine } from "./text";
+import { copyIgnoredFiles, CopyIgnoredFailure } from "../copy-ignored";
+import { setupRetryCommand } from "../hooks";
 
 export interface BotTakeRecord {
   schemaVersion: 1;
@@ -20,7 +22,7 @@ export interface BotTakeRecord {
   outcome: "taken" | "already-claimed" | "stale-digest" | "failed";
   /** The worktree this take created; set on `taken`, and on `failed` when the failure came after creation. */
   worktree: { path: string; branch: string } | null;
-  /** True when the worktree has setup hooks that take did not run. */
+  /** True when `open --setup` still has work: setup hooks take did not run, or a chosen file it could not copy. */
   setupSkipped: boolean;
   /** The `claimed` event's update; null when the event writes nothing or was not reached. */
   update: IssueUpdateRecord | null;
@@ -55,6 +57,8 @@ export interface BotTakeServices extends AppIssuesServices {
   writeIssueLink(repository: RepositoryContext, worktree: Worktree, link: IssueLink): Promise<IssueLinkWrite>;
   /** The host name, for `{machine}`. */
   machine(): string;
+  /** Human diagnostics; stdout is reserved for the record. */
+  stderr(text: string): void;
 }
 
 const hex = /^[0-9a-f]{64}$/u;
@@ -205,14 +209,29 @@ export async function takeBot(cwd: string, name: string, key: string, options: B
     const reason = error instanceof Error && error.message ? ` ${error.message}` : "";
     return releasing(new Error(`The worktree was created and kept, but its base or issue link could not be saved.${reason}`), "");
   }
+  const copied = await copyForTake(repository, worktree, config, settings.workflow, services);
   const workflow = selectWorkflow(config, settings.workflow);
-  record.setupSkipped = Boolean(config.hooks?.postCreate.length || workflow?.postCreate.length);
+  record.setupSkipped = !copied || Boolean(config.hooks?.postCreate.length || workflow?.postCreate.length);
 
   const event = claimedEvent(settings, tracker, { "{bot}": settings.name, "{issue.key}": record.key,
     "{worktree.branch}": branch, "{pr.url}": "", "{machine}": services.machine() });
   // A failed event write leaves the work taken; `update` says what was written.
   if (event !== null) record.update = await update(event);
   return Object.assign(record, { outcome: "taken", diagnostic: null });
+}
+
+/** False when a file could not be copied: the work stays taken, and `timber open --setup` copies what is missing. */
+async function copyForTake(repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig,
+  workflow: string | null, services: Pick<BotTakeServices, "stderr">): Promise<boolean> {
+  try {
+    // stdout carries the record, so the names go nowhere and only problems are reported.
+    await copyIgnoredFiles(repository, worktree, config, { stdout: () => {}, stderr: text => services.stderr(text) });
+    return true;
+  } catch (error) {
+    if (!(error instanceof CopyIgnoredFailure)) throw error;
+    services.stderr(`${error.message} Run: ${setupRetryCommand(worktree.path, workflow ?? undefined)}\n`);
+    return false;
+  }
 }
 
 async function assignTarget(repository: RepositoryContext, config: RepositoryConfig, tracker: LinkedTracker, key: string,

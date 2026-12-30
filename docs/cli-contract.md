@@ -1756,7 +1756,7 @@ environment pair or saved credentials for Jira and Linear. `arena new` has no
 Read `.timber.toml` from the primary worktree root and Linux machine defaults from `${XDG_CONFIG_HOME:-$HOME/.config}/timber/config.toml`. Empty or relative XDG paths use the HOME fallback. Do not search nested or linked-worktree configuration. Validate both existing files independently; unknown keys, unreadable files, and invalid values are errors even when overridden in the other scope. Missing files use defaults.
 
 Core configuration keys are `base_branch`, `remote`, `worktree_dir`,
-`max_generated_branch_name_length`, `update_check`, `delete_review_after_merge` ([reviews](#delete-a-merged-authors-review-289); boolean, default true), `backup_retention_days`, `backup_storage_warning` ([backups](#backup-retention-and-storage-warning-121)), `[editor]`, and `[agent]`. `base_branch` and `remote` default to absent. `worktree_dir` defaults to absent and, when relative, resolves against the primary root. `[editor]` requires a non-empty executable `command`; `args` is a string array defaulting to `[]`, and boolean `enabled` defaults to `false`. `[agent]` also requires `command` and accepts `args` defaulting to `[]` plus boolean `enabled` defaulting to `false`. Editor tables additionally accept `integration = "orca"` or `integration = "vscode"`; agent tables accept boolean `wait_for_setup` (default false), as specified in TIM-27 below. The top-level `[agent]` (not workflow agents) also accepts `resolve_handoff` (`"codex"`, `"claude"`, `"cursor"` or `"wrapper"`) and `resolve_instructions` (nonempty text, at most 4000 characters) for [assisted conflict resolution](#assisted-conflict-resolution-59). Because tables replace whole, a repository `[agent]` without them disables `--resolve` handoff from machine defaults. Older Timber releases reject these keys, so prefer machine defaults for shared repositories.
+`max_generated_branch_name_length`, `update_check`, `delete_review_after_merge` ([reviews](#delete-a-merged-authors-review-289); boolean, default true), `backup_retention_days`, `backup_storage_warning` ([backups](#backup-retention-and-storage-warning-121)), `[copy_ignored]` ([copied files](#copied-ignored-files-380)), `[editor]`, and `[agent]`. `base_branch` and `remote` default to absent. `worktree_dir` defaults to absent and, when relative, resolves against the primary root. `[editor]` requires a non-empty executable `command`; `args` is a string array defaulting to `[]`, and boolean `enabled` defaults to `false`. `[agent]` also requires `command` and accepts `args` defaulting to `[]` plus boolean `enabled` defaulting to `false`. Editor tables additionally accept `integration = "orca"` or `integration = "vscode"`; agent tables accept boolean `wait_for_setup` (default false), as specified in TIM-27 below. The top-level `[agent]` (not workflow agents) also accepts `resolve_handoff` (`"codex"`, `"claude"`, `"cursor"` or `"wrapper"`) and `resolve_instructions` (nonempty text, at most 4000 characters) for [assisted conflict resolution](#assisted-conflict-resolution-59). Because tables replace whole, a repository `[agent]` without them disables `--resolve` handoff from machine defaults. Older Timber releases reject these keys, so prefer machine defaults for shared repositories.
 
 Precedence is explicit CLI options > repository TOML > global TOML > built-in defaults. Absent keys inherit. Present optional tables replace the whole lower-scope table: executable/argument combinations stay together, and argument arrays and hook lists never concatenate. Relative `worktree_dir` in either scope resolves against the current repository's primary root. Root-level `editor = false`, `agent = false`, `hooks = false`, or `jira = false` explicitly disables that inherited integration; `true` is invalid. Editor and agent tables with a command and `enabled = false` still support explicit `--editor` and `--agent`, respectively; root-level `false` removes the inherited command. Diagnostics identify the config file and invalid field without printing config values. Do not store credentials or other secrets in this file; use environment variables or a secret store. Hooks and Jira are optional integrations described below.
 
@@ -2318,6 +2318,32 @@ All Jira diagnostics omit credentials, response bodies, raw
 transport exceptions, and config values. `open`, `ls`, and `done` do not call Jira
 and do not require credentials. Jira URL inputs and OAuth login are outside this
 integration.
+
+## Copied ignored files (#380)
+
+`[copy_ignored]` accepts boolean `enabled` (default false) and `files`, a string
+array defaulting to `[]`. It replaces whole like other tables, and root
+`copy_ignored = false` disables an inherited one. An entry that is blank, is
+absolute, uses a backslash, or has a NUL, an empty, `.`, `..` or `.git` part is
+invalid configuration. One trailing slash is allowed. Older releases reject the
+key.
+
+When enabled, every worktree created by `new`, `open` or `arena new`, or by
+`__app-bot take`, receives the matching files from the primary checkout before
+any hook, including with `--no-setup`. `open --setup` and `arena resume --setup`
+copy the missing ones in a linked worktree. `backup restore` copies nothing.
+Matching is `git ls-files --others --ignored --exclude-standard` with a
+`:(glob)` pathspec, so only untracked ignored files qualify, and links, nested
+repositories and submodules are not entered.
+
+Timber never overwrites a destination, never reads through a link in the source
+and never writes through one in the destination. A file the new worktree does
+not ignore is not copied. These refusals are printed on stderr and do not fail
+the command; an entry with no match prints a note. File permissions are kept and
+only names are printed. A file that cannot be copied leaves no partial copy,
+keeps the worktree and fails before setup and launches, naming the file and the
+retry. `__app-bot take` keeps the claim and reports `setupSkipped: true` so the
+caller runs `open --setup`.
 
 ## Setup hooks (0.2, TIM-7)
 

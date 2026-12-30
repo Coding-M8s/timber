@@ -15,6 +15,7 @@ import type {
 import { arenaAgentLaunch } from "../arena/launch";
 import { arenaNewReport, type ArenaNewReport } from "../arena/report";
 import { arenaIssueRequest } from "../arena/issue";
+import { copyIgnoredFiles, CopyIgnoredFailure } from "../copy-ignored";
 import { issueSelector, type IssueLink } from "../git/issue-link";
 
 /** `open --issue` saves a link on an existing worktree without setup or launches. */
@@ -217,25 +218,23 @@ export function createArenaNewHandler(services: ArenaServices) {
         );
       }
       stage = "setup";
-      context.io.stdout("\n" + out.heading(config.hooks?.postCreate.length ? "Running setup" : "Checking workspaces") + "\n");
+      const hasSetup = Boolean(config.hooks?.postCreate.length || config.copyIgnored);
+      context.io.stdout("\n" + out.heading(hasSetup ? "Running setup" : "Checking workspaces") + "\n");
       let ready = 0;
       for (const attempt of session.manifest.attempts) {
         active = attempt;
-        if (config.hooks?.postCreate.length) {
+        if (hasSetup) {
           attempt.stage = "setup-running";
           await session.save();
-          const worktree = await services.validateArenaAttempt(
-            repository,
-            session.manifest,
-            attempt,
-          );
+        }
+        const worktree = await services.validateArenaAttempt(
+          repository,
+          session.manifest,
+          attempt,
+        );
+        await copyIgnoredFiles(repository, worktree, config, context.io);
+        if (config.hooks?.postCreate.length) {
           await services.runSetup(repository, worktree, config, context.io);
-        } else {
-          await services.validateArenaAttempt(
-            repository,
-            session.manifest,
-            attempt,
-          );
         }
         attempt.stage = "ready";
         await session.save();
@@ -306,7 +305,7 @@ export function createArenaNewHandler(services: ArenaServices) {
         context.io.stdout(
           `\n${out.success(`Arena ${name} prepared; ${plan.attempts.length} workspaces retained.`)}\nManual attempts and --no-agent attempts are ready to use with the private task snapshot.\n`,
         );
-    } catch {
+    } catch (error) {
       exitCode = 1;
       failure = { stage, attempt: active?.label ?? null };
       if (active) {
@@ -320,6 +319,7 @@ export function createArenaNewHandler(services: ArenaServices) {
       }
       context.io.stderr([
         "", err.error(`error: Arena ${stage} failed${active ? ` for ${active.label}` : ""}`),
+        ...(error instanceof CopyIgnoredFailure ? [error.message] : []),
         "All completed workspaces, refs, and setup files retained.",
         "Inspect timber ls and private arena metadata before retrying.",
         ...(active ? [

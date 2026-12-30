@@ -20,6 +20,7 @@ const sections: readonly { value: SetupSection; title: string }[] = [
   { value: "default_tracker", title: "Default issue tracker" },
   { value: "hooks", title: "Setup scripts" },
   { value: "pre_delete", title: "Pre-done scripts" },
+  { value: "copy_ignored", title: "Copied files" },
   { value: "base_branch", title: "Starting branch" },
   { value: "remote", title: "Git remote" },
   { value: "worktree_dir", title: "Workspace folder" },
@@ -86,6 +87,12 @@ export function sectionStatus(key: SetupSection, file: ConfigFile, target: Setup
       const count = key === "hooks" ? hooks.postCreate.length : hooks.preDelete?.length ?? 0;
       return `${count} ${key === "hooks" ? "setup" : "pre-done"} script${count === 1 ? "" : "s"}${note}`;
     }
+    case "copy_ignored": {
+      if (file.copy_ignored === false) return "off";
+      const copy = file.copy_ignored ?? (target.scope === "repository" ? target.scopes.global.values.copy_ignored : undefined);
+      if (!copy) return `not set${note}`;
+      return `${copy.enabled ? "on" : "off"} · ${copy.files.length} file${copy.files.length === 1 ? "" : "s"}${note}`;
+    }
     case "base_branch":
       return `${safeDisplay(resolved.baseBranch ?? "automatic")}${note}`;
     case "remote":
@@ -149,7 +156,7 @@ export async function runSetupHub(
       if (choice === "save") {
         const parsed = configFileSchema.safeParse(file);
         if (!parsed.success) {
-          io.stderr("Setup values are invalid. Correct base_branch, remote, worktree_dir or backup settings before saving.\n");
+          io.stderr("Setup values are invalid. Correct base_branch, remote, worktree_dir, copy_ignored or backup settings before saving.\n");
           continue;
         }
         return parsed.data;

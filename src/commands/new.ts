@@ -12,6 +12,7 @@ import { GithubLookupFailure } from "../github/client";
 import { resolveIssueInput } from "../issue-input";
 import { editorOwnsTerminals, resolveWorkflowAgent, selectWorkflow, workflowEditor } from "../workflow";
 import { reportSkippedSetup } from "../hooks";
+import { copyIgnoredBeforeSetup } from "../copy-ignored";
 import { issueSelector, type IssueLink } from "../git/issue-link";
 import { planAssignment, type AssignTarget, type AssignmentPlan, type AssignmentReport } from "../issue-assignment";
 import type { TrackerUser } from "../types";
@@ -312,6 +313,9 @@ export function createNewHandler(services: NewServices): CommandHandlers["new"] 
       context.io.stdout(`${provider}: ${ticket.url}\n${safeDisplay(ticket.key)} - ${safeDisplay(ticket.title)}\n`);
     }
     if (assignment !== undefined) await assignAfterCreation(services, assignment, ticket!.key, context);
+
+    // Before any hook, and with --no-setup too: copying runs no code.
+    await copyIgnoredBeforeSetup(repository, worktree, config, context.io, options.workflow);
 
     const hasSetup = Boolean(config.hooks?.postCreate.length || workflow?.postCreate.length);
     if (editorOwnsTerminals(editorConfig.editor)) {

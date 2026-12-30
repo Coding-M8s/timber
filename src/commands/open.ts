@@ -6,6 +6,7 @@ import type { Branch, OpenTarget, RepositoryConfig, RepositoryContext, Worktree 
 import { FormattedError, baseRetry, failureWithRetry, jsonDisplay, retryNamingWorkflow, safeDiagnostic, safeDisplay, shellQuoteForDisplay, workflowRetryFlag } from "../display";
 import { editorOwnsTerminals, resolveWorkflowAgent, selectWorkflow, workflowEditor } from "../workflow";
 import { reportSkippedSetup } from "../hooks";
+import { copyIgnoredBeforeSetup } from "../copy-ignored";
 import { issueSelector, type IssueLink } from "../git/issue-link";
 import { linkedMessage, parseIssueOption, resolveIssueOption, type IssueOptionServices } from "./issue-option";
 
@@ -290,6 +291,10 @@ export function createOpenHandler(
     // --no-setup wins over creation; --setup reruns setup on a worktree that already existed.
     const runsSetup = options.setup === true || (created && options.setup !== false);
     const hasSetup = Boolean(config.hooks?.postCreate.length || workflow?.postCreate.length);
+    // Before any hook. `--setup` on an existing worktree copies whatever is missing.
+    if (created || options.setup === true) {
+      await copyIgnoredBeforeSetup(repository, worktree, config, context.io, workflowName ?? undefined);
+    }
     if (editorOwnsTerminals(editorConfig.editor)) {
       context.io.stdout(`${created ? "Created" : "Opened existing"} worktree at ${safeDisplay(worktree.path)}\n`);
       if (!services.launchEditorTerminals) throw new Error("Editor terminal integration is unavailable; workspace retained.");

@@ -320,6 +320,49 @@ async function hookSettings(stage: "post_create" | "pre_delete", file: ConfigFil
   }
 }
 
+/** Ask for the copied files one at a time, offering the current list as defaults. */
+async function patternList(existing: readonly string[], prompt: SetupPrompt, io: CommandIO): Promise<string[]> {
+  const files: string[] = [];
+  while (true) {
+    const pattern = (await text(prompt, "File or pattern inside the repository, e.g. .env or apps/*/.env.local",
+      existing[files.length] ?? "")).trim();
+    if (!configFileSchema.safeParse({ copy_ignored: { files: [pattern] } }).success) {
+      io.stderr("Enter a relative path or pattern with forward slashes, without . or .. or .git parts.\n");
+      continue;
+    }
+    files.push(pattern);
+    const moreExisting = files.length < existing.length;
+    if (await choose(prompt, moreExisting ? "Continue editing the file list?" : "Add another file?", [
+      option("finish", moreExisting ? "Done (remove remaining files)" : "Done"),
+      option("add", moreExisting ? "Edit next file" : "Add another file"),
+    ], moreExisting ? "add" : "finish") === "finish") return files;
+  }
+}
+
+async function copySettings(file: ConfigFile, target: SetupTarget, prompt: SetupPrompt, io: CommandIO): Promise<void> {
+  const inherited = target.scope === "repository" ? target.scopes.global.values.copy_ignored : undefined;
+  const current = (file.copy_ignored ?? inherited) || undefined;
+  const existing = current?.files ?? [];
+  const selected = await choose(prompt,
+    "Copy chosen ignored files, such as .env, from the main checkout into new workspaces?\n"
+      + "Each workspace gets its own copy, which agents working there can read.",
+    [
+      ...(current ? [option("keep", `Keep ${current.enabled ? "on" : "off"}`)] : []),
+      option("on", current ? "On: edit the file list" : "On"),
+      option("off", "Off"),
+      ...("copy_ignored" in file && inherited !== undefined ? [option("inherit", "Use machine defaults")] : []),
+    ], current ? "keep" : "off");
+  if (selected === "inherit") { delete file.copy_ignored; return; }
+  if (selected === "off") {
+    // Turning it off keeps the list.
+    if (current?.enabled) file.copy_ignored = { enabled: false, files: [...existing] };
+    return;
+  }
+  if (selected !== "on") return;
+  const files = await patternList(existing, prompt, io);
+  if (!current?.enabled || !isDeepStrictEqual(files, existing)) file.copy_ignored = { enabled: true, files };
+}
+
 /** Edit only one section, using current draft values for keep/reset choices. */
 export type SetupSection = keyof ConfigFile | "pre_delete" | "rebase_resolve";
 
@@ -331,6 +374,7 @@ export async function editSetupSection(section: SetupSection, file: ConfigFile, 
     case "jira": await editJiraSettings(file, current, prompt, io, jira); break;
     case "hooks": await hookSettings("post_create", file, current, prompt, io); break;
     case "pre_delete": await hookSettings("pre_delete", file, current, prompt, io); break;
+    case "copy_ignored": await copySettings(file, current, prompt, io); break;
     case "base_branch": await scalar(section, target.branches, file, current, prompt, io); break;
     case "remote": await scalar(section, target.repository?.remotes.map(remote => remote.name) ?? [], file, current, prompt, io); break;
     case "worktree_dir": await scalar(section, [], file, current, prompt, io); break;
@@ -348,13 +392,13 @@ export async function questionnaire(target: SetupTarget, prompt: SetupPrompt, io
     }
     await editDefaultTracker(file, target, prompt, io, { github, linear,
       editJira: configure => editJiraSettings(file, target, prompt, io, jira, configure) });
-    if (await confirm(prompt, "Advanced settings: add setup/pre-done scripts or change Git/folder defaults? Skip if you're unsure.")) {
-      for (const section of ["hooks", "pre_delete", "base_branch", "remote", "worktree_dir"] as const) {
+    if (await confirm(prompt, "Advanced settings: add setup/pre-done scripts, copy ignored files such as .env, or change Git/folder defaults? Skip if you're unsure.")) {
+      for (const section of ["hooks", "pre_delete", "copy_ignored", "base_branch", "remote", "worktree_dir"] as const) {
         await editSetupSection(section, file, target, prompt, io, available);
       }
     }
     const parsed = configFileSchema.safeParse(file);
-    if (!parsed.success) throw new Error("Setup values are invalid. Correct base_branch, remote, or worktree_dir and rerun setup; no settings saved.");
+    if (!parsed.success) throw new Error("Setup values are invalid. Correct base_branch, remote, worktree_dir, or copy_ignored and rerun setup; no settings saved.");
     return parsed.data;
   } catch (error) {
     if (error instanceof SetupCancelled) return null;

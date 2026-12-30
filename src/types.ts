@@ -149,6 +149,8 @@ export interface RepositoryConfig {
   workflows?: Readonly<Record<string, WorkflowConfig>>;
   /** Trusted 0.2 shell source. Absent hooks mean setup is off. */
   hooks?: { postCreate: readonly string[]; preDelete?: readonly string[] };
+  /** Patterns of ignored files to copy into new worktrees; absent when off. */
+  copyIgnored?: readonly string[];
   /** Absent means Jira ticket lookup is disabled for this repository. */
   jira?: JiraConfig;
   /** Where `__app-issues` finds a sprint and a project; absent before any setting is read. */

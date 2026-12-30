@@ -890,6 +890,60 @@ cleanup. Ignored runtime file changes do not invalidate default discard;
 content is discarded as usual. A repository hooks table replaces the entire global
 table, and `hooks = false` disables both hook lists.
 
+### Copying ignored files
+
+A new worktree has no ignored files such as `.env`. List the ones to copy, in
+repository settings or machine defaults:
+
+```toml
+[copy_ignored]
+enabled = true
+files = [".env", "apps/*/.env.local"]
+```
+
+Nothing is copied unless `enabled = true`, and setting it to `false` keeps the
+list. A repository table replaces the machine defaults' table, `copy_ignored =
+false` turns copying off for the repository, and no table inherits the machine
+defaults. `timber setup` asks for both settings.
+
+Timber copies from the primary checkout when `new`, `open` or `arena new`
+creates a worktree, before any hook, also with `--no-setup` because no code
+runs. `timber open --setup` (and `arena resume --setup`) copies whatever is
+missing. `__app-bot take` copies too.
+
+Each entry is a path or a Git glob relative to the repository root, with
+forward slashes: `*` stays inside one folder and `**` crosses folders. A plain
+folder name copies the ignored files inside it; a wildcard does not expand a
+folder, so write `dir/**`. Absolute paths and `.`, `..` or `.git` parts are
+invalid settings.
+
+Only files Git ignores, both in the primary checkout and on the new branch, are
+copied. Existing files are never overwritten, links are not followed, files in
+submodules or nested worktrees are left out, and permissions are kept. Names are
+printed, never contents. An entry that matches nothing is a note. A file that
+cannot be copied keeps the worktree, stops before setup and launches, and prints
+the retry command. `done --keep-ignored` refuses while copied files remain, as
+for any ignored file.
+
+Two downsides:
+
+- **More copies of secrets.** Each worktree gets its own `.env`, and any agent
+  working there can read it. A setup hook that copies `.env` does the same.
+- **Someone else can pick the list.** In a committed `.timber.toml`, a teammate
+  could add another ignored file, such as a private key. It stays on your
+  computer, and that file can already run any command through hooks. Bots need a
+  new approval when the list changes.
+
+With a setup hook that already handles the file, use one or the other for each
+file. Timber copies first, so the hook has the last word: a hook that copies
+overwrites the copy, one that copies only when the file is missing does nothing,
+one that appends adds to the copy, and one that creates a link fails because the
+file exists. That failure repeats on every retry until you delete the copied
+file or take it off the list.
+
+Older Timber releases reject the `copy_ignored` key, so prefer machine defaults
+for repositories shared with them.
+
 ### Optional interactive agents (0.2)
 
 Configure the installed tool through `timber setup`, repository TOML, or machine defaults:
@@ -1248,7 +1302,7 @@ checkout, use `bun run dev setup` or `bun run dev setup --global`. The first CLI
 invocation also prints this hint, including for the standalone executable.
 
 Setup opens a settings menu with an optional guided walkthrough. Edit editors,
-coding assistants, the default issue tracker, tracker connections, creation scripts, pre-done scripts, Git,
+coding assistants, the default issue tracker, tracker connections, creation scripts, pre-done scripts, copied ignored files, Git,
 and workspace folders individually. Setup opens directly on the menu and returns
 there immediately after each edit. Save and exit is the default. Relevant help,
 errors, and pending credential changes appear inline; PgUp/PgDn scroll long
