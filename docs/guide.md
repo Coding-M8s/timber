@@ -379,8 +379,8 @@ upstream permits automatic cleanup in noninteractive runs too.
 
 Base selection uses explicit
 `--base`, then the saved worktree base shown by `ls`, then repository/global
-configuration and existing default discovery. Missing saved refs fail without
-fallback; malformed/unreadable metadata requires repair, and stale identity
+configuration and existing default discovery. A saved branch that no longer
+exists is skipped; malformed/unreadable metadata requires repair, and stale identity
 metadata requires an explicit override. Cleanup never saves an override. Timber
 rechecks the saved selection and fresh Git state immediately before removal.
 

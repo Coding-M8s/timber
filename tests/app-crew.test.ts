@@ -146,6 +146,20 @@ test.skipIf(!posix)("a session that ends while the command waits does not say th
   });
 });
 
+test.skipIf(!posix)("a session being deleted may lose the request before the app file", async () => {
+  await withApp(async app => {
+    const running = ask(app.question, { TIMBER_APP_CREW: app.folder }, { pollMs: 1_000 });
+    await app.request();
+    // Let the first poll see the request, then delete it before the second.
+    await Bun.sleep(200);
+    await rm(join(app.folder, (await app.requests())[0]!));
+    await Bun.sleep(1_300);
+    await rm(app.folder, { recursive: true });
+    expect(await running.status).toBe(4);
+    expect(running.output.stderr).toBe("error: The Timber app is not running, so nobody can answer.\n");
+  });
+});
+
 test.skipIf(!posix)("a request left under another session id is replaced, not waited on", async () => {
   await withApp(async app => {
     const first = ask(app.question, { TIMBER_APP_CREW: app.folder }, { waitMs: 30 });

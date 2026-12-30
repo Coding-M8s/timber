@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { git, withRepository } from "./helpers/git";
+import { saveBase } from "./helpers/done";
 import { previewCleanup, applyCleanup } from "../src/machine-done";
 
 const io = { stdout: (_text: string) => {}, stderr: (_text: string) => {} };
@@ -39,6 +40,24 @@ test.each(["files", "head", "options", "expiry", "target"])("native approval rej
     await expect(applyCleanup(primary, change === "target" ? primary : path, preview, io)).rejects.toThrow();
     expect(await git(primary, "worktree", "list", "--porcelain")).toContain(path);
     expect(await readFile(join(path, "tracked.txt"), "utf8")).toBe(change === "files" ? "new edit" : "local edit");
+  });
+});
+test.each(["local", "remote"])("native preview and apply skip a saved %s base branch that is gone", async kind => {
+  await withRepository(async (primary, directory) => {
+    const path = await setup(primary, directory);
+    if (kind === "remote") {
+      const remote = join(directory, "base.git");
+      await git(directory, "init", "--bare", remote);
+      await git(primary, "remote", "add", "backup", remote);
+      // Deleted on the server while the cached ref remains.
+      await git(primary, "push", "backup", "trunk:release");
+      await git(remote, "update-ref", "-d", "refs/heads/release");
+    }
+    await saveBase(primary, path, kind === "remote" ? "refs/remotes/backup/release" : "refs/heads/release");
+    const preview = await previewCleanup(primary, path, { keepBranch: false, discardIgnored: true });
+    const result = await applyCleanup(primary, path, preview, io);
+    expect(result.deletedLocalBranch).toBe("feature");
+    expect(await git(primary, "worktree", "list", "--porcelain")).not.toContain(path);
   });
 });
 test("native preview enforces keep-ignored and primary protections", async () => {

@@ -5,6 +5,7 @@ import { execa } from "execa";
 import { gitOperation } from "./operations";
 import { resolveBase } from "./branches";
 import { readBaseAssociation } from "./base-metadata";
+import { refExists } from "./worktree-plan";
 import { hasIntegratedContent } from "./cleanup-integration";
 import { discoverRepository } from "./repository";
 import { inspectWorktree, listWorktreeInventory } from "./worktrees";
@@ -227,7 +228,7 @@ async function publication(
 /** Read fresh cleanup evidence. The selected Worktree is a lookup key, never authority. */
 async function readCleanupEvidenceImpl(
   repository: RepositoryContext, selected: Worktree, config: RepositoryConfig,
-  includePublication: boolean, explicitBase?: string,
+  includePublication: boolean, explicitBase?: string, goneBase?: string,
 ): Promise<CleanupEvidence> {
   if (!isAbsolute(selected.path)) throw new Error("Cleanup requires an absolute registered worktree path.");
 
@@ -316,7 +317,12 @@ async function readCleanupEvidenceImpl(
   if (association.kind === "invalid" && (association.reason !== "stale" || explicitBase === undefined)) {
     throw new Error("Cannot read saved base association; inspect the worktree's private Git metadata, then select a replacement with --base <ref>.");
   }
-  const saved = association.kind === "assigned" ? association.ref : association.kind === "commit" ? association.commit : undefined;
+  let saved = association.kind === "assigned" ? association.ref : association.kind === "commit" ? association.commit : undefined;
+  // A saved branch that no longer exists counts as no saved base. An unreadable ref does not.
+  if (explicitBase === undefined && association.kind === "assigned" &&
+      (association.ref === goneBase || !await refExists(freshRepository, association.ref).catch(() => true))) {
+    saved = undefined;
+  }
   const baseInput = explicitBase ?? saved;
   let base: ValidatedBase | null = null;
   try {
@@ -359,16 +365,16 @@ async function readCleanupEvidenceImpl(
 }
 
 export async function readCleanupEvidence(
-  repository: RepositoryContext, selected: Worktree, config: RepositoryConfig, explicitBase?: string,
+  repository: RepositoryContext, selected: Worktree, config: RepositoryConfig, explicitBase?: string, goneBase?: string,
 ): Promise<CleanupEvidence> {
-  return readCleanupEvidenceImpl(repository, selected, config, true, explicitBase);
+  return readCleanupEvidenceImpl(repository, selected, config, true, explicitBase, goneBase);
 }
 
 /** Re-read local worktree, status, ref, and base facts without another slow remote query. */
 export async function readCleanupTarget(
-  repository: RepositoryContext, selected: Worktree, config: RepositoryConfig, explicitBase?: string,
+  repository: RepositoryContext, selected: Worktree, config: RepositoryConfig, explicitBase?: string, goneBase?: string,
 ): Promise<CleanupEvidence> {
-  return readCleanupEvidenceImpl(repository, selected, config, false, explicitBase);
+  return readCleanupEvidenceImpl(repository, selected, config, false, explicitBase, goneBase);
 }
 
 /** Recheck live upstream publication after final local safety reads, before removal. */

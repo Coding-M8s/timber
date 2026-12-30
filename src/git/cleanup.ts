@@ -7,7 +7,7 @@ import { startRebaseRetention } from "../backup/lifecycle";
 import { runPreDelete } from "../hooks";
 import type { CommandIO } from "../services";
 import { resolveBase } from "./branches";
-import { refreshCleanupBase } from "./cleanup-base";
+import { refreshCleanupBase, RemoteBaseGone } from "./cleanup-base";
 import { hasIntegratedContent, integratedBase } from "./cleanup-integration";
 import { readCleanupEvidence, readCleanupPublication, readCleanupTarget } from "./cleanup-evidence";
 import { discoverRepository } from "./repository";
@@ -230,11 +230,22 @@ export async function cleanupWorktree(
       !samePath(primaryRepository.commonGitDir, repository.commonGitDir)) {
     throw new Error("Repository identity changed since selection; rediscover the repository and retry cleanup.");
   }
-  let evidence = await readCleanupEvidence(primaryRepository, worktree, config, options.base);
+  let goneBase: string | undefined;
+  const readEvidence = () => readCleanupEvidence(primaryRepository, worktree, config, options.base, goneBase);
+  let evidence = await readEvidence();
+  let refreshedBase: ValidatedBase | null;
+  try {
+    refreshedBase = await refreshCleanupBase(primaryRepository, evidence.validatedBase);
+  } catch (error) {
+    // Only a saved base the remote no longer has is replaced, and only once.
+    if (!(error instanceof RemoteBaseGone) || options.base !== undefined || evidence.baseInput === undefined) throw error;
+    goneBase = evidence.baseInput;
+    evidence = await readEvidence();
+    refreshedBase = await refreshCleanupBase(primaryRepository, evidence.validatedBase);
+  }
   const selectedBaseInput = evidence.baseInput;
-  const refreshedBase = await refreshCleanupBase(primaryRepository, evidence.validatedBase);
   if (refreshedBase !== evidence.validatedBase) {
-    evidence = await readCleanupEvidence(primaryRepository, worktree, config, options.base);
+    evidence = await readEvidence();
     if (evidence.baseInput !== selectedBaseInput || evidence.validatedBase?.ref !== refreshedBase?.ref || evidence.validatedBase?.commit !== refreshedBase?.commit) {
       throw new Error("Selected cleanup base changed during refresh; the worktree and branch are retained. Retry cleanup.");
     }
@@ -264,7 +275,7 @@ export async function cleanupWorktree(
   // Re-read local status, identity, refs, and the validated base first. When removal
   // depends on live publication rather than proven integration, recheck publication after
   // those local reads and immediately before crossing Git's remove boundary.
-  const finalEvidence = await readCleanupTarget(primaryRepository, worktree, config, options.base);
+  const finalEvidence = await readCleanupTarget(primaryRepository, worktree, config, options.base, goneBase);
   if (finalEvidence.branchRef !== evidence.branchRef || finalEvidence.headCommit !== evidence.headCommit) {
     throw new Error("Worktree branch or commit changed after cleanup inspection; refresh the selection and retry.");
   }

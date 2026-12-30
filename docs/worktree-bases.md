@@ -130,8 +130,8 @@ Remote bases are checked against the live remote without fetching, so they need
 network access. Use `--result-file <path>` for a JSON record of the old and new
 base. `timber rebase my-feature --base <ref>` also saves its base while rebasing.
 
-Missing saved branches require an explicit replacement; Timber does not silently
-switch to a configured default.
+For rebase and merge, missing saved branches require an explicit replacement;
+Timber does not silently switch to a configured default.
 
 Saved bases live in private Git worktree metadata,
 without changing TOML or tracked files. `ls` remains offline and shows `?` with a
@@ -142,7 +142,9 @@ outcome and gives recovery guidance. Timber never resets or aborts to undo it.
 
 `done` uses the saved base to verify integration, including work merged into an
 epic branch. Remote bases are refreshed before cleanup; local bases stay local.
-A missing saved branch or invalid metadata stops cleanup instead of falling back.
+A saved branch that no longer exists, such as a parent branch deleted after it was
+merged, is ignored: `done` uses the configured or default base with the same
+checks. Invalid metadata stops cleanup.
 Use `timber done my-feature --base <ref>` for a one-off cleanup target; this never
 changes the saved association. Ordinary cleanup requires clean files and proven
 publication or integration. Confirmed upstream deletion or explicit interactive

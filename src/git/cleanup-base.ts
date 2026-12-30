@@ -2,6 +2,9 @@ import { execa } from "execa";
 import type { RepositoryContext, ValidatedBase } from "../types";
 import { gitCommand } from "../platform/git-command";
 
+/** The remote answered and no longer has the base branch; a failed query never raises this. */
+export class RemoteBaseGone extends Error {}
+
 /** Refresh only the selected cleanup base, without following refs into local branches. */
 export async function refreshCleanupBase(
   repository: RepositoryContext, base: ValidatedBase | null,
@@ -22,11 +25,13 @@ export async function refreshCleanupBase(
       GIT_ASKPASS: "false", SSH_ASKPASS: "false", GCM_INTERACTIVE: "Never",
     },
   });
+  const failure = "Could not refresh the selected remote cleanup base. Check branch existence, authentication and network access, then retry. No cached fallback was used; the worktree and local branch are retained.";
   try {
     const checked = await run(["check-ref-format", remoteRef]);
     const symbolic = await run(["symbolic-ref", "--quiet", base.ref]);
     if (checked.exitCode !== 0 || symbolic.exitCode !== 1) throw new Error("Invalid or symbolic base ref.");
     const advertised = await run(["ls-remote", "--exit-code", "--refs", "--", remote.name, remoteRef]);
+    if (advertised.exitCode === 2 && advertised.stdout === "") throw new RemoteBaseGone(failure);
     const lines = advertised.stdout.split("\n").filter(Boolean);
     const [commit, ref] = (lines[0] ?? "").split("\t");
     if (advertised.exitCode !== 0 || lines.length !== 1 || ref !== remoteRef ||
@@ -45,7 +50,7 @@ export async function refreshCleanupBase(
     const direct = await run(["symbolic-ref", "--quiet", base.ref]);
     if (direct.exitCode !== 1) throw new Error("Cached base is no longer a direct ref.");
     return { ...base, commit };
-  } catch {
-    throw new Error("Could not refresh the selected remote cleanup base. Check branch existence, authentication and network access, then retry. No cached fallback was used; the worktree and local branch are retained.");
+  } catch (error) {
+    throw error instanceof RemoteBaseGone ? error : new Error(failure);
   }
 }
