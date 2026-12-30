@@ -13,7 +13,7 @@ import { baseUpdateEnvironment, rebaseRecovery, runOwnedGit, type OwnedGitResult
 import { createRebaseReport } from "./rebase";
 import { buildResolveTask, resolveAgentCommand } from "./rebase-resolve-task";
 import { assertWorktreeIdentity, listWorktreeInventory } from "./worktrees";
-import { gitCommand } from "../platform/git-command";
+import { gitCommand, longPathArgs } from "../platform/git-command";
 
 export type ResolveServices = Pick<CommandServices, "rebaseWorktree" | "createBackup" | "launchAgent">
   & Partial<Pick<CommandServices, "startRebaseRetention">>;
@@ -47,7 +47,7 @@ export function resolveHandoff(config: RepositoryConfig): ResolveHandoff {
 
 async function git(cwd: string, args: readonly string[]) {
   try {
-    return await execa(gitCommand(), [...args], { cwd, stdin: "ignore", reject: false, env: baseUpdateEnvironment, stripFinalNewline: false });
+    return await execa(gitCommand(), [...longPathArgs, ...args], { cwd, stdin: "ignore", reject: false, env: baseUpdateEnvironment, stripFinalNewline: false });
   } catch {
     throw new Error("Could not run Git to inspect the paused rebase.");
   }

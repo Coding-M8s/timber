@@ -16,9 +16,10 @@ fallback. Filesystem path collision/identity comparisons normalize separators an
 case on Windows, while Git branch/ref names retain their exact spelling. Windows
 support and this change's Linux regression gates remain unverified until actual
 platform evidence is recorded. Git for Windows refuses paths over 260 characters
-by default, so worktree removal, the status and content checks before it, and
-arena pick's archive pass `core.longpaths=true` to those Git commands only,
-without changing the user's or repository's Git configuration. Existing Linux-specific promises below continue
+by default, so worktree removal, the status and content checks before it, arena
+pick's summary and archive, recovery backups, and `rebase` and `merge` pass
+`core.longpaths=true` to those Git commands only, without changing the user's or
+repository's Git configuration. Existing Linux-specific promises below continue
 to describe Linux, including Orca and POSIX process-group behavior.
 
 1. Discover repositories from nested directories and linked worktrees; distinguish the current worktree root from the common Git directory.
@@ -1107,7 +1108,8 @@ editors, agents or repository scripts, and never changes the source worktree or 
 backup. If Git fails before creating the worktree but leaves the branch, report the
 `git branch -D` command. If it fails after creating the recovery worktree, it keeps the incomplete
 workspace and branch, returns nonzero, and reports exact
-`git worktree remove --force` and `git branch -D` commands for manual removal.
+`git worktree remove --force` and `git branch -D` commands for manual removal. On
+Windows the first one includes `-c core.longpaths=true`.
 
 ### Paused-rebase snapshot (#342)
 

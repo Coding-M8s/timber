@@ -1,9 +1,15 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, toNamespacedPath } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execa } from "execa";
 import { archiveArenaAttempt } from "../src/arena/archive";
+import { summarizeArenaAttempt } from "../src/arena/summary";
+import { createBackup, createBackupRestoreReport, restoreBackup } from "../src/backup/service";
+import { createRebaseHandler } from "../src/commands/rebase";
+import { loadRepositoryConfig } from "../src/config";
+import { rebaseWorktree, resolveRebaseTarget } from "../src/git/rebase";
 import { discardFingerprint } from "../src/git/cleanup-discard";
 import { listWorktrees } from "../src/git/worktrees";
 import { createWorktree } from "../src/git/create-worktree";
@@ -17,6 +23,7 @@ import { launchAgent } from "../src/agent";
 import { launchEditor } from "../src/editor";
 import { readCredentialStore, withCredentialSave } from "../src/jira/credentials";
 import type { RepositoryConfig } from "../src/types";
+import { withArena } from "./helpers/arena";
 import { git, withRepository } from "./helpers/git";
 
 const windows = test.skipIf(process.platform !== "win32");
@@ -237,3 +244,191 @@ windows("arena archives keep untracked files over 260 characters", async () => {
     expect(await git(primary, "cat-file", "blob", `${archive.commit}:${longRelative}`)).toBe("unsaved work");
   });
 }, 60_000);
+
+const longGit = ["-c", "core.longpaths=true", "-c", "user.name=Timber Test", "-c", "user.email=test@example.invalid"];
+
+async function commitAll(tree: string, message: string): Promise<void> {
+  await git(tree, ...longGit, "add", "--all");
+  await git(tree, ...longGit, "commit", "-m", message);
+}
+
+/** A long path beside the shared one, named by its first folder. */
+async function writeLongBeside(tree: string, folder: string, content: string): Promise<void> {
+  const path = join(tree, folder, ...longSegments);
+  await mkdir(toNamespacedPath(dirname(path)), { recursive: true });
+  await writeFile(toNamespacedPath(path), content);
+}
+
+const readLong = (tree: string, folder = "") => readFile(toNamespacedPath(join(tree, folder, ...longSegments)), "utf8");
+
+function collect() {
+  let stdout = "", stderr = "";
+  return {
+    io: { stdout: (text: string) => { stdout += text; }, stderr: (text: string) => { stderr += text; } },
+    get stdout() { return stdout; },
+    get stderr() { return stderr; },
+  };
+}
+
+/** A worktree with one tracked long file, committed as "base". */
+async function longTrackedTree(primary: string, directory: string) {
+  await writeLongFile(primary, "base\n");
+  await writeLongBeside(primary, "same", "same\n");
+  await writeFile(join(primary, ".gitignore"), ".env\nignored/\n");
+  await commitAll(primary, "long files");
+  const target = join(directory, "feature");
+  await git(primary, ...longGit, "worktree", "add", "-b", "feature", target);
+  return target;
+}
+
+async function backUp(primary: string, target: string, pausedRebaseBranch?: string): Promise<string> {
+  const repository = await discoverRepository(primary);
+  const selected = (await listWorktrees(repository)).find(tree => samePath(tree.path, target))!;
+  const report = { id: null as string | null };
+  expect(await createBackup(repository, selected, collect().io,
+    { keep: false, settings: { retentionDays: 7, warningBytes: null }, report, ...(pausedRebaseBranch === undefined ? {} : { pausedRebaseBranch }) })).toBe(0);
+  return report.id!;
+}
+
+windows("backup create and restore keep every file over 260 characters", async () => {
+  await withShortPathGit(async (primary, directory) => {
+    const target = await longTrackedTree(primary, directory);
+    await writeLongFile(target, "modified\n");
+    await writeLongBeside(target, "untracked", "untracked\n");
+    await writeLongBeside(target, "ignored", "ignored\n");
+    const settings = await longPathSettings(primary);
+    const id = await backUp(primary, target);
+    const restored = join(directory, "restored");
+    expect(await restoreBackup(await discoverRepository(primary), id, restored, primary, collect().io)).toBe(0);
+    expect(await readLong(restored)).toBe("modified\n");
+    expect(await readLong(restored, "same")).toBe("same\n");
+    expect(await readLong(restored, "untracked")).toBe("untracked\n");
+    expect(await readLong(restored, "ignored")).toBe("ignored\n");
+    expect(await longPathSettings(primary)).toEqual(settings);
+  });
+}, 120_000);
+
+/** `target`, on feature, paused on a conflict in tracked.txt. */
+async function pauseOnConflict(primary: string, target: string): Promise<void> {
+  await writeFile(join(target, "tracked.txt"), "feature\n");
+  await commitAll(target, "feature edit");
+  await writeFile(join(primary, "tracked.txt"), "trunk\n");
+  await commitAll(primary, "trunk edit");
+  const rebase = await execa("git", [...longGit, "rebase", "trunk"], { cwd: target, reject: false, env: { GIT_EDITOR: "true" } });
+  expect(rebase.exitCode).not.toBe(0);
+}
+
+windows("a paused-rebase backup keeps files over 260 characters, and the removal command it prints works", async () => {
+  await withShortPathGit(async (primary, directory) => {
+    const target = await longTrackedTree(primary, directory);
+    await pauseOnConflict(primary, target);
+    await writeLongFile(target, "modified\n");
+    await writeLongBeside(target, "untracked", "untracked\n");
+    await writeFile(join(target, "zz-last.txt"), "last\n");
+    const id = await backUp(primary, target, "feature");
+    const repository = await discoverRepository(primary);
+    const restored = join(directory, "restored");
+    expect(await restoreBackup(repository, id, restored, primary, collect().io)).toBe(0);
+    expect(await readLong(restored)).toBe("modified\n");
+    expect(await readLong(restored, "same")).toBe("same\n");
+    expect(await readLong(restored, "untracked")).toBe("untracked\n");
+    await git(primary, ...longGit, "worktree", "remove", "--force", restored);
+    await git(primary, "branch", "-D", `recovery/${id}`);
+
+    // Fail after the long files are written, so the printed command has them to remove.
+    const incomplete = join(directory, "incomplete");
+    const open = fs.open;
+    const failing = spyOn(fs, "open").mockImplementation((async (path: string, ...rest: [number, number]) => {
+      if (String(path).endsWith("zz-last.txt")) throw new Error("injected");
+      return open(path, ...rest);
+    }) as typeof fs.open);
+    const report = createBackupRestoreReport();
+    let message = "";
+    try { await restoreBackup(repository, id, incomplete, primary, collect().io, report); }
+    catch (error) { message = (error as Error).message; }
+    finally { failing.mockRestore(); }
+    expect(message).toContain("incomplete and must not be used");
+    expect(await readLong(incomplete)).toBe("modified\n");
+    expect(report.cleanup).toHaveLength(2);
+    for (const command of report.cleanup) {
+      expect(message).toContain(command);
+      await execa("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { cwd: primary });
+    }
+    await expect(lstat(incomplete)).rejects.toThrow();
+    expect(await git(primary, "worktree", "list", "--porcelain")).not.toContain("incomplete");
+    expect(await git(primary, "branch", "--list", "recovery/*")).toBe("");
+  });
+}, 120_000);
+
+windows("rebase --resolve starts, backs up and continues a conflict in a file over 260 characters", async () => {
+  await withShortPathGit(async (primary, directory) => {
+    const target = await longTrackedTree(primary, directory);
+    await git(primary, "config", "user.name", "Timber Test");
+    await git(primary, "config", "user.email", "test@example.invalid");
+    await writeLongFile(target, "feature\n");
+    await commitAll(target, "feature edit");
+    await writeLongFile(primary, "trunk\n");
+    await commitAll(primary, "trunk edit");
+    await writeFile(join(primary, ".git", "info", "exclude"), ".timber.toml\n");
+    await writeFile(join(primary, ".timber.toml"), 'base_branch = "trunk"\n[agent]\ncommand = "assistant"\nresolve_handoff = "wrapper"\n');
+    const out = collect();
+    let assisted = 0;
+    const handler = createRebaseHandler({
+      discoverRepository, loadConfig: loadRepositoryConfig, resolveOpenTarget: resolveRebaseTarget, rebaseWorktree, createBackup,
+      launchAgent: async () => {
+        assisted++;
+        await writeLongFile(target, "resolved\n");
+        await git(target, ...longGit, "add", "--all");
+        await writeLongBeside(target, "stray", "stray\n");
+        return { kind: "exited", exitCode: 0, signal: null };
+      },
+    });
+    const code = await handler(target, { resolve: true, base: "refs/heads/trunk" }, { cwd: primary, interactive: true, ask: async () => "y", io: out.io });
+    expect(out.stderr).not.toContain("error:");
+    expect(code).toBe(0);
+    expect(assisted).toBe(1);
+    // Work the assistant left outside the conflicts is reported, however long its path.
+    expect(out.stderr).toContain(`Paths outside the conflict set:\n  ${JSON.stringify(`stray/${longRelative}`)}\n`);
+    expect(out.stdout).toContain(`Changed conflict paths:\n  ${JSON.stringify(longRelative)}\n`);
+    expect(await readLong(target)).toBe("resolved\n");
+    expect(await git(target, "symbolic-ref", "--short", "HEAD")).toBe("feature");
+    expect(await git(primary, "merge-base", "--is-ancestor", "trunk", "feature").then(() => true)).toBe(true);
+  });
+}, 120_000);
+
+windows("merge brings in a base change to a file over 260 characters", async () => {
+  await withShortPathGit(async (primary, directory) => {
+    const target = await longTrackedTree(primary, directory);
+    await git(primary, "config", "user.name", "Timber Test");
+    await git(primary, "config", "user.email", "test@example.invalid");
+    await writeFile(join(target, "tracked.txt"), "feature\n");
+    await commitAll(target, "feature edit");
+    await writeLongFile(primary, "trunk\n");
+    await commitAll(primary, "trunk edit");
+    const merged = await execa(process.execPath, ["--no-env-file", entry, "merge", target, "--base", "refs/heads/trunk"], {
+      cwd: primary, reject: false, timeout: 60_000,
+      env: { CI: "true", XDG_CONFIG_HOME: join(directory, "config"), XDG_STATE_HOME: join(directory, "state") },
+    });
+    expect(merged.exitCode).toBe(0);
+    expect(await readLong(target)).toBe("trunk\n");
+    expect(await git(target, ...longGit, "status", "--porcelain")).toBe("");
+  });
+}, 120_000);
+
+windows("arena summaries count files over 260 characters as they are", async () => {
+  await withArena(async f => {
+    await git(f.primary, "config", "core.longpaths", "false");
+    const attempt = f.manifest.attempts[0]!;
+    try {
+      await writeLongFile(attempt.path, "one\n");
+      await commitAll(attempt.path, "long file");
+      expect(await summarizeArenaAttempt(f.repository, f.manifest, attempt)).toMatchObject({
+        kind: "available", committed: { files: 1, insertions: 1, deletions: 0 }, uncommitted: { files: 0, insertions: 0, deletions: 0 },
+      });
+      await writeLongFile(attempt.path, "one\ntwo\n");
+      expect(await summarizeArenaAttempt(f.repository, f.manifest, attempt)).toMatchObject({
+        kind: "available", uncommitted: { files: 1, insertions: 1, deletions: 0 },
+      });
+    } finally { await rm(toNamespacedPath(attempt.path), { recursive: true, force: true }); }
+  });
+}, 120_000);

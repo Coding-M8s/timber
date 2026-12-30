@@ -15,7 +15,7 @@ import { cleanupExpiredBackups, readInventory, reviewBackupDeletion } from "./li
 import { PrivateFolderError } from "../platform/private-storage";
 import { describeRetention, isExpired, type BackupSettings } from "./retention";
 import type { RepositoryContext, Worktree, WorktreeInventory } from "../types";
-import { gitCommand } from "../platform/git-command";
+import { gitCommand, longPathArgs } from "../platform/git-command";
 import { readGitSnapshot, restoreGitSnapshot, storeGitSnapshot, walkGitWorktree } from "./git-snapshot";
 import {
   assertStorageSpace, concurrentChange, copySnapshot, restoreSnapshot, sameListing, SnapshotError, snapshotBytes, verifyBlobs, walkWorktree,
@@ -456,6 +456,11 @@ export function createBackupRestoreReport(): BackupRestoreReport {
   return { result: "refused", id: null, worktree: null, branch: null, commit: null, remaining: null, cleanup: [] };
 }
 
+/** The manual removal command; on Windows it must also accept paths over 260 characters. */
+function removeWorktreeCommand(path: string): string {
+  return `${["git", ...longPathArgs, "worktree", "remove", "--force", "--"].join(" ")} ${shellQuoteForDisplay(path)}`;
+}
+
 /** Record what a failed restore actually left; an uncheckable path or branch counts as remaining. */
 async function reportLeftovers(report: BackupRestoreReport, gitCwd: string, destination: string, branch: string): Promise<void> {
   const worktree = await exists(destination) ? destination : null;
@@ -465,7 +470,7 @@ async function reportLeftovers(report: BackupRestoreReport, gitCwd: string, dest
   report.result = "partial";
   report.remaining = { worktree, branch: branchLeft };
   report.cleanup = [
-    ...(worktree === null ? [] : [`git worktree remove --force -- ${shellQuoteForDisplay(worktree)}`]),
+    ...(worktree === null ? [] : [removeWorktreeCommand(worktree)]),
     ...(branchLeft === null ? [] : [`git branch -D -- ${shellQuoteForDisplay(branchLeft)}`]),
   ];
 }
@@ -474,7 +479,7 @@ function incompleteRestore(destination: string, branch: string, id: string): For
   return new FormattedError([
     `Restore of backup ${id} did not complete; the recovery workspace at ${safeDisplay(destination)} is incomplete and must not be used.`,
     "The backup and the source worktree were not changed. Remove the incomplete workspace manually, then retry:",
-    `  git worktree remove --force -- ${shellQuoteForDisplay(destination)}`,
+    `  ${removeWorktreeCommand(destination)}`,
     `  git branch -D -- ${shellQuoteForDisplay(branch)}`,
   ].join("\n"));
 }
