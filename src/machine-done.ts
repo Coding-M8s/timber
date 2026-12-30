@@ -37,7 +37,7 @@ const approvalSchema = z.object({
  * The review on the remote that apply may delete: always with --delete-review, or when
  * the merged pull request is the user's own by default. Null when it is kept whatever happens.
  */
-function previewReview(repository: RepositoryContext, config: RepositoryConfig, branch: string | null, options: CleanupOptions):
+export function previewReview(repository: RepositoryContext, config: RepositoryConfig, branch: string | null, options: CleanupOptions):
   { remote: string; ref: string; when: "always" | "merged-author" } | null {
   if (options.deleteReview) {
     if (options.keepBranch) throw new Error("Cannot combine --keep-branch and --delete-review; the review is deleted only with its branch.");
@@ -46,6 +46,18 @@ function previewReview(repository: RepositoryContext, config: RepositoryConfig, 
   }
   if (options.keepBranch || options.keepReview || config.deleteReviewAfterMerge === false) return null;
   try { return { ...assertReviewDeletable(repository, config, branch), when: "merged-author" }; } catch { return null; }
+}
+
+const approvalLifetime = 10 * 60_000;
+
+export const approvalExpiry = () => Date.now() + approvalLifetime;
+
+export const approvalIsCurrent = (expiresAt: number) => expiresAt > Date.now() && expiresAt <= approvalExpiry();
+
+export async function readApprovalFile(path: string): Promise<unknown> {
+  const stat = await lstat(path);
+  if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("Invalid cleanup approval file.");
+  return JSON.parse(await readFile(path, "utf8"));
 }
 
 /** A read-only snapshot for a native confirmation, not an unbound force option. */
@@ -76,15 +88,14 @@ export async function previewCleanup(cwd: string, target: string, options: Clean
     base: evidence.validatedBase, options: { keepBranch: options.keepBranch, discardIgnored: options.discardIgnored, base: options.base ?? null,
       deleteReview: options.deleteReview === true, keepReview: options.keepReview === true }, review, fingerprint, hooks: config.hooks?.preDelete ?? [],
   })).digest("hex");
-  return { schemaVersion: 1 as const, snapshot, expiresAt: Date.now() + 10 * 60_000,
+  return { schemaVersion: 1 as const, snapshot, expiresAt: approvalExpiry(),
     repository: identity, worktree: { ...worktree, canonicalPath, detached: worktree.branch === null }, options, review };
 }
 
 export async function applyCleanup(cwd: string, target: string, input: unknown, io: CommandIO) {
   const approval = approvalSchema.parse(input);
   const assertCurrent = async () => {
-    if (approval.expiresAt <= Date.now() || approval.expiresAt > Date.now() + 10 * 60_000
-      || approval.worktree.path !== target) throw new Error("Cleanup preview expired or target changed. Review the worktree again.");
+    if (!approvalIsCurrent(approval.expiresAt) || approval.worktree.path !== target) throw new Error("Cleanup preview expired or target changed. Review the worktree again.");
     const current = await previewCleanup(cwd, target, approval.options);
     if (current.snapshot !== approval.snapshot || current.worktree.canonicalPath !== approval.worktree.canonicalPath
       || current.repository.commonGitDir !== approval.repository.commonGitDir) {
@@ -126,9 +137,7 @@ export async function runNativeCleanup(
   }
   const approvalFile = options.approvalFile;
   return runMachineCommand("done", context, async machineContext => {
-    const stat = await lstat(approvalFile);
-    if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("Invalid cleanup approval file.");
-    const approval: unknown = JSON.parse(await readFile(approvalFile, "utf8"));
+    const approval = await readApprovalFile(approvalFile);
     const parsed = approvalSchema.parse(approval);
     const repository = await discoverRepository(context.cwd);
     // Read before removal, as done does, so the review cleanup never depends on a later read.

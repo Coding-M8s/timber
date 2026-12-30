@@ -496,6 +496,16 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
       onExitCode(await (await import("./machine-done")).runNativeCleanup(action, target, options, context));
     });
 
+  program.command("__app-branch-delete <action> <branch>", { hidden: true })
+    .option("--base <ref>")
+    .option("--delete-review")
+    .option("--keep-review")
+    .option("--approval-file <path>")
+    .option("--result-file <path>")
+    .action(async (action: string, name: string, options) => {
+      onExitCode(await (await import("./machine-branch-delete")).runNativeBranchDelete(action, name, options, context));
+    });
+
   program.command("__app-config <action> [integration]", { hidden: true })
     .option("--scope <scope>")
     .option("--input-file <path>")
@@ -663,6 +673,24 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--json", "Print one JSON object")
     .addHelpText("after", "\nDeletes only when the signed-in GitHub login or Bitbucket account opened the pull request from the branch. It refuses, touching nothing,\nwhen you are not the author, there is no pull request, or authorship cannot be read (offline, sign-in needed, neither github.com nor bitbucket.org,\nor a Bitbucket API token without the read:user:bitbucket scope).\nAsks to confirm; without a terminal it needs --yes. Then deletes the branch's local review refs, so a later sync cannot push it back.\nExits 1 when refused or when the remote deletion fails.")
     .action(async options => reviewRun((module, services) => module.runReviewDelete(options, context, services)));
+
+  const branch = program.command("branch").description("Manage local branches");
+  branch.command("delete <branch>")
+    .description("Delete a local branch that has no worktree, after checking its commits are kept elsewhere")
+    .option("--base <ref>", "Check integration against this ref instead of the configured or default base")
+    .option("--dry-run", "Show what would happen and delete nothing")
+    .option("--delete-review", "Also delete the branch's review on the remote, with every reviewer's decisions")
+    .option("--keep-review", "Keep the branch's review on the remote")
+    .addHelpText("after", "\nDeletes without asking when the work is in the base, on the live upstream, or in another local branch or tag.\nOtherwise it lists the commits and asks, defaulting to No; without a terminal it refuses. A deleted upstream does\nnot authorize deletion here. The default branch and checked-out branches are refused. The remote branch is never\ndeleted. Prints the last commit and the command that restores the branch. --dry-run may fetch the remote base.")
+    .action(async (name: string, options: { base?: string; dryRun?: boolean; deleteReview?: boolean; keepReview?: boolean }) => {
+      if (!handlers.branchDelete) throw new Error("Branch handler is unavailable in this embedding.");
+      await handlers.branchDelete(name, {
+        ...(options.base === undefined ? {} : { base: options.base }),
+        ...(options.dryRun === true ? { dryRun: true } : {}),
+        ...(options.deleteReview === true ? { deleteReview: true } : {}),
+        ...(options.keepReview === true ? { keepReview: true } : {}),
+      }, context);
+    });
 
   program.command("done <branch-or-worktree>")
     .option("--base <ref>", "Verify integration against this base, tag or full commit hash instead of the saved/configured/default branch")

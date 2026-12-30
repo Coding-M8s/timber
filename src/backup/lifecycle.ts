@@ -7,6 +7,7 @@ import { assertPrivateStorage, ensurePrivateFolder, PrivateFolderError } from ".
 import type { CommandIO } from "../services";
 import type { TerminalTextPrompt } from "../selection";
 import type { RepositoryContext } from "../types";
+import { scanRebases, type RebaseScan } from "../git/rebase-scan";
 import { backupGit } from "./git";
 import { inspectLeftover, type LeftoverContents } from "./leftover";
 import { describeRetention, isExpired, retentionOf, type Retention } from "./retention";
@@ -51,51 +52,7 @@ export interface BackupInventory {
   items: BackupItem[];
 }
 
-interface RebaseState {
-  admin: string;
-  /** Null for a detached rebase; undefined when the rebased branch cannot be identified. */
-  branch: string | null | undefined;
-}
-
-interface RebaseScan {
-  uncertain: boolean;
-  rebases: RebaseState[];
-}
-
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
-
-/** Every per-worktree Git admin directory, including stale ones Git has not pruned. */
-async function scanRebases(commonGitDir: string): Promise<RebaseScan> {
-  const admins = [commonGitDir];
-  let uncertain = false;
-  try {
-    for (const name of await readdir(join(commonGitDir, "worktrees"))) {
-      const path = join(commonGitDir, "worktrees", name);
-      try {
-        const info = await lstat(path);
-        if (info.isDirectory()) admins.push(path);
-        else if (info.isSymbolicLink()) uncertain = true;
-      } catch (error) { if (code(error) !== "ENOENT") uncertain = true; }
-    }
-  } catch (error) { if (code(error) !== "ENOENT") uncertain = true; }
-  const rebases: RebaseState[] = [];
-  for (const admin of admins) {
-    for (const marker of ["rebase-merge", "rebase-apply"]) {
-      try { await lstat(join(admin, marker)); }
-      catch (error) {
-        if (code(error) !== "ENOENT") rebases.push({ admin, branch: undefined });
-        continue;
-      }
-      let branch: string | null | undefined;
-      try {
-        const name = (await readFile(join(admin, marker, "head-name"), "utf8")).replace(/\n$/u, "");
-        branch = name.startsWith("refs/heads/") && name.length > 11 ? name.slice(11) : name === "detached HEAD" ? null : undefined;
-      } catch { branch = undefined; }
-      rebases.push({ admin, branch });
-    }
-  }
-  return { uncertain, rebases };
-}
 
 /** Map the recorded source admin directory into this common Git directory, so moved repositories still match. */
 function sourceAdmin(record: BackupRecord, commonGitDir: string): string | null {

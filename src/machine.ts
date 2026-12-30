@@ -6,6 +6,7 @@ import { readIssueLink, type IssueLinkRead } from "./git/issue-link";
 import type { AppConfigReport } from "./app-config/settings";
 import type { ArenaNewReport, ArenaPickReport } from "./arena/report";
 import type { BackupDeleteReport } from "./backup/lifecycle";
+import type { BranchPreservation } from "./git/branch-delete";
 import type { BackupCreateReport, BackupRestoreReport } from "./backup/service";
 import type { MergeReport } from "./git/merge";
 import type { RebaseReport } from "./git/rebase";
@@ -16,6 +17,14 @@ import type { AssignmentReport } from "./issue-assignment";
 import type { ReviewCleanupReport } from "./review/cleanup";
 import type { CommandContext } from "./services";
 import type { RepositoryContext, Worktree } from "./types";
+
+/** A deleted local branch: the commit it held, why that was safe or confirmed, and how to recreate it. */
+interface BranchDeleteReport {
+  branch: string;
+  commit: string;
+  preservation: BranchPreservation;
+  restore: string;
+}
 
 /** Experimental v1 transport. Git's registered path remains authoritative. */
 export interface MachineReporter {
@@ -49,7 +58,9 @@ export interface MachineReporter {
   arenaPick(report: ArenaPickReport): void;
   /** Attaches the live `new --assign` report; it is read once the handler has finished. */
   assignment(report: AssignmentReport): void;
-  /** Attaches what `done` did with the deleted branch's review refs. */
+  /** Attaches the branch `branch delete` deleted, as soon as its ref is gone. */
+  branchDelete(report: BranchDeleteReport): void;
+  /** Attaches what `done` or `branch delete` did with the deleted branch's review refs. */
   reviewCleanup(report: ReviewCleanupReport): void;
   /** `new` or `open` with --no-setup left configured post_create hooks for the caller to run. */
   setupSkipped(): void;
@@ -86,7 +97,7 @@ interface WorktreeRecord extends Worktree {
 
 export interface MachineRecord {
   schemaVersion: 1;
-  command: "ls" | "new" | "open" | "done" | "rebase" | "merge" | "base" | "publish" | "pr" | "config" | "backup-create" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
+  command: "ls" | "new" | "open" | "done" | "branch-delete" | "rebase" | "merge" | "base" | "publish" | "pr" | "config" | "backup-create" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
   outcome: "succeeded" | "cancelled" | "failed";
   exitCode: number;
   repository: RepositoryIdentity | null;
@@ -119,7 +130,9 @@ export interface MachineRecord {
   arenaPick?: ArenaPickReport;
   /** Present only for new with --assign or --reassign, once the issue and the signed-in account were read. */
   assignment?: AssignmentReport;
-  /** Present only for done, once the local branch was deleted. */
+  /** Present only for branch-delete, once the branch was deleted. */
+  branchDelete?: BranchDeleteReport;
+  /** Present only for done and branch-delete, once the local branch was deleted. */
   reviewCleanup?: ReviewCleanupReport;
   /** Present, and true, only when --no-setup skipped configured post_create hooks. */
   setupSkipped?: true;
@@ -194,6 +207,7 @@ export async function runMachineCommand(
     arenaNew: report => { record.arenaNew = report; },
     arenaPick: report => { record.arenaPick = report; },
     assignment: report => { record.assignment = report; },
+    branchDelete: report => { record.branchDelete = report; },
     reviewCleanup: report => { record.reviewCleanup = report; },
     setupSkipped: () => { record.setupSkipped = true; },
     cancelled: () => { record.outcome = "cancelled"; },

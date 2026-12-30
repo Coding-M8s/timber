@@ -25,7 +25,7 @@ const isBaseUpdate = (command: Command) => command.name() === "rebase" || comman
 const operandMode = (name: string) => name === "merge" ? "rebase" : name as "open" | "done" | "rebase";
 
 /** Raw selectors, independent of any shell's quoting or transport protocol. */
-async function repositoryCandidates(cwd: string, mode: "open" | "done" | "rebase" | "base" | "rebase-base"): Promise<string[]> {
+async function repositoryCandidates(cwd: string, mode: "open" | "done" | "rebase" | "base" | "rebase-base" | "branch"): Promise<string[]> {
   try {
     // One deadline for the whole lookup keeps a stalled Git from hanging the Tab press.
     const options: GitReadOptions = { signal: AbortSignal.timeout(1000) };
@@ -35,6 +35,11 @@ async function repositoryCandidates(cwd: string, mode: "open" | "done" | "rebase
     const registrations = new Map<string, number>();
     for (const tree of trees) {
       if (tree.branch !== null) registrations.set(tree.branch, (registrations.get(tree.branch) ?? 0) + 1);
+    }
+    // `branch delete` takes exact names of branches no worktree has.
+    if (mode === "branch") {
+      return (await listBranches(repository, options))
+        .flatMap(branch => branch.kind === "local" && !registrations.has(branch.name) ? [branch.name] : []);
     }
     // A branch registered in several worktrees is ambiguous; only its paths identify one.
     const values = trees.filter(tree => mode !== "done" || !tree.isPrimary)
@@ -126,6 +131,7 @@ export async function completionCandidates(program: Command, request: Completion
     return filtered(options.flatMap(option => [option.short, option.long].filter((flag): flag is string => !!flag)), prefix);
   }
   if (operands > 0) return [];
+  if (command.parent?.name() === "branch") return filtered(await repositoryCandidates(cwd, "branch"), prefix);
   if (command.name() === "completion") return filtered(completionShells, prefix);
   if (command.name() === "help") return filtered(commands.map(command => command.name()), prefix);
   if (command.name() === "create" && command.parent?.name() === "backup") return filtered(await repositoryCandidates(cwd, "rebase"), prefix);
