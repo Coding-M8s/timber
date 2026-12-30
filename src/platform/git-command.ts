@@ -3,6 +3,15 @@ import { executableCandidates } from "./executable";
 
 const resolved = new Map<string, string>();
 
+/**
+ * Leading Git arguments that let one command use paths over 260 characters, which Git for
+ * Windows refuses by default. Pass them to every command that removes a worktree, or that
+ * reads its files to decide what removal may delete or must preserve: without them Git only
+ * warns about such a path and leaves it out. Git configuration is never written. Empty off
+ * Windows.
+ */
+export const longPathArgs: readonly string[] = process.platform === "win32" ? ["-c", "core.longpaths=true"] : [];
+
 function findGitExe(env: NodeJS.ProcessEnv): string | null {
   // Only a native git.exe: Windows cannot spawn git.cmd or an extensionless script directly.
   for (const path of executableCandidates("git.exe", env, "win32")) {

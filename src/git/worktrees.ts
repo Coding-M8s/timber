@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { execa } from "execa";
 import { takeDiscoveredWorktreeList } from "./repository";
 import type { GitReadOptions, RepositoryContext, Worktree, WorktreeInventory, WorktreeStatus } from "../types";
-import { gitCommand } from "../platform/git-command";
+import { gitCommand, longPathArgs } from "../platform/git-command";
 
 async function runGit(cwd: string, args: readonly string[], options?: GitReadOptions) {
   return execa(gitCommand(), [...args], {
@@ -219,7 +219,7 @@ export async function inspectWorktree(
     // Untracked files are listed one by one in both modes. Leaving out --ignored
     // keeps Git out of ignored folders such as node_modules, which dominate cost.
     const result = await runGit(tree.path, [
-      "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "status.renames=true",
+      ...longPathArgs, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "status.renames=true",
       "status", "--porcelain=v1", "-z", "--untracked-files=all", ...(includeIgnored ? ["--ignored"] : []),
       "--ignore-submodules=none",
     ]);

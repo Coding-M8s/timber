@@ -12,7 +12,7 @@ import { hasIntegratedContent, integratedBase } from "./cleanup-integration";
 import { readCleanupEvidence, readCleanupPublication, readCleanupTarget } from "./cleanup-evidence";
 import { discoverRepository } from "./repository";
 import { listWorktreeInventory } from "./worktrees";
-import { gitCommand } from "../platform/git-command";
+import { gitCommand, longPathArgs } from "../platform/git-command";
 import { baseRefDisplay } from "../display";
 import type {
   CleanupInspection, CleanupOptions, CleanupPolicy, CleanupResult, ConfirmCleanupDiscard, RepositoryConfig, RepositoryContext, ValidatedBase, Worktree,
@@ -321,7 +321,7 @@ export async function cleanupWorktree(
   await policy.beforeRemove?.();
   let removed: GitResult;
   try {
-    removed = await runGit(primaryRepository, ["worktree", "remove", ...(discard ? ["--force"] : []), "--", path]);
+    removed = await runGit(primaryRepository, [...longPathArgs, "worktree", "remove", ...(discard ? ["--force"] : []), "--", path]);
   } catch {
     throw await removalFailure(primaryRepository, path, branchName, "Git removal did not return a verifiable result.");
   }
