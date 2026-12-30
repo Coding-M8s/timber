@@ -36,9 +36,14 @@ export async function fakeApp(commands: string[] = ["ask"], version = 1) {
     await write(`${id}.reply.json`, { schemaVersion: 1, id, outcome: "answered", ...fields });
   };
   const answer = (text: string, from = "person") => reply({ from, text });
+  /** Leave the note on why the waiting request waits. */
+  const note = async (reason: string) => {
+    const { id } = await request();
+    await write(`${id}.note.json`, { schemaVersion: 1, id, reason });
+  };
   const question = join(root, "question.md");
   await writeFile(question, "Which port?\n");
-  return { root, folder, question, write, start, requests, request, reply, answer,
+  return { root, folder, question, write, start, requests, request, reply, answer, note,
     remove: () => rm(root, { recursive: true, force: true }) };
 }
 

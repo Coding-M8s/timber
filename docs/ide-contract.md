@@ -515,9 +515,10 @@ and Timber prints them:
 | `wait` | `event` | the event as one JSON object |
 | `status` | `status` | the status as one JSON object |
 
-Timber reads the reply, prints it, and only then removes the request and then the
-reply. A reply that cannot be read, including one without its command's fields,
-is removed with its request and the command fails, so the next run asks anew.
+Timber reads the reply, prints it, and only then removes the request, then the
+reply, then any [note](#waiting-notes). A reply that cannot be read, including
+one without its command's fields, is removed with its request and the command
+fails, so the next run asks anew.
 The error says what may already have happened: the app may have accepted a
 `delegate` or `send`, and a `wait` event counts as delivered, so check `status`.
 For `add`, the person may already have decided.
@@ -539,12 +540,45 @@ The app:
   received, unless it named another session, which Timber replaces;
 - writes at most one reply for an `id` and never overwrites one, so the first
   answer wins;
-- stores the reply even when no command is waiting for it.
+- stores the reply even when no command is waiting for it;
+- may leave a [note](#waiting-notes) on a `send` or `delegate` it holds.
 
 Any process of the same user can write in the folder, so a record is a request
 from a session, never proof or authority. Timber puts nothing from its
 environment in a record except the session id. Do not put secrets in a question,
 brief or message.
+
+### Waiting notes
+
+While the app holds a `send` or `delegate` for the person, it may say why in
+`<id>.note.json`, at most 4 KiB, written atomically:
+
+```json
+{ "schemaVersion": 1, "id": "9f1c2a44d8e0b3a17c5f0e6b2d4a8c10", "reason": "it waits for the person to press Send now on the worker's card. This worker is not in the approved plan." }
+```
+
+`id` is the request's. `reason` continues the words `Not accepted yet: `, so it
+starts in lower case, and says what the person must press and then why. It is
+one line: Timber prints control characters, line breaks included, escaped, and
+adds a final period when the reason ends without `.`, `!` or `?`.
+
+A run of `send` or `delegate` that gets no reply in time then prints this on
+standard error and exits 3:
+
+```
+Not accepted yet: it waits for the person to press Send now on the worker's card. This worker is not in the approved plan. Run the same command again to keep waiting.
+```
+
+A note is not a reply: the request stays open and the exit status stays 3.
+Without one Timber prints `Not accepted yet.` as before. It ignores a note that
+it cannot read, that is a link, not a regular file, too large, not UTF-8 or not
+this JSON, whose `id` is another request's, or whose `reason` is blank. No other
+command reads notes.
+
+The app replaces or removes a note when the reason changes, writes none after
+its reply, and removes one whose request is gone. Timber removes the note with
+the reply. An older Timber never reads or removes notes, so one can stay until
+the app removes it or the session ends.
 
 ### Questions
 
@@ -649,7 +683,7 @@ guide (`timber skills get timber`) is one the app must keep accepting.
 | --- | --- |
 | 0 | Done. The reply is on standard output. |
 | 1 | Failed: a bad argument or file, a folder the agent's sandbox blocks or that cannot be used, an unreadable reply, or another run of the command received the answer. |
-| 3 | Nothing yet. Run the same command again. |
+| 3 | Nothing yet. Run the same command again. A [note](#waiting-notes) may say why a `send` or `delegate` waits. |
 | 4 | No app to talk to: outside the app, too old, newer, or not running. |
 | 5 | The app refused. The reason is on stderr. |
 

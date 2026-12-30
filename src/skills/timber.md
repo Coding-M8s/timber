@@ -134,10 +134,12 @@ Files are UTF-8 text, at most 16 KiB, with no secrets. `<worker>` is an issue
 (`GH-12`, `ENG-42`, `linear:ENG-42`) or `worker:<name>`.
 
 On exit 3 there is no reply yet, which may take minutes: run the identical
-command again, with the file unchanged, so nothing is sent twice. Exit 4 means
-there is no app to ask: you are outside the Timber app, or it is too old or not
-running. Go on without it if you can, or tell the person. Exit 5 means the app
-refused: read the reason and do not just repeat the command. If only the
+command again, with the file unchanged, so nothing is sent twice. When `send` or
+`delegate` says why, after `Not accepted yet:`, tell the person that reason,
+with what to press, before you run it again. Tell them again only if it changes.
+Exit 4 means there is no app to ask: you are outside the Timber app, or it is too
+old or not running. Go on without it if you can, or tell the person. Exit 5 means
+the app refused: read the reason and do not just repeat the command. If only the
 orchestrator may do it, ask the person to start the orchestrator, or use `add`.
 
 ### Any session
