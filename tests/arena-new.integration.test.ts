@@ -1,6 +1,6 @@
 import { resolveArenaSource, finalizeArenaSource } from "../src/arena/source";
 import { expect, test } from "bun:test";
-import { readFile, writeFile, stat } from "node:fs/promises";
+import { chmod, readFile, writeFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
@@ -872,5 +872,38 @@ test("a failed link save stops the arena like a failed creation and names the op
     expect(output()).toContain("its issue link was not saved");
     expect(output()).toContain(`timber open --issue 'jira:ABU-3' --no-editor --no-agent -- '${second!.path}'`);
     expect(output()).not.toContain("SECRET");
+  });
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("arena new and resume copy ignored files, and name one that cannot be copied", async () => {
+  const { createArenaNewHandler } = await import("../src/commands/arena-new");
+  const { createArenaResumeHandler } = await import("../src/commands/arena-resume");
+  const { openArenaForResume } = await import("../src/arena/storage");
+  await fixture(async ({ primary, taskFile, services, context, output }) => {
+    const loadConfig = async () => ({ ...config, copyIgnored: [".env"] });
+    const options = { taskFile, participants: ["manual:2"], base: "trunk", agent: false as const };
+    expect(await createArenaNewHandler({ ...services, loadConfig })("copied", options, context)).toBe(0);
+    const repo = await discoverRepository(primary);
+    const attempt = (await readArena(repo, "copied")).manifest.attempts[0]!;
+    expect(await readFile(join(attempt.path, ".env"), "utf8")).toBe("ignored source");
+
+    await chmod(join(primary, ".env"), 0o000);
+    try {
+      expect(await createArenaNewHandler({ ...services, loadConfig })("broken", options, context)).toBe(1);
+      expect(output()).toContain("Could not copy ignored files: .env (EACCES).");
+      expect(output()).toContain("timber arena resume broken");
+      const failed = (await readArena(repo, "broken")).manifest.attempts[0]!;
+      expect([failed.stage, failed.failedStage]).toEqual(["failed", "setup"]);
+
+      const resume = createArenaResumeHandler({ ...services, loadConfig, readArena, openArenaForResume });
+      const before = output().length;
+      expect(await resume("broken", { attempt: failed.label, setup: true, agent: false, editor: false }, context)).toBe(1);
+      expect(output().slice(before)).toContain("Could not copy ignored files: .env (EACCES).");
+      await chmod(join(primary, ".env"), 0o600);
+      expect(await resume("broken", { attempt: failed.label, setup: true, agent: false, editor: false }, context)).toBe(0);
+      expect(await readFile(join(failed.path, ".env"), "utf8")).toBe("ignored source");
+    } finally {
+      await chmod(join(primary, ".env"), 0o600);
+    }
   });
 });

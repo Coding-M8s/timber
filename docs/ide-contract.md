@@ -1316,8 +1316,8 @@ discovery succeeds. Branch on `config.result`:
   TOML is ([named workflows](cli-contract.md#named-worktree-workflows-tim-25)).
   A draft that sets it replaces this scope's workflows whole. A draft that
   omits it keeps the saved workflows unchanged, so app builds that do not know
-  workflows never drop them; this is the one editable key where leaving it out
-  does not remove it. To remove the last workflow, send `workflows: {}`, which
+  workflows never drop them; this and `copy_ignored` are the only editable keys
+  where leaving one out does not remove it. To remove the last workflow, send `workflows: {}`, which
   saves an empty `[workflows]` table that stays in the file; an app that drops
   empty objects when it serializes the draft would delete nothing. In the
   repository scope, `<name>: false` hides one inherited workflow and `workflows: false` hides all
@@ -1333,6 +1333,13 @@ discovery succeeds. Branch on `config.result`:
   Timber releases before this change answer a draft that changes
   `workflows` with `invalid` and `workflows cannot be changed here`, and save
   nothing, so an app can fall back to asking the user to edit the TOML.
+- `copy_ignored` (`{ enabled, files }` or `false`,
+  [copied files](cli-contract.md#copied-ignored-files-380)) is kept like
+  `workflows`: a draft that omits it keeps the saved table, so app builds that
+  do not know it never drop it. Send `copy_ignored: null` to remove it from
+  this scope so it inherits again. A rejected entry is reported as
+  `copy_ignored.files.<index> is invalid`. Older Timber releases answer a draft
+  that sets it with `invalid`.
 - `invalidFields` and `diagnostic` name fields and never repeat a value. With
   any result other than `saved`, the settings file, the Git exclusion file and
   the credential stores are as they were, unless `diagnostic` reports an
@@ -4006,8 +4013,8 @@ type BotWatch = {
 - `workflowDigest` is the lowercase hex SHA-256 of what `.timber.toml` adds
   when the bot runs: the workflow's name, the agent `timber open --agent`
   would fall back to (the workflow's `agent`, else the configured `[agent]`
-  command and arguments), the repository's `[hooks] post_create`, and the
-  workflow's `post_create`. A
+  command and arguments), the repository's `[hooks] post_create`, the
+  workflow's `post_create`, and the `[copy_ignored] files` when copying is on. A
   change to any of them changes it, also for bots that name no workflow,
   since ordinary hooks run for every worktree. It is `""` for an invalid
   entry, for a workflow `.timber.toml` does not define, and when the settings
@@ -4230,7 +4237,7 @@ type BotTakeRecord = {
   key: string;                 // as checked, as in BotIssue; the given text cleaned when it is invalid
   outcome: "taken" | "already-claimed" | "stale-digest" | "failed";
   worktree: { path: string; branch: string } | null; // set on taken, and on failed after the worktree was created
-  setupSkipped: boolean;       // the worktree has setup hooks that take did not run
+  setupSkipped: boolean;       // run `open --setup`: take ran no setup hooks, or could not copy a chosen file
   update: IssueUpdateRecord | null; // the claimed event; null when it writes nothing
   released: boolean;           // take removed its own claim after a failure
   diagnostic: string | null;   // terminal-safe text, not a stable code; null when taken or already-claimed
@@ -4264,7 +4271,8 @@ In order:
    on GitHub both may be added as assignees.
 4. The worktree, as `timber new <issue>` without prompts: the generated
    branch name (shortened to `max_generated_branch_name_length` without
-   asking), the configured base, the saved base, and the issue link. An
+   asking), the configured base, the saved base, the issue link, and the
+   `[copy_ignored]` files. An
    existing branch of that name, locally or on a remote, refuses. When the
    creation fails, take removes its own claim (label off, field cleared, the
    account unassigned) and reports `released: true` when that worked. When the

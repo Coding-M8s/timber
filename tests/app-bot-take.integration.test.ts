@@ -54,6 +54,7 @@ function takeServices(directory: string, fetch: (url: string, init: RequestInit)
     inspectNewBranchCollision, createWorktree, writeBaseAssociation,
     writeIssueLink: (repository, worktree, link) => writeIssueLink(repository, worktree, link),
     machine: () => "test-host",
+    stderr: () => {},
     ...overrides,
   };
 }
@@ -561,5 +562,33 @@ test("take --slack on Jira leaves out the trigger's column and field, and still 
     expect(sent.filter(request => request.method === "PUT").map(request => request.body)).toEqual([{ fields: { customfield_200: { accountId: "me-1" } } }]);
     // A second take sees the worktree and the claim.
     expect(await take(primary, "ENG-5", checked, services, "reviewer", true)).toMatchObject({ outcome: "already-claimed" });
+  });
+});
+
+test("take copies chosen ignored files and needs approval for a changed list", async () => {
+  await withFixture([bug(10), bug(11)], FIXER, async ({ primary, directory, double }) => {
+    const services = takeServices(directory, double.fetch);
+    const unlisted = await check(primary, services);
+    await writeFile(join(primary, ".env"), "SECRET\n");
+    await writeFile(join(primary, ".timber.toml"), `${SETTINGS}[copy_ignored]\nenabled = true\nfiles = [".env"]\n`);
+    expect((await take(primary, "10", unlisted, services)).outcome).toBe("stale-digest");
+    const record = await take(primary, "10", await check(primary, services), services);
+    expect(record.outcome).toBe("taken");
+    expect(await readFile(join(record.worktree!.path, ".env"), "utf8")).toBe("SECRET\n");
+  });
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("take keeps the claim when a file cannot be copied, and asks for open --setup", async () => {
+  await withFixture([bug(10)], FIXER, async ({ primary, directory, double }) => {
+    let diagnostics = "";
+    const services = takeServices(directory, double.fetch, { stderr: text => { diagnostics += text; } });
+    // No setup hooks, so only the failed copy can set setupSkipped.
+    await writeFile(join(primary, ".timber.toml"), `${SETTINGS.replace('["touch hook-ran"]', "[]")}[copy_ignored]\nenabled = true\nfiles = [".env"]\n`);
+    await writeFile(join(primary, ".env"), "SECRET\n", { mode: 0o000 });
+    const record = await take(primary, "10", await check(primary, services), services);
+    expect(record).toMatchObject({ outcome: "taken", released: false, setupSkipped: true });
+    expect(diagnostics).toContain("Could not copy ignored files: .env (EACCES).");
+    expect(diagnostics).toContain("timber open --setup --workflow review");
+    expect(diagnostics).not.toContain("SECRET");
   });
 });

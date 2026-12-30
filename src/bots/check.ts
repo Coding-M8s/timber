@@ -64,7 +64,7 @@ export async function namedBot(repository: RepositoryContext, name: string, slac
 /**
  * SHA-256, in lowercase hex, of what `.timber.toml` adds to a bot when it runs:
  * the workflow's name, the agent it falls back to (the workflow's own, else
- * the configured `[agent]`), the ordinary setup hooks, and the workflow's setup hooks. Throws for a workflow the settings do not define.
+ * the configured `[agent]`), the ordinary setup hooks, the workflow's setup hooks, and the `[copy_ignored]` files when copying is on. Throws for a workflow the settings do not define.
  * A watch bot's digest also covers `files`, from `watchFileDigests`; it throws
  * without them, so no digest that leaves out its scripts can be approved.
  */
@@ -80,7 +80,10 @@ export function botWorkflowDigest(config: RepositoryConfig, settings: Pick<BotSe
   const command = workflow?.agent === false ? false : workflow?.agent ?? config.agent ?? null;
   const agent = command === false || command === null ? command : { command: command.command, args: [...command.args] };
   const text = JSON.stringify({ workflow: name, agent, postCreate: [...(config.hooks?.postCreate ?? [])],
-    workflowPostCreate: [...(workflow?.postCreate ?? [])], ...(settings.watch === undefined ? {} : { files }) });
+    workflowPostCreate: [...(workflow?.postCreate ?? [])],
+    // Left out when off, so approvals made before the setting existed stay valid.
+    ...(config.copyIgnored === undefined ? {} : { copyIgnored: [...config.copyIgnored] }),
+    ...(settings.watch === undefined ? {} : { files }) });
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 

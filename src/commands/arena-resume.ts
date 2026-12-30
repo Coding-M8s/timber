@@ -3,6 +3,7 @@ import type { ArenaResumeServices } from "../arena/services";
 import type { ArenaAttemptRecord, ArenaResumeOptions } from "../arena/types";
 import { FormattedError, safeDisplay } from "../display";
 import { SetupFailure } from "../hooks";
+import { copyIgnoredFiles, CopyIgnoredFailure } from "../copy-ignored";
 import { workflowEditor } from "../workflow";
 import { validateArenaName } from "../arena/participants";
 import { arenaAgentLaunch, assertArenaAttemptResumable } from "../arena/launch";
@@ -68,6 +69,7 @@ export function createArenaResumeHandler(services: ArenaResumeServices) {
       if (options.setup) {
         stage = "setup";
         clearOutcome(); active.stage = "setup-running"; await save();
+        if (config.copyIgnored) await copyIgnoredFiles(repository, await boundary(), config, context.io);
         await services.runSetup(repository, await boundary(), config, context.io);
         active.stage = "ready"; await save();
       }
@@ -99,6 +101,7 @@ export function createArenaResumeHandler(services: ArenaResumeServices) {
       exitCode = 1;
       const detail = !metadataHealthy ? "metadata update failed; inspect private records before retrying"
         : checkingBoundary ? "Git identity, task integrity, or lock validation failed; inspect retained worktree/task/metadata"
+        : error instanceof CopyIgnoredFailure ? error.message.replace(/\.$/u, "")
         : error instanceof SetupFailure ? `post_create step ${error.step} failed (${safeDisplay(error.reason)})`
         : `${stage} startup/execution failed; fix prerequisites or executable/PATH`;
       let failureSaveFailed = false;

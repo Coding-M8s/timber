@@ -234,7 +234,7 @@ for (const section of ["base_branch", "remote", "worktree_dir"] as const) {
 test("guided choices keep editor and agent separate with agent disabled by default", async () => {
   const capture = io();
   const file = await questionnaire(target(), scripted([
-    "code", false, "codex", false, "none", true, "none", "none", "automatic", "automatic", "automatic",
+    "code", false, "codex", false, "none", true, "none", "none", "off", "automatic", "automatic", "automatic",
   ]), capture.io, async () => true);
   expect(file?.editor).toEqual({ command: "code", args: ["--new-window"], enabled: false });
   expect(file?.agent).toEqual({ command: "codex", args: [], enabled: false });
@@ -323,7 +323,7 @@ test("materializing local hooks does not alias machine-default script arrays", a
 
 test("guided advanced setup includes a pre-done script step", async () => {
   const file = await questionnaire(target(), scripted([
-    "none", "none", "none", true, "none", "custom", "printf cleanup", "finish", "automatic", "automatic", "automatic",
+    "none", "none", "none", true, "none", "custom", "printf cleanup", "finish", "off", "automatic", "automatic", "automatic",
   ]), io().io, async () => true);
   expect(file?.hooks).toEqual({ post_create: [], pre_delete: ["printf cleanup"] });
 });
@@ -345,7 +345,7 @@ test("custom commands, hooks, and Jira values round trip with literal quotes and
     "custom", "my editor", '["a\\\"b", "$(touch nope)", ""]',
     false,
     "claude", true, "jira", "https://example.atlassian.net/", true, "00000000-0000-4000-8000-000000000000",
-    true, "custom", "printf 'one'", "add", "echo two", "finish", "none",
+    true, "custom", "printf 'one'", "add", "echo two", "finish", "none", "off",
     "custom", "trunk", "custom", "upstream", "custom", " ../work trees ",
   ]), capture.io, async () => true);
   expect(file?.hooks).toEqual({ post_create: ["printf 'one'", "echo two"] });
@@ -388,7 +388,7 @@ test("repeated repository setup can remove optional overrides and inherit global
     agent: { command: "codex", args: [], enabled: true }, hooks: { post_create: ["global hook"] },
     jira: { site_url: "https://global.atlassian.net" } };
   const file = await questionnaire(destination, scripted([
-    "inherit", "inherit", "inherit", true, "custom", "global hook", "finish", "none", "automatic", "automatic", "automatic",
+    "inherit", "inherit", "inherit", true, "custom", "global hook", "finish", "none", "off", "automatic", "automatic", "automatic",
   ]), io().io, async () => true);
   expect(file).toEqual({ jira: false });
   expect(resolveConfig({ ...destination.scopes, local: { ...destination.file, values: file! } }, "/repo").agent)

@@ -28,6 +28,12 @@ const editorSchema = editorCommandSchema.extend({ enabled: z.boolean().default(f
 /** Extra text appended to the built-in `rebase --resolve` task. */
 export const resolveInstructionsSchema = z.string().trim().min(1).max(4000).refine(value => !value.includes("\0"));
 
+/** A glob relative to the repository root, with forward slashes, that cannot name anything outside it. */
+function isRepositoryPattern(value: string): boolean {
+  if (value.trim() === "" || value.includes("\0") || value.includes("\\") || /^(?:\/|[A-Za-z]:)/u.test(value)) return false;
+  return value.replace(/\/$/u, "").split("/").every(part => !["", ".", "..", ".git"].includes(part.toLowerCase()));
+}
+
 const hookStepsSchema = z.array(z.string().refine(value => value.trim().length > 0 && !value.includes("\0")));
 const workflowSchema = z.strictObject({
   description: z.string().trim().min(1).optional(),
@@ -103,6 +109,10 @@ export const configFileSchema = z.strictObject({
   hooks: z.union([z.literal(false), z.strictObject({
     post_create: hookStepsSchema.default([]),
     pre_delete: hookStepsSchema.optional(),
+  })]).optional(),
+  copy_ignored: z.union([z.literal(false), z.strictObject({
+    enabled: z.boolean().default(false),
+    files: z.array(z.string().refine(isRepositoryPattern)).default([]),
   })]).optional(),
   workflows: z.union([z.literal(false), z.record(workflowNameSchema,
     z.union([z.literal(false), workflowSchema]))]).optional(),
@@ -234,6 +244,7 @@ export function effectiveConfigValues(scopes: ConfigScopes): ConfigFile {
     ...(config.worktree_dir === undefined ? {} : { worktree_dir: config.worktree_dir }),
     ...(config.hooks ? { hooks: config.hooks } : {}),
     ...(globalWorkflows === undefined && localWorkflows === undefined ? {} : { workflows: enabled(mergedWorkflows) }),
+    ...(config.copy_ignored ? { copy_ignored: config.copy_ignored } : {}),
     ...(config.editor ? { editor: config.editor } : {}),
     ...(config.agent ? { agent: config.agent } : {}),
     ...(config.jira ? { jira: config.jira } : {}),
@@ -270,6 +281,7 @@ export function resolveConfig(scopes: ConfigScopes, primaryRoot: string): Reposi
     remote: config.remote ?? null,
     ...(config.delete_review_after_merge === undefined ? {} : { deleteReviewAfterMerge: config.delete_review_after_merge }),
     worktreeDir: config.worktree_dir === undefined ? null : resolve(primaryRoot, config.worktree_dir),
+    ...copiedFiles(config),
     editor: config.editor || null,
     agent: config.agent ? normalizedTopLevelAgent(config.agent) : null,
     ...(config.workflows === undefined ? {} : { workflows }),
@@ -281,6 +293,11 @@ export function resolveConfig(scopes: ConfigScopes, primaryRoot: string): Reposi
     } } : {}),
     ...issueListSettings(config),
   };
+}
+
+/** Absent unless copying is on and lists something. */
+function copiedFiles({ copy_ignored: copy }: ConfigFile): Pick<RepositoryConfig, "copyIgnored"> {
+  return copy && copy.enabled && copy.files.length > 0 ? { copyIgnored: copy.files } : {};
 }
 
 /** Absent when no list setting is configured, so configs without them resolve as before. */

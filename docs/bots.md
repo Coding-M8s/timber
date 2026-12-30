@@ -259,7 +259,8 @@ person fields.
 
 A bot runs only with the file and the `.timber.toml` settings that were
 approved: its workflow's agent (or the configured agent it falls back to) and
-setup hooks, and the repository's own setup hooks. When either changes, the
+setup hooks, the repository's own setup hooks, and the `[copy_ignored]` files
+when copying is on. When any of them changes, the
 bot waits for approval again. A watch bot's approval also covers its
 [listed files](#what-approval-covers).
 

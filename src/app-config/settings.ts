@@ -107,6 +107,7 @@ export async function readAppConfig(scope: AppConfigScope, cwd: string, env: Nod
  * Validates a draft for one scope and carries over the settings this interface does
  * not edit. A draft that omits `workflows` keeps the saved ones, so app builds that
  * predate workflow editing never drop them; one that sets it replaces them whole.
+ * `copy_ignored` is kept the same way, and `null` removes it so it inherits again.
  */
 export function draftConfig(values: Record<string, unknown>, saved: ConfigFile): ConfigFile {
   // A workflow name is free text from the app, so a bad one is reported without repeating it.
@@ -116,12 +117,14 @@ export function draftConfig(values: Record<string, unknown>, saved: ConfigFile):
     && Object.keys(workflows).some(name => name === "__proto__" || !workflowNamePattern.test(name))) {
     throw new AppConfigInvalid(["workflows.<name> is invalid"]);
   }
-  const parsed = configFileSchema.safeParse(values);
+  const { copy_ignored: copied, ...others } = values;
+  const parsed = configFileSchema.safeParse(copied === null ? others : values);
   if (!parsed.success) throw new AppConfigInvalid(configIssueFields(parsed.error.issues));
   const file: ConfigFile = { ...parsed.data };
   const changed = preserved.filter(key => key in file && !isDeepStrictEqual(file[key], saved[key]));
   if (changed.length) throw new AppConfigInvalid(changed.map(key => `${key} cannot be changed here`));
-  const carried = [...preserved, ...(file.workflows === undefined ? ["workflows" as const] : [])];
+  const carried = [...preserved, ...(file.workflows === undefined ? ["workflows" as const] : []),
+    ...(copied === undefined ? ["copy_ignored" as const] : [])];
   // Reparse for the canonical key order, so the rendered file does not depend on the draft's.
   return configFileSchema.parse({ ...file,
     ...Object.fromEntries(carried.flatMap(key => saved[key] === undefined ? [] : [[key, saved[key]]])) });

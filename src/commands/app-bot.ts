@@ -66,6 +66,7 @@ export const defaultBotTakeServices = (cwd: string, env: NodeJS.ProcessEnv = pro
   inspectNewBranchCollision, createWorktree, writeBaseAssociation,
   writeIssueLink: (repository, worktree, link) => writeIssueLink(repository, worktree, link),
   machine: () => hostname(),
+  stderr: text => { process.stderr.write(text); },
 });
 
 export interface AppBotExtras {
