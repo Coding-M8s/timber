@@ -178,6 +178,17 @@ async function deletePreservedBranch(
     }
   }
 
+  await removeBranchRef(repository, branchRef, expectedOid, beforeDelete);
+}
+
+/**
+ * Delete a local branch ref only while it still holds `expectedOid` and no worktree has it
+ * checked out. Proving that its commits may be discarded is the caller's job.
+ */
+export async function removeBranchRef(
+  repository: RepositoryContext, branchRef: string, expectedOid: string, beforeDelete?: () => Promise<void>,
+): Promise<void> {
+  const branchName = branchRef.slice("refs/heads/".length);
   const inventory = await listWorktreeInventory(repository);
   if (inventory.some(tree => tree.branch === branchName)) {
     throw new Error(`Local branch ${branchName} is checked out in another worktree.`);

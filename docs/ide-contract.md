@@ -266,7 +266,7 @@ type BackupDeleteRecord = {
 
 type RecordV1 = {
   schemaVersion: 1;
-  command: "ls" | "new" | "open" | "done" | "rebase" | "merge" | "base" | "publish" | "pr" | "config" | "backup-create" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
+  command: "ls" | "new" | "open" | "done" | "branch-delete" | "rebase" | "merge" | "base" | "publish" | "pr" | "config" | "backup-create" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
   outcome: "succeeded" | "cancelled" | "failed";
   exitCode: number;
   repository: RepositoryIdentity | null;
@@ -287,7 +287,13 @@ type RecordV1 = {
   arenaPick?: ArenaPickReport;  // arena-pick, once a winner was chosen
   setupSkipped?: true;          // new/open: --no-setup skipped configured post_create hooks
   assignment?: AssignmentRecord; // new with --assign or --reassign, once the issue and account were read
-  reviewCleanup?: ReviewCleanupRecord; // done, once the local branch was deleted
+  branchDelete?: {             // branch-delete, once the branch is gone
+    branch: string;
+    commit: string;            // the commit it held
+    preservation: "integrated" | "published" | "contained" | "none";
+    restore: string;           // command that recreates the branch
+  };
+  reviewCleanup?: ReviewCleanupRecord; // done and branch-delete, once the local branch was deleted
 };
 
 type ReviewCleanupRecord = {
@@ -1238,6 +1244,47 @@ object:
 After that confirmation, save the unchanged preview into a private temporary file and invoke `timber __ide-done apply --approval-file <path> --result-file <new-path> -- <same-absolute-path>`. Apply never asks a terminal question. It validates preview expiry, repository, reciprocal target identity, root inode, HEAD/branch, base, options, hooks and changed-file/index content before entering cleanup, and again at cleanup's ordinary discard decision. The native snapshot is checked unconditionally again immediately before Git removal, including after cleanup hooks. When discarding ignored files, approval covers all ignored paths and bytes, including ignored runtime files changed by cleanup hooks; those bytes are deliberately excluded from the changed-file fingerprint, matching ordinary Done semantics. The UI must explicitly describe this scope. Existing post-hook checks and primary, operation, ignored-file and ref protections remain. A changed snapshot is an error requiring an updated preview; it never silently broadens approval or retries. Approval is scoped to one target state, not a general noninteractive force flag.
 
 Result files use the existing v1 mutation envelope with `command: "done"`, the captured pre-deletion worktree, and `materialized: false`. Once the local branch is deleted, `reviewCleanup` reports the [review refs](cli-contract.md#review-refs-and-done-285) deleted and the remote outcome: `deleted-merged-author`, `deleted-requested`, `kept` with its `reason`, `absent`, or `failed`. A review ref left behind, or a remote that refuses the deletion, makes the outcome `failed` with exit 1 after the worktree and branch are already gone; an offline remote, a sign-in it needs, or a pull request that cannot be read keeps the review and succeeds. With `--keep-branch` there is no `reviewCleanup`. Failures may occur after folder removal but before branch removal; consumers must reconcile `ls --json` after every outcome and must never infer current availability from the captured result. Hooks retain normal IO; no prompt parser or automatic terminal answer is involved. Existing interactive `done` behavior is unchanged.
+
+## Delete a branch without a worktree (experimental v1)
+
+`timber __app-branch-delete preview [--delete-review | --keep-review] [--base <ref>] -- <branch>`
+writes one JSON preview to stdout and deletes nothing. It may refresh the selected
+remote base's tracking ref. A branch that
+[`branch delete`](cli-contract.md#delete-a-branch-without-a-worktree-377) refuses
+exits 1 with the reason on stderr.
+
+```ts
+type BranchDeletePreview = {
+  schemaVersion: 1;
+  snapshot: string;            // SHA-256 of what was inspected
+  expiresAt: number;           // Unix milliseconds, ten minutes
+  repository: RepositoryIdentity;
+  branch: { name: string; ref: string; commit: string; subject: string };
+  base: { ref: string; commit: string; source: string } | null;
+  preservation: "integrated" | "published" | "contained" | "none";
+  keptIn: string | null;       // where the commits are kept
+  confirmationRequired: boolean; // preservation === "none"
+  reason: string | null;       // why confirmation is needed
+  unpreservedCommits: { commit: string; subject: string }[]; // at most 200, newest first
+  unpreservedCount: number;
+  options: { base?: string; keepReview?: true; deleteReview?: true };
+  review: { remote: string; ref: string; when: "always" | "merged-author" } | null;
+};
+```
+
+The consumer must show the branch and commit. When `confirmationRequired` is true
+it must show the unpreserved commits and their count, and get an explicit
+confirmation to discard them: applying the preview is that consent. `review`
+means what it does for [`__ide-done preview`](#native-cleanup-approval-experimental-v1),
+with the same duties for the consumer. Commit subjects and `reason` are raw text.
+
+Save the unchanged preview into a private temporary file and invoke
+`timber __app-branch-delete apply --approval-file <path> --result-file <new-path> -- <branch>`.
+Apply asks no question. It inspects again and refuses when the preview expired or
+the branch, base, proof, listed commits, options or repository changed. The result
+uses the v1 mutation envelope with `command: "branch-delete"`, `worktree: null`,
+`materialized: false`, the `branchDelete` object, and `reviewCleanup` as `done`
+reports it. `branchDelete` is present even when review cleanup then fails.
 
 ## Settings for app consumers (experimental v1)
 

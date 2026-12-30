@@ -1,7 +1,6 @@
 import { CleanupCancelled } from "../git/cleanup-discard";
-import { FormattedError, safeDiagnostic } from "../display";
-import type { Authorship, ReviewAuthorshipReader } from "../review/authorship";
-import { assertReviewDeletable, branchBeforeDeletion, remoteReviewPolicy, settleReview } from "../review/cleanup";
+import { FormattedError, safeDiagnostic, shellQuoteForDisplay } from "../display";
+import { assertReviewDeletable, branchBeforeDeletion, noAuthorship, remoteReviewPolicy, settleReview } from "../review/cleanup";
 import type { CommandHandlers, CommandIO, CommandServices } from "../services";
 import type { CleanupOptions, RepositoryConfig, RepositoryContext, Worktree } from "../types";
 
@@ -78,7 +77,8 @@ export function createDoneHandler(
       selected = resolution.value;
     }
     if (selected.kind === "branch") {
-      throw new Error(`Branch ${display(selected.branch.ref)} has no registered worktree to remove. timber done only cleans up existing linked worktrees; no branch was deleted.`);
+      throw new Error(`Branch ${display(selected.branch.ref)} has no registered worktree to remove. timber done only cleans up existing linked worktrees; no branch was deleted.`
+        + (selected.branch.kind === "local" ? ` To delete the branch itself, run timber branch delete -- ${shellQuoteForDisplay(selected.branch.name)}` : ""));
     }
     const worktree = selected.worktree;
     if (worktree.isPrimary) throw new Error(`Cannot clean up the primary worktree at ${display(worktree.path)}.`);
@@ -127,10 +127,6 @@ function refuseReviewDeletion(repository: RepositoryContext, config: RepositoryC
   if (options.keepBranch) throw new Error("Cannot combine --keep-branch and --delete-review; the review is deleted only with its branch.");
   assertReviewDeletable(repository, config, worktree.branch);
 }
-
-/** Without a pull request reader, authorship is unknown, so the review is kept. */
-const noAuthorship: ReviewAuthorshipReader = async (): Promise<Authorship> =>
-  ({ outcome: "failed", reason: "failed", diagnostic: "Pull requests cannot be read here." });
 
 async function reportBackups(
   services: Pick<CommandServices, "retainedBackups">, repository: RepositoryContext, removedWorktreePath: string, io: CommandIO,

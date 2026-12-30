@@ -440,6 +440,22 @@ the observed partial result on stderr, and does not claim completion. Inspect
 the reported Git state before retrying. Remote branches, the primary checkout,
 and unrelated worktrees stay intact.
 
+### Delete a branch without a worktree
+
+Run `timber branch delete <branch>` for a local branch that no worktree has, such
+as one left by `done --keep-branch` or made with plain Git.
+
+It deletes without asking when the branch's work is in the base (also after a
+squash or rebase merge), on its live upstream, or in another local branch or tag.
+Otherwise it lists the commits that would be lost and asks, defaulting to No.
+Without a terminal it refuses. A deleted upstream branch is not enough here. The
+default branch and checked-out branches are always refused.
+
+It prints the commit the branch held and the `git branch` command that restores
+it. Add `--dry-run` to see the verdict first, and `--base <ref>` to check against
+another branch. Review refs are handled as `done` handles them, and the remote
+branch stays. See the [full rules](cli-contract.md#delete-a-branch-without-a-worktree-377).
+
 ### List worktrees
 
 Run `timber ls` (or `bun run dev ls`) from any nested directory in the primary

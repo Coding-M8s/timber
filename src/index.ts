@@ -301,6 +301,15 @@ const handlers: CommandHandlers = {
     ]);
     return createPullRequestHandler({ ...shared, openPullRequest, resolveOpenTarget: resolveRebaseTarget });
   }),
+  branchDelete: lazy(async () => {
+    const [{ createBranchDeleteHandler }, shared, { inspectBranchDeletion, deleteInspectedBranch }, { cleanUpReview },
+      { reviewAuthorship }, { defaultGithubRuntime, defaultAppBitbucketRuntime }, { listBranches }] = await Promise.all([
+      import("./commands/branch-delete"), common(), import("./git/branch-delete"), import("./review/cleanup"),
+      import("./review/authorship"), import("./app-pr/read"), import("./git/branches"),
+    ]);
+    return createBranchDeleteHandler({ ...shared, inspectBranchDeletion, deleteBranch: deleteInspectedBranch, cleanUpReview, listBranches,
+      readReviewAuthorship: reviewAuthorship({ github: defaultGithubRuntime(process.env), bitbucket: defaultAppBitbucketRuntime(process.env) }) });
+  }),
   done: lazy(async () => {
     const [{ createDoneHandler }, shared, { resolveOpenTarget }, { cleanupWorktree }, { retainedBackups }, { cleanUpReview },
       { reviewAuthorship }, { defaultGithubRuntime, defaultAppBitbucketRuntime }, { listBranches }] = await Promise.all([

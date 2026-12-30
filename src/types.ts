@@ -203,6 +203,14 @@ export interface CleanupInspection {
 /** Called only for overridable file/commit refusals, before any cleanup hooks. */
 export type ConfirmCleanupDiscard = (reason: string) => Promise<boolean>;
 
+export interface BranchDeleteOptions {
+  base?: string;
+  /** Show what would happen and delete nothing. */
+  dryRun?: boolean;
+  keepReview?: boolean;
+  deleteReview?: boolean;
+}
+
 export interface CleanupOptions {
   base?: string;
   keepBranch: boolean;

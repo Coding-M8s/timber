@@ -99,6 +99,7 @@ Run these inside the Git repository you want to work on:
 | `timber ls` | List paths, bases, and file status |
 | `timber done my-feature` | Remove a finished worktree and its local branch |
 | `timber done my-feature --base parent-feature` | Override the cleanup merge target |
+| `timber branch delete old-idea` | Delete a branch that has no worktree, after [checking its work is kept](docs/guide.md#delete-a-branch-without-a-worktree) |
 | `timber arena pick search-fix --inspect` | Compare arena attempts without changes |
 | `timber arena pick search-fix` | Keep a winner; archive and remove the rest |
 | `timber update` | Install the latest release; [update notice and opt-outs](docs/guide.md#update-notice-and-timber-update) |

@@ -7,10 +7,10 @@ export class RemoteBaseGone extends Error {}
 
 /** Refresh only the selected cleanup base, without following refs into local branches. */
 export async function refreshCleanupBase(
-  repository: RepositoryContext, base: ValidatedBase | null,
+  repository: RepositoryContext, base: ValidatedBase | null, retained = "the worktree and local branch are retained",
 ): Promise<ValidatedBase | null> {
   if (base?.source === "remote-default" && !base.ref.startsWith("refs/remotes/")) {
-    throw new Error("Cannot refresh the selected remote cleanup base: its default ref resolves to a local branch. Repair the remote default ref and retry; the worktree and branch are retained.");
+    throw new Error(`Cannot refresh the selected remote cleanup base: its default ref resolves to a local branch. Repair the remote default ref and retry; ${retained}.`);
   }
   if (base === null || !base.ref.startsWith("refs/remotes/")) return base;
   const remote = [...repository.remotes].sort((a, b) => b.name.length - a.name.length)
@@ -25,7 +25,7 @@ export async function refreshCleanupBase(
       GIT_ASKPASS: "false", SSH_ASKPASS: "false", GCM_INTERACTIVE: "Never",
     },
   });
-  const failure = "Could not refresh the selected remote cleanup base. Check branch existence, authentication and network access, then retry. No cached fallback was used; the worktree and local branch are retained.";
+  const failure = `Could not refresh the selected remote cleanup base. Check branch existence, authentication and network access, then retry. No cached fallback was used; ${retained}.`;
   try {
     const checked = await run(["check-ref-format", remoteRef]);
     const symbolic = await run(["symbolic-ref", "--quiet", base.ref]);

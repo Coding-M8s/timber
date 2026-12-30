@@ -256,6 +256,9 @@ The result file must not exist yet: use a new name for each run. Read
 - `timber done <branch>`: remove a worktree and its local branch. Only when the
   person asks. It also deletes the branch's shared review when the person's own
   pull request merged; `--keep-review` keeps it.
+- `timber branch delete <branch>`: delete a local branch that has no worktree.
+  Only when the person asks. It refuses without a terminal when commits would be
+  lost; do not work around that with `git branch -D`.
 
 ## Errors
 

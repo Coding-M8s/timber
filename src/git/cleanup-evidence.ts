@@ -107,7 +107,7 @@ async function commitBaseKept(cwd: string, commit: string, branchRef: string | n
   return result.stdout.split("\n").some(ref => ref !== "" && ref !== branchRef && !ref.endsWith("/HEAD"));
 }
 
-async function ancestry(
+export async function ancestry(
   cwd: string, head: string, base: ValidatedBase | null, branchRef: string | null,
 ): Promise<AncestryState> {
   if (!base) return unknownAncestry(UNKNOWN_BASE);

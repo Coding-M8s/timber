@@ -115,6 +115,7 @@ remove the line and open a new terminal.
   path, excluding the primary checkout. Detached worktrees use paths. Where
   several worktrees share a branch, only their absolute paths are suggested.
   Local branch names that look like remote selectors also use absolute paths.
+- `timber branch delete <Tab>` lists local branches that no worktree has.
 - `timber open <Tab>` lists registered worktrees, local branches, and cached
   remote branches. Remote selectors include the remote name, such as
   `origin/feature`. Remote symbolic HEAD entries are omitted.

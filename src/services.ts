@@ -4,7 +4,7 @@ import type { MachineReporter } from "./machine";
 import type { ArenaNewOptions, ArenaResumeOptions, ArenaPickOptions } from "./arena/types";
 import type {
   EditorConfig,
-  AgentCommand, AgentResult, ExecutableCommand, Branch, CleanupInspection, CleanupOptions, CleanupPolicy, CleanupResult, ConfirmCleanupDiscard, CreateWorktreeRequest,
+  AgentCommand, AgentResult, ExecutableCommand, Branch, BranchDeleteOptions, CleanupInspection, CleanupOptions, CleanupPolicy, CleanupResult, ConfirmCleanupDiscard, CreateWorktreeRequest,
   EditorResult, JiraConfig, JiraTicket, TrackerUser, OpenTarget, RepositoryConfig, RepositoryContext, Resolution,
   ResolveOpenTargetOptions, ValidatedBase, Worktree,
 } from "./types";
@@ -258,4 +258,6 @@ export interface CommandHandlers {
   open(input: string, options: OpenOptions, context: CommandContext): Promise<void | number>;
   list(context: CommandContext): Promise<void>;
   done(input: string, options: CleanupOptions, context: CommandContext): Promise<void>;
+  /** Optional for existing embedders; production entry point wires deleting a branch without a worktree. */
+  branchDelete?(name: string, options: BranchDeleteOptions, context: CommandContext): Promise<void>;
 }

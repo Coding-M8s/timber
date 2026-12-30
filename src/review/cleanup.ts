@@ -1,7 +1,7 @@
 import { safeDiagnostic } from "../display";
 import type { CommandIO } from "../services";
 import type { Branch, CleanupOptions, CleanupResult, RepositoryConfig, RepositoryContext } from "../types";
-import type { ReviewAuthorshipReader, ReviewPullRequest } from "./authorship";
+import type { Authorship, ReviewAuthorshipReader, ReviewPullRequest } from "./authorship";
 import { reviewRemote } from "./service";
 import { fetchedRef, ReviewGit, ReviewNetworkFailure, ReviewPushRefused, reviewRef } from "./store";
 
@@ -10,6 +10,10 @@ type ReviewKeepReason =
   | "not-author" | "not-merged" | "different-commit" | "no-pull-request"
   | "offline" | "sign-in-needed" | "not-github" | "lookup-failed"
   | "keep-review" | "setting";
+
+/** Without a pull request reader, authorship is unknown, so the review is kept. */
+export const noAuthorship: ReviewAuthorshipReader = async (): Promise<Authorship> =>
+  ({ outcome: "failed", reason: "failed", diagnostic: "Pull requests cannot be read here." });
 
 /** What happens to the review on the remote when its branch is deleted. */
 export type RemoteReviewPolicy =
@@ -73,7 +77,7 @@ export async function branchBeforeDeletion(
  * `delete_review_after_merge = false`, else the merged-author default.
  */
 export function remoteReviewPolicy(
-  options: CleanupOptions, config: RepositoryConfig, read: ReviewAuthorshipReader, local: Branch | null, tip: string | null,
+  options: Pick<CleanupOptions, "deleteReview" | "keepReview">, config: RepositoryConfig, read: ReviewAuthorshipReader, local: Branch | null, tip: string | null,
 ): RemoteReviewPolicy {
   if (options.deleteReview) return { kind: "delete" };
   if (options.keepReview) return { kind: "keep", reason: "keep-review" };
@@ -239,7 +243,9 @@ export async function cleanUpReview(
  * fail with once the caller has finished its output, if any.
  */
 export async function settleReview(
-  repository: RepositoryContext, config: RepositoryConfig, result: CleanupResult, policy: RemoteReviewPolicy, io: CommandIO,
+  repository: RepositoryContext, config: RepositoryConfig,
+  result: Pick<CleanupResult, "deletedLocalBranch" | "retainedLocalBranch"> & Partial<Pick<CleanupResult, "removedWorktreePath">>,
+  policy: RemoteReviewPolicy, io: CommandIO,
   record: (report: ReviewCleanupReport) => void = () => {},
   clean: typeof cleanUpReview = cleanUpReview,
 ): Promise<string | null> {
@@ -250,7 +256,7 @@ export async function settleReview(
   }
   const report = await clean(repository, config, result.deletedLocalBranch, policy, line => io.stdout(line + "\n"));
   record(report);
-  const described = describeReviewCleanup(report);
+  const described = describeReviewCleanup(report, result.removedWorktreePath !== undefined);
   if (described.lines.length) io.stdout(described.lines.join("\n") + "\n");
   return described.error;
 }
@@ -307,7 +313,7 @@ function remoteLine(remote: RemoteReport, branch: string): { line: string; probl
 }
 
 /** Terminal lines for a report, and the error to exit with when a ref was left behind. */
-function describeReviewCleanup(report: ReviewCleanupReport): { lines: string[]; error: string | null } {
+function describeReviewCleanup(report: ReviewCleanupReport, removedWorktree: boolean): { lines: string[]; error: string | null } {
   const lines = report.deletedRefs.map(({ ref, commit }) => `Deleted local review ref ${ref} (was ${commit})`);
   const problems = report.retainedRefs.map(({ ref, diagnostic }) =>
     `Could not delete local review ref ${ref}: ${sentence(diagnostic)} Delete it with git update-ref -d ${ref}`);
@@ -318,6 +324,6 @@ function describeReviewCleanup(report: ReviewCleanupReport): { lines: string[]; 
   return {
     lines,
     error: problems.length === 0 ? null
-      : `The worktree and local branch ${report.branch} were removed, but review refs were left behind.\n${problems.join("\n")}`,
+      : `${removedWorktree ? `The worktree and local branch ${report.branch} were` : `The local branch ${report.branch} was`} removed, but review refs were left behind.\n${problems.join("\n")}`,
   };
 }
