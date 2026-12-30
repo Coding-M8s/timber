@@ -99,6 +99,7 @@ test("real terminal setup accepts defaults, saves excluded local TOML, and prese
       expect(result.output).toContain(path);
       expect(await Bun.file(path).exists()).toBe(true);
     }
+    expect(result.output).toContain("timber shell-init fish | source");
     expect(result.output).toContain("Timber setup");
     expect(result.output).toContain("Settings -");
     expect(result.output).not.toContain("Summary -");

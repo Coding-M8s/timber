@@ -321,6 +321,7 @@ export function createNewHandler(services: NewServices): CommandHandlers["new"] 
     if (editorOwnsTerminals(editorConfig.editor)) {
       if (!services.launchEditorTerminals) throw new Error("Editor terminal integration is unavailable; workspace retained.");
       reportSkippedSetup(hasSetup, options.setup === false, worktree.path, options.workflow, context);
+      context.enter?.(worktree.path);
       await services.launchEditorTerminals({ repository, worktree, config: editorConfig, agent: agentCommand, setup: options.setup !== false,
         ...(options.workflow === undefined ? {} : { workflowName: options.workflow }),
         ...(workflow === null ? {} : { workflowScripts: workflow.postCreate }) }, context.io);
@@ -345,6 +346,7 @@ export function createNewHandler(services: NewServices): CommandHandlers["new"] 
     if (context.appHandoff) {
       return handOffToApp(context.appHandoff, "new", repository, worktree, agentCommand !== null, setupInApp, context.io);
     }
+    context.enter?.(worktree.path);
     if (agentCommand === null) return;
     return reportAgentResult(await services.launchAgent(worktree, agentCommand), worktree, context.io, options.workflow);
   };

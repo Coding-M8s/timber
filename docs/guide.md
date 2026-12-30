@@ -297,6 +297,9 @@ configuration checks.
 
 ### Open a branch or worktree
 
+To have `open` and `new` leave your terminal in the worktree, load the
+[shell function](shell-init.md) once.
+
 `timber open <input>` opens a registered worktree when the input identifies one.
 Otherwise it resolves an exact local branch, then an exact remote branch, and
 then a unique ticket prefix at a delimiter boundary such as `TIM-42-...` or
@@ -630,7 +633,7 @@ It removes only the running standalone executable, never a Bun source or
 files owned by another user and paths inside a Git directory. Unknown files in
 Timber's directories are listed and never deleted. Repositories, worktrees,
 branches, `.timber.toml` and `<git common dir>/timber/` are never touched.
-Remove any completion lines you added to `.bashrc`, `.zshrc`, fish config
+Remove any completion or `shell-init` lines you added to `.bashrc`, `.zshrc`, fish config
 or a PowerShell profile yourself.
 
 ### Manual removal
@@ -654,7 +657,7 @@ running `.exe` cannot delete itself. Defaults shown; `XDG_CONFIG_HOME`,
 | Repository metadata | `<git common dir>/timber/` and `timber-setup.lock` (optional) | same |
 | Worktrees and branches | `timber done`, or `git worktree remove` | same |
 | Completion files | `completion.bash`, `_timber` and `completion.fish` in `~/.local/share/timber/` | not written |
-| Completion lines | user-added lines in shell startup files | PowerShell profile, if added |
+| Completion and `shell-init` lines | user-added lines in shell startup files | PowerShell profile, if added |
 
 ## Tab completion
 

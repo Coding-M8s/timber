@@ -132,6 +132,8 @@ its branch; commit or preserve any work you want to keep first. See the
 [CLI contract](cli-contract.md) for cleanup rules.
 
 For Tab completion in PowerShell, see [shell completion](completion.md#powershell).
+To have `open` and `new` move your terminal into the worktree, see
+[the shell function](shell-init.md).
 
 ## Configuration and tools
 

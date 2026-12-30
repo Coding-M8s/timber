@@ -2846,7 +2846,7 @@ timber uninstall --yes              # confirm without a prompt
 - Repositories, worktrees, branches, `.timber.toml` and `<git common dir>/timber/`
   are never touched. One output line says so.
 - After removal Timber warns on stderr when another `timber` is still on `PATH`
-  and reminds the user to remove shell completion lines they added. Shell
+  and reminds the user to remove shell completion and `shell-init` lines they added. Shell
   startup files are never edited. Credential contents are never printed. No
   update notice or background update check runs after `uninstall`.
 
@@ -3022,6 +3022,39 @@ It declines when `timber` is a batch file and a typed word contains `"` or `%`.
 `timber setup` writes no PowerShell completion file, because PowerShell has no
 autoload folder and a file would still need a profile line. See [shell completion](completion.md) for activation,
 this Fish limitation, and the actually verified shell environments.
+
+## Terminal folder after `open` and `new` (#378)
+
+`timber shell-init <bash|zsh|fish|powershell>` prints a `timber` function to load from
+a startup file, which Timber never edits. Like `completion`, it bypasses installation
+guidance, first-use state writes, update traffic and interactive selection, and an
+unsupported shell is an error naming every supported command. `timber setup` prints the
+line for each shell after a successful save (PowerShell only on Windows).
+
+For `new` and `open` only, the function sets `TIMBER_SHELL_DIRECTORY_FILE` to a new, empty,
+private temporary file for that one process. Every other command passes straight
+through. Timber reads the variable and removes it from its environment before starting
+any process, so hooks, editors, agents and Git never inherit it. A value that is not an
+absolute path means the function is loaded but wants no path.
+
+Timber writes the worktree's absolute path, UTF-8 with no newline, as its last step and
+only when the command exits 0 and the terminal should end there: an existing or created
+worktree, including one opened in Orca or VS Code terminals, and an `open` whose editor
+failed to start. It writes nothing on failure, a nonzero agent exit, cancellation, a
+handoff to the Timber app, or with `--result-file`. It writes only to an existing,
+empty, regular file of the current user and never follows a symlink there. Otherwise it
+warns on stderr and keeps the exit status.
+
+The function moves only when the exit status is 0 and the file is not empty, deletes the
+file, and returns Timber's exit status. In PowerShell that is `$LASTEXITCODE`; `$?`, which
+`&&` and `||` read, is set too on a best-effort basis, since PowerShell has no public way
+for a function to do so. Timber keeps the terminal, so prompts and agents work as without the
+function. Bash, Zsh and Fish define it only in interactive shells, and PowerShell ignores
+the path when a script file is among the callers.
+
+Without the variable, a successful `new` or `open` in an interactive terminal prints on
+stderr how to load the function, unless the terminal is already inside the worktree or
+the worktree was handed to the app. See [shell-init](shell-init.md).
 
 ## Arena creation (post-1.0, TIM-20)
 

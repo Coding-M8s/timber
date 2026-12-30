@@ -132,7 +132,7 @@ export async function completionCandidates(program: Command, request: Completion
   }
   if (operands > 0) return [];
   if (command.parent?.name() === "branch") return filtered(await repositoryCandidates(cwd, "branch"), prefix);
-  if (command.name() === "completion") return filtered(completionShells, prefix);
+  if (command.name() === "completion" || command.name() === "shell-init") return filtered(completionShells, prefix);
   if (command.name() === "help") return filtered(commands.map(command => command.name()), prefix);
   if (command.name() === "create" && command.parent?.name() === "backup") return filtered(await repositoryCandidates(cwd, "rebase"), prefix);
   if (command.parent?.name() === "backup") return [];

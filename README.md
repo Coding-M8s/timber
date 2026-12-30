@@ -112,8 +112,10 @@ Run these inside the Git repository you want to work on:
 | `timber update` | Install the latest release; [update notice and opt-outs](docs/guide.md#update-notice-and-timber-update) |
 
 New folders normally live at `../<repository-name>-worktrees/<branch-slug>`.
-Timber prints the absolute path; `cd` there yourself. Existing worktrees skip
-setup scripts unless you pass `open --setup`.
+Timber prints the absolute path. To have `open` and `new` also move your terminal
+there, add one line to your shell's startup file, such as
+`eval "$(timber shell-init bash)"` in `~/.bashrc`; see [every shell](docs/shell-init.md).
+Existing worktrees skip setup scripts unless you pass `open --setup`.
 
 ## Cleanup
 
@@ -139,6 +141,7 @@ Use `timber <command> --help` for flags. To remove Timber, see [Remove Timber](d
 - [Multiple credentials](docs/credentials.md): several Linear keys or Jira logins, selected per repository
 - [Arena](docs/guide.md#arena-multiple-isolated-attempts): create, resume, compare, and pick isolated attempts
 - [Bot files](docs/bots.md): `.timber/bots/*.md` settings and templates for the Timber app's bots
+- [Move the terminal into the worktree](docs/shell-init.md): Bash, Zsh, Fish, and PowerShell
 - [Shell completion](docs/completion.md): Bash, Zsh, Fish, and PowerShell
 - [Editor terminals (Orca and VS Code)](docs/editor-terminals.md)
 - [Building and releasing](docs/releases.md)
