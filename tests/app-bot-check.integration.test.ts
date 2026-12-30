@@ -121,8 +121,10 @@ test("nothing claimable is none; bad input and bots fail before any request", as
     const before = double.sent.length;
     await writeBot(primary, "broken", "---\nlevel: start\n---\n");
     await writeBot(primary, "asker", "---\nslack:\n  mode: answer\n  callers: [U012ABCDE]\n---\nAnswer questions.\n");
+    await writeBot(primary, "watcher-bot", "---\nslack:\n  mode: watch\nwatch:\n  timezone: UTC\n  files: [check.ts]\n  jobs:\n    hourly: { cron: \"0 * * * *\", run: [date], post: [owner] }\n---\n");
     for (const [name, skip, text] of [
       ["asker", [], "asker is an answer bot; it answers in Slack and has no trigger."],
+      ["watcher-bot", [], "watcher-bot is a watch bot; it runs on a schedule and takes no issue."],
       ["missing", [], "No bot file .timber/bots/missing.md."],
       ["broken", [], "The bot file is invalid: trigger is required"],
       ["../x", [], "A bot name uses only"],

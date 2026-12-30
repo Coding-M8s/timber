@@ -49,7 +49,7 @@ timber __app-arena tools
 timber __app-arena models '<tool>'
 timber __app-arena list
 timber __app-arena launch '<arena>' --attempt '<label>'
-timber __app-bot list [--with-answer-bots]
+timber __app-bot list [--with-answer-bots] [--with-watch-bots]
 timber __app-bot new -- '<template>' '<name>'
 timber __app-bot verify -- '<name>' '/absolute/worktree path'
 timber __app-bot check --skip '<key>' -- '<name>'
@@ -3848,8 +3848,8 @@ that writes the tracker or creates a branch and worktree.
 
 ### Listing bots
 
-`timber __app-bot list [--with-answer-bots]` prints one `BotListRecord` plus
-newline to stdout. It exits 0 when the bots folder could be read, including
+`timber __app-bot list [--with-answer-bots] [--with-watch-bots]` prints one
+`BotListRecord` plus newline to stdout. It exits 0 when the bots folder could be read, including
 when some bot files are invalid, and 1 only when the outcome is `failed`; the
 record is printed in both cases. It writes nothing.
 
@@ -3860,11 +3860,15 @@ listed. A Timber older than the flag fails with `error: unknown option
 '--with-answer-bots'` on stderr; read `features` from a plain `list` first and
 pass the flag only when it names `slack`.
 
+`--with-watch-bots` does the same for valid watch bots (`slack.mode` `watch`),
+which also have `level: null` and `trigger: null` and are left out without it.
+The two flags can be combined. Pass it only when `features` names `watch`.
+
 ```ts
 type BotListRecord = {
   schemaVersion: 1;
   outcome: "found" | "failed"; // failed: no repository, or .timber/bots could not be read
-  features: string[];          // bot file features this Timber reads, also when failed: "slack"; ignore unknown names; absent before slack
+  features: string[];          // bot file features this Timber reads, also when failed: "slack", "watch"; ignore unknown names; absent before slack
   bots: BotEntry[];            // sorted by name; empty when failed or when there is no folder
   diagnostic: string | null;   // terminal-safe text, not a stable code; non-null only when failed
 };
@@ -3875,13 +3879,13 @@ type BotEntry =
 
 type BotSettings = {
   name: string;                            // the file name without .md
-  level: "notify" | "stage" | "start" | "pr" | null; // null only for an answer bot
+  level: "notify" | "stage" | "start" | "pr" | null; // null only for an answer or watch bot
   trigger: {
     label: string | null;
     status: string | null;                 // the file's trigger.column
     personField: { name: string } | null;  // the file's trigger.field; its value is always me
-  } | null;                                // label or status, or both, is non-null; null only for an answer bot
-  claim: { kind: "assignee" } | { kind: "label"; label: string } | { kind: "field"; field: string } | { kind: "none" }; // none for an answer bot
+  } | null;                                // label or status, or both, is non-null; null only for an answer or watch bot
+  claim: { kind: "assignee" } | { kind: "label"; label: string } | { kind: "field"; field: string } | { kind: "none" }; // none for an answer or watch bot
   agent: string | null;                    // null: the default agent rule
   workflow: string | null;
   cap: number;                             // 1 to 10, default 2
@@ -3894,16 +3898,33 @@ type BotSettings = {
     comment: string | null;                // the file's comment.<event>
   }>;                                      // all three events are always present
   slack: BotSlack | null;                  // the file's slack block; null when it has none
+  watch?: BotWatch;                        // only on a watch bot; the key is absent on every other
   instructions: string;                    // the body, without leading blank lines or trailing white space
 };
 
 type BotSlack = {
-  mode: "issue" | "answer";
+  mode: "issue" | "answer" | "watch";
   app: string | null;                      // the Slack app's ID (A...); null until Connect Slack writes it
   owner: string | null;                    // the owner's member ID (U... or W...); null until Connect Slack writes it
   channels: string[] | null;               // channel IDs (C... or G...); null: any channel the bot is in
-  direct: boolean;                         // takes direct messages; default true
-  callers: string[];                       // 1 to 50 member IDs (U... or W...) and bot IDs (B...)
+  direct: boolean;                         // takes direct messages; default true; false for a watch bot
+  callers: string[];                       // 1 to 50 member IDs (U... or W...) and bot IDs (B...); [] for a watch bot
+};
+
+type BotWatch = {
+  timezone: string;                        // an IANA name, as written
+  files: string[];                         // 1 to 20 paths relative to the primary checkout, with /
+  jobs: Record<string, {                   // 1 to 10, by job name
+    cron: string;                          // as written, ends trimmed
+    minutes: number[];                     // 0 to 59, sorted; likewise the four below
+    hours: number[];                       // 0 to 23
+    days: number[];                        // 1 to 31
+    months: number[];                      // 1 to 12
+    weekdays: number[];                    // 0 to 6, Sunday 0
+    run: string[];                         // the executable and its arguments
+    agent: boolean;                        // give the output to a read-only agent; default false
+    post: ("channel" | "owner")[];         // one or both
+  }>;
 };
 ```
 
@@ -3913,6 +3934,15 @@ type BotSlack = {
   their defaults, and its events write nothing; only `agent`, `slack`, and
   `instructions` come from the file. `check`, `take`, and `verify` refuse it. An `issue`
   bot has every setting of an ordinary bot and its level is never `notify`.
+- A watch bot (`slack.mode` `watch`) runs scheduled jobs; see
+  [watch bots](bots.md#watch-bots). Like an answer bot, only `agent`, `slack`,
+  `watch`, and `instructions` come from its file, and `check`, `take`, and
+  `verify` refuse it. Timber runs nothing from `watch`; the app runs each job
+  from the primary checkout, with `run` as an argument list, never through a
+  shell. A time matches a job, in `timezone`, when its minute, hour, day,
+  month, and weekday are each in the job's lists. A watch entry can turn
+  invalid while its `digest` stays the same: when a file that a `run` argument
+  names appears in the checkout and `watch.files` does not list it.
 - Slack IDs are a prefix letter and 8 to 11 uppercase letters or digits. The
   `slack` block is part of the file, so `digest` covers it.
 
@@ -3927,8 +3957,12 @@ type BotSlack = {
   change to any of them changes it, also for bots that name no workflow,
   since ordinary hooks run for every worktree. It is `""` for an invalid
   entry, for a workflow `.timber.toml` does not define, and when the settings
-  cannot be read. Treat both digests as opaque: approve the pair, and pass
-  both to `take`, which refuses when either no longer matches.
+  cannot be read. For a watch bot it also covers the path and bytes of each
+  file in `watch.files`, and is `""` when one is missing, over 1 MiB, not a
+  regular file, or reached through a symbolic link. Never run a watch bot's job
+  on an approval whose pair no longer matches. Treat both digests as opaque:
+  approve the pair, and pass both to `take`, which refuses when either no
+  longer matches.
 - An entry with `error` is invalid and must never run; show the error. It is
   terminal-safe text, not a stable code, and never quotes the file's YAML, but
   it may name a key, field, or placeholder from it, cut short. `name` of an

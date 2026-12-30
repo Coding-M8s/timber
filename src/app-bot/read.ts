@@ -7,6 +7,7 @@ import { BOT_FILE_LIMIT, BotDirectoryError, botsDirectory, botsDirectoryExists, 
 import { botWorkflowDigest } from "../bots/check";
 import { BOT_TEMPLATES, botTemplateText, isBotTemplate } from "../bots/templates";
 import { cleanLine } from "../bots/text";
+import { watchFileDigests } from "../bots/watch-files";
 import type { RepositoryConfig, RepositoryContext } from "../types";
 
 export interface AppBotServices {
@@ -19,11 +20,13 @@ export interface AppBotServices {
 export type AppBotEntry = LoadedBot & { workflowDigest: string };
 
 /** Bot file features this Timber reads, so an app can tell what it supports. */
-const BOT_FEATURES = ["slack"] as const;
+const BOT_FEATURES = ["slack", "watch"] as const;
 
 interface AppBotListOptions {
   /** List answer bots, which have no trigger or level; left out by default for readers that require both. */
   withAnswerBots?: boolean;
+  /** List watch bots, left out by default for the same reason. */
+  withWatchBots?: boolean;
 }
 
 export interface AppBotListRecord {
@@ -46,7 +49,17 @@ export interface AppBotNewRecord {
 const message = (error: unknown, fallback: string) =>
   safeDiagnostic(error instanceof BotDirectoryError ? error.message : fallback);
 
-/** Every bot file in the primary checkout with its settings or its error, answer bots only when asked. Read-only. */
+/** A bot's workflow digest, or "" when something it covers cannot be read. */
+async function workflowDigestOf(repository: RepositoryContext, config: RepositoryConfig, bot: LoadedBot): Promise<string> {
+  if (bot.settings === null) return "";
+  const watch = bot.settings.watch;
+  try {
+    const files = watch === undefined ? undefined : await watchFileDigests(repository.primaryWorktreeRoot, watch.files);
+    return botWorkflowDigest(config, bot.settings, files);
+  } catch { return ""; }
+}
+
+/** Every bot file in the primary checkout with its settings or its error, answer and watch bots only when asked. Read-only. */
 export async function readAppBotList(cwd: string, services: AppBotServices, options: AppBotListOptions = {}): Promise<AppBotListRecord> {
   const record: AppBotListRecord = { schemaVersion: 1, outcome: "found", features: [...BOT_FEATURES], bots: [], diagnostic: null };
   let repository: RepositoryContext;
@@ -54,20 +67,19 @@ export async function readAppBotList(cwd: string, services: AppBotServices, opti
   catch (error) { return { ...record, outcome: "failed", diagnostic: safeDiagnostic(error instanceof Error ? error.message : "Cannot read the repository.") }; }
   let bots: LoadedBot[];
   try {
-    bots = (await loadBots(repository)).filter(bot => options.withAnswerBots === true || bot.settings?.slack?.mode !== "answer");
+    const listed = { answer: options.withAnswerBots === true, watch: options.withWatchBots === true };
+    bots = (await loadBots(repository)).filter(bot => {
+      const mode = bot.settings?.slack?.mode;
+      return mode === undefined || mode === "issue" || listed[mode];
+    });
   } catch (error) {
     return { ...record, outcome: "failed", diagnostic: message(error, "Cannot read .timber/bots in the primary checkout.") };
   }
   // Settings that cannot be read leave every workflow digest "", so check and take fail with the reason; the list still lists.
   const config = bots.some(bot => bot.settings !== null) && services.loadConfig !== undefined
     ? await services.loadConfig(repository).catch(() => null) : null;
-  record.bots = bots.map(bot => {
-    let workflowDigest = "";
-    if (bot.settings !== null && config !== null) {
-      try { workflowDigest = botWorkflowDigest(config, bot.settings); } catch { workflowDigest = ""; }
-    }
-    return { ...bot, workflowDigest };
-  });
+  // One bot at a time, so the listed files of many watch bots are never all in memory.
+  for (const bot of bots) record.bots.push({ ...bot, workflowDigest: config === null ? "" : await workflowDigestOf(repository, config, bot) });
   return record;
 }
 

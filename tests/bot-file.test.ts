@@ -3,6 +3,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BOT_PLACEHOLDERS, botNameError, parseBotFile, type BotSettings } from "../src/bots/file";
 import { loadBotFile } from "../src/bots/load";
+import { botWorkflowDigest } from "../src/bots/check";
+import type { RepositoryConfig } from "../src/types";
 import { discoverRepository } from "../src/git/repository";
 import { withRepository } from "./helpers/git";
 import { BOT_TEMPLATES, botTemplateText } from "../src/bots/templates";
@@ -240,7 +242,7 @@ test("an unknown placeholder error is cut short", () => {
 
 test("a top-level unknown key names the settings in plain words", () => {
   expect(error("level: start\ntrigger:\n  label: x\nlevle: pr")).toBe(
-    'Unknown key "levle" in the settings. Use level, trigger, claim, agent, workflow, cap, every, draft, tracker, columns, fields, comment, slack.');
+    'Unknown key "levle" in the settings. Use level, trigger, claim, agent, workflow, cap, every, draft, tracker, columns, fields, comment, slack, watch.');
 });
 
 const SLACK = [
@@ -265,8 +267,8 @@ test("a full slack block parses, with direct defaulting to true", () => {
 test("app, owner, channels, and direct are optional; mode and callers are not", () => {
   expect(settings(TRIGGERED + "slack:\n  mode: issue\n  callers: [W0123456789A]").slack)
     .toEqual({ mode: "issue", app: null, owner: null, channels: null, direct: true, callers: ["W0123456789A"] });
-  expect(error(TRIGGERED + "slack:\n  callers: [U012ABCDE]")).toBe("slack.mode is required: issue, answer.");
-  expect(error(TRIGGERED + "slack:\n  mode: chat\n  callers: [U012ABCDE]")).toBe("slack.mode must be one of issue, answer.");
+  expect(error(TRIGGERED + "slack:\n  callers: [U012ABCDE]")).toBe("slack.mode is required: issue, answer, watch.");
+  expect(error(TRIGGERED + "slack:\n  mode: chat\n  callers: [U012ABCDE]")).toBe("slack.mode must be one of issue, answer, watch.");
   expect(error(TRIGGERED + "slack:\n  mode: issue")).toContain("slack.callers is required");
 });
 
@@ -332,4 +334,128 @@ test("changing only slack.callers changes the digest", async () => {
     expect(after.settings?.slack?.callers).toEqual(["U012ABCDE", "B034FGHIK"]);
     expect(after.digest).not.toBe(before.digest);
   });
+});
+
+const WATCH = `agent: Claude Code          # optional; the default agent otherwise
+slack:
+  mode: watch
+  channels: [C0123SECR]     # where jobs post
+watch:
+  timezone: America/New_York
+  files: [.timber/watch/vulnerabilities.ts]
+  jobs:
+    early-warning:
+      cron: "*/15 8-19 * * 1-5"
+      run: [bun, .timber/watch/vulnerabilities.ts, early-warning]
+      post: [channel, owner]
+    hourly:
+      cron: "0 * * * *"
+      run: [bun, .timber/watch/vulnerabilities.ts, hourly]
+      agent: true
+      post: [owner]`;
+const WATCH_BODY = "Keep only posts that point to a real vulnerability.\n";
+const span = (from: number, to: number, by = 1) => Array.from({ length: Math.floor((to - from) / by) + 1 }, (_, index) => from + index * by);
+/** The example with one part replaced; fails the test when the part is not there. */
+function watch(part = "", replacement = ""): string {
+  expect(WATCH).toContain(part);
+  return WATCH.replace(part, replacement);
+}
+
+test("the watch example parses, with its cron fields expanded", () => {
+  const every = { days: span(1, 31), months: span(1, 12) };
+  expect(settings(WATCH, WATCH_BODY)).toEqual({
+    name: "demo", level: null, trigger: null, claim: { kind: "none" }, agent: "Claude Code", workflow: null,
+    cap: 2, everyMs: 300_000, draft: true, tracker: null,
+    events: {
+      claimed: { status: null, fields: {}, comment: null },
+      pr: { status: null, fields: {}, comment: null },
+      done: { status: null, fields: {}, comment: null },
+    },
+    slack: { mode: "watch", app: null, owner: null, channels: ["C0123SECR"], direct: false, callers: [] },
+    watch: {
+      timezone: "America/New_York",
+      files: [".timber/watch/vulnerabilities.ts"],
+      jobs: {
+        "early-warning": { cron: "*/15 8-19 * * 1-5", minutes: [0, 15, 30, 45], hours: span(8, 19), ...every, weekdays: [1, 2, 3, 4, 5],
+          run: ["bun", ".timber/watch/vulnerabilities.ts", "early-warning"], agent: false, post: ["channel", "owner"] },
+        hourly: { cron: "0 * * * *", minutes: [0], hours: span(0, 23), ...every, weekdays: span(0, 6),
+          run: ["bun", ".timber/watch/vulnerabilities.ts", "hourly"], agent: true, post: ["owner"] },
+      },
+    },
+    instructions: WATCH_BODY.trim(),
+  });
+});
+
+test("cron takes lists, ranges, and steps, and reads 7 as Sunday", () => {
+  const job = (cron: string) => settings(watch("*/15 8-19 * * 1-5", cron), WATCH_BODY).watch!.jobs["early-warning"]!;
+  expect(job("5,1,1-3 1-10/3 */10 1,12 *")).toMatchObject({ minutes: [1, 2, 3, 5], hours: [1, 4, 7, 10], days: [1, 11, 21, 31], months: [1, 12] });
+  expect(job("0  0 * * 5-7").weekdays).toEqual([0, 5, 6]);
+  expect(job("59 23 31 12 *")).toMatchObject({ minutes: [59], hours: [23], days: [31], months: [12], weekdays: span(0, 6) });
+});
+
+test("a bad cron is an error naming the key", () => {
+  const key = "watch.jobs.early-warning.cron ";
+  const bad = (cron: string) => error(watch("*/15 8-19 * * 1-5", cron), WATCH_BODY);
+  for (const cron of ["* * * *", "* * * * * *", "@hourly"])
+    expect(bad(cron)).toBe(`${key}must have five fields: minute, hour, day of month, month, and day of week.`);
+  for (const cron of ["60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "* * * * 8", "5/15 * * * *", "*/0 * * * *", "*/90 * * * *",
+    "9-1 * * * *", "1, * * * *", "* * * jan *", "* * * * mon", "* * L * *", "* * ? * *", "-1 * * * *", "100 * * * *"])
+    expect(bad(cron)).toStartWith(`${key}has a bad `);
+  for (const cron of ["0 0 13 * 5", "0 0 */2 * 1", "0 0 1-31 * 1"])
+    expect(bad(cron)).toBe(`${key}restricts both the day of month and the day of week; leave one of them as *.`);
+});
+
+test("each bad watch setting is an error naming the key", () => {
+  const cases: [string, string, string?][] = [
+    [watch("America/New_York", "Mars/Base"), "watch.timezone"],
+    [watch("America/New_York", '"+05:00"'), "watch.timezone"],
+    [watch("  timezone: America/New_York\n"), "watch.timezone is required"],
+    [watch("run: [bun, .timber/watch/vulnerabilities.ts, early-warning]", "run: bun .timber/watch/vulnerabilities.ts"), "watch.jobs.early-warning.run"],
+    [watch("run: [bun, .timber/watch/vulnerabilities.ts, early-warning]", "run: []"), "watch.jobs.early-warning.run"],
+    [watch("run: [bun, .timber/watch/vulnerabilities.ts, early-warning]", "run: [bun, 1]"), "watch.jobs.early-warning.run"],
+    [watch("run: [bun, .timber/watch/vulnerabilities.ts, early-warning]", 'run: [""]'), "watch.jobs.early-warning.run"],
+    [WATCH.slice(0, WATCH.indexOf("  jobs:")) + "  jobs: {}", "watch.jobs must hold 1 to 10 jobs."],
+    [WATCH.slice(0, WATCH.indexOf("  jobs:")).trimEnd(), "watch.jobs must hold 1 to 10 jobs."],
+    [watch("  channels: [C0123SECR]     # where jobs post\n"), "watch.jobs.early-warning.post posts to channel, so slack.channels is required."],
+    [watch("post: [owner]", "post: []"), "watch.jobs.hourly.post"],
+    [watch("post: [owner]", "post: [everyone]"), "watch.jobs.hourly.post"],
+    [watch("post: [owner]", "post: [owner, owner]"), "watch.jobs.hourly.post"],
+    [watch("      post: [owner]"), "watch.jobs.hourly.post"],
+    [watch('      cron: "0 * * * *"\n'), "watch.jobs.hourly.cron is required."],
+    [watch("agent: true", "agent: yes"), "watch.jobs.hourly.agent"],
+    [watch("agent: true", "shell: true"), 'Unknown key "shell" in watch.jobs.hourly.'],
+    [watch("hourly:", "Hourly_1:"), 'watch.jobs holds "Hourly_1"'],
+    [watch("  mode: watch", "  mode: watch\n  callers: [U012ABCDE]"), "slack.callers"],
+    [watch("  mode: watch", "  mode: watch\n  direct: false"), "slack.direct"],
+    ["level: start\n" + WATCH, "remove level."],
+    ["trigger:\n  label: x\n" + WATCH, "remove trigger."],
+    [WATCH, "watch.jobs.hourly.agent is true, so the bot needs instructions", ""],
+    [watch("  mode: watch", "  mode: answer\n  callers: [U012ABCDE]"), "A watch block needs slack.mode watch."],
+    [watch("  mode: watch", "  mode: issue\n  callers: [U012ABCDE]"), "A watch block needs slack.mode watch."],
+    [TRIGGERED + WATCH.slice(WATCH.indexOf("watch:\n")), "A watch block needs slack.mode watch."],
+    ["slack:\n  mode: watch", "slack.mode watch needs a watch block."],
+  ];
+  for (const [front, expected, body] of cases) expect(error(front, body ?? WATCH_BODY)).toContain(expected);
+  expect(settings(watch("      agent: true\n"), "").instructions).toBe("");
+});
+
+test("watch.files takes only relative paths inside the checkout, 1 to 20, each once", () => {
+  const files = (list: string) => watch("files: [.timber/watch/vulnerabilities.ts]", `files: ${list}`);
+  for (const path of ["../x", "a/../../x", "/etc/passwd", "./x", "a//b", "a/", "C:/x", "'a\\b'", '" x"'])
+    expect(error(files(`[${path}]`), WATCH_BODY)).toContain("watch.files holds ");
+  expect(error(files("[]"), WATCH_BODY)).toContain("watch.files must be a list of 1 to 20 paths.");
+  expect(error(files("a.ts"), WATCH_BODY)).toContain("watch.files must be a list");
+  expect(error(files("[a, a]"), WATCH_BODY)).toBe('watch.files names "a" twice.');
+  expect(error(files(`[${"x".repeat(401)}]`), WATCH_BODY)).toBe("watch.files is longer than 400 characters.");
+  const many = span(1, 21).map(index => `f${index}`);
+  expect(error(files(`[${many.join(", ")}]`), WATCH_BODY)).toContain("1 to 20 paths");
+  expect(settings(files(`[${many.slice(1).join(", ")}]`), WATCH_BODY).watch!.files).toHaveLength(20);
+  const jobs = (count: number) => WATCH.slice(0, WATCH.indexOf("    early-warning:"))
+    + span(1, count).map(index => `    job-${index}: { cron: "0 * * * *", run: [date], post: [owner] }`).join("\n");
+  expect(Object.keys(settings(jobs(10), "").watch!.jobs)).toHaveLength(10);
+  expect(error(jobs(11), "")).toBe("watch.jobs must hold 1 to 10 jobs.");
+});
+
+test("a watch bot's workflow digest is refused without its listed files", () => {
+  expect(() => botWorkflowDigest({} as RepositoryConfig, settings(WATCH, WATCH_BODY))).toThrow("needs its listed files");
 });

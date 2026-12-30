@@ -273,6 +273,11 @@ test("a missing or invalid bot fails before any GitHub request", async () => {
     await writeFile(join(primary, ".timber", "bots", "asker.md"), "---\nslack:\n  mode: answer\n  callers: [U012ABCDE]\n---\nAnswer.\n");
     const asker = await verify(primary, bare, null)("asker");
     expect(asker).toMatchObject({ code: 1, asked: [], record: { outcome: "failed", diagnostic: "asker is an answer bot; it makes no pull request." } });
+    await writeFile(join(primary, ".timber", "bots", "watcher.md"), "---\nslack:\n  mode: watch\nwatch:\n  timezone: UTC\n  files: [check.ts]\n  jobs:\n    hourly: { cron: \"0 * * * *\", run: [date], post: [owner] }\n---\n");
+    const refs = await git(primary, "for-each-ref");
+    const watcher = await verify(primary, bare, null)("watcher");
+    expect(watcher).toMatchObject({ code: 1, asked: [], record: { outcome: "failed", diagnostic: "watcher is a watch bot; it makes no pull request." } });
+    expect(await git(primary, "for-each-ref")).toBe(refs);
   });
 });
 

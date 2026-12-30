@@ -1,4 +1,5 @@
 import { parseDocument } from "yaml";
+import { parseCron, type CronSchedule } from "./cron";
 import { cleanLine, cleanSessionName, isSafeLine, isSafeText } from "./text";
 
 /**
@@ -39,9 +40,20 @@ export const BOT_TEXT_LIMIT = 4_000;
 export const BOT_LINE_LIMIT = 100;
 /** The most field writes on one event. */
 export const BOT_FIELD_LIMIT = 20;
+/** The most jobs a watch bot runs. */
+const BOT_WATCH_JOB_LIMIT = 10;
+/** The most files a watch bot's approval covers. */
+const BOT_WATCH_FILE_LIMIT = 20;
+/** The longest listed file path or cron text, in UTF-16 code units. */
+const BOT_WATCH_LINE_LIMIT = 400;
+/** The most entries in one job's `run`; each is at most `BOT_TEXT_LIMIT` long. */
+const BOT_WATCH_ARGUMENT_LIMIT = 50;
 
-/** `issue`: a Slack message becomes a tracker issue the bot takes. `answer`: an agent answers in the Slack thread. */
-const SLACK_MODES = ["issue", "answer"] as const;
+/**
+ * `issue`: a Slack message becomes a tracker issue the bot takes. `answer`: an
+ * agent answers in the Slack thread. `watch`: scheduled jobs post what they find.
+ */
+const SLACK_MODES = ["issue", "answer", "watch"] as const;
 type SlackMode = typeof SLACK_MODES[number];
 /** Slack IDs: a prefix letter, then 8 to 11 uppercase letters or digits. */
 const SLACK_MEMBER_ID = /^[UW][A-Z0-9]{8,11}$/u;
@@ -64,21 +76,41 @@ export interface BotSlack {
   app: string | null;
   /** The owner's member ID, written by Connect Slack; null until then. */
   owner: string | null;
-  /** Channel IDs the bot answers in; null for any channel the bot is in. */
+  /** Channel IDs the bot answers in, or a watch bot posts in; null for any channel the bot is in. */
   channels: string[] | null;
-  /** Whether the bot takes direct messages. */
+  /** Whether the bot takes direct messages; false for a watch bot. */
   direct: boolean;
-  /** Member IDs and bot IDs that may call the bot, 1 to 50. */
+  /** Member IDs and bot IDs that may call the bot, 1 to 50; none for a watch bot. */
   callers: string[];
 }
 
 interface BotTrigger { label: string | null; status: string | null; personField: { name: string } | null }
 
+const POST_TARGETS = ["channel", "owner"] as const;
+
+/** One scheduled job: its cron text and that text expanded, so the app never parses cron. */
+interface BotWatchJob extends CronSchedule {
+  cron: string;
+  /** The executable and its arguments; never a shell command line. */
+  run: string[];
+  /** Whether the output goes to a read-only agent with the bot's instructions. */
+  agent: boolean;
+  post: (typeof POST_TARGETS[number])[];
+}
+
+export interface BotWatch {
+  /** An IANA time zone name, as written. */
+  timezone: string;
+  /** Paths relative to the primary checkout that approval covers. */
+  files: string[];
+  jobs: Record<string, BotWatchJob>;
+}
+
 export interface BotSettings {
   name: string;
-  /** Null only for an answer bot. */
+  /** Null only for an answer bot or a watch bot. */
   level: BotLevel | null;
-  /** Null only for an answer bot. */
+  /** Null only for an answer bot or a watch bot. */
   trigger: BotTrigger | null;
   claim: { kind: "assignee" } | { kind: "label"; label: string } | { kind: "field"; field: string } | { kind: "none" };
   agent: string | null;
@@ -89,10 +121,12 @@ export interface BotSettings {
   tracker: BotTracker | null;
   events: Record<BotEvent, BotEventWrites>;
   slack: BotSlack | null;
+  /** Only a watch bot has this key, so every other bot's record is as before. */
+  watch?: BotWatch;
   instructions: string;
 }
 
-/** The settings of a bot that watches the tracker: every bot but an answer bot. */
+/** The settings of a bot that watches the tracker: every bot but an answer bot and a watch bot. */
 export type TriggeredBotSettings = BotSettings & { level: BotLevel; trigger: BotTrigger };
 
 export type BotParseResult = { ok: true; settings: BotSettings } | { ok: false; error: string };
@@ -188,10 +222,12 @@ function single(value: unknown, key: string): [string, unknown] {
   return entries[0]!;
 }
 
-const TOP_KEYS = ["level", "trigger", "claim", "agent", "workflow", "cap", "every", "draft", "tracker", "columns", "fields", "comment", "slack"];
+const TOP_KEYS = ["level", "trigger", "claim", "agent", "workflow", "cap", "every", "draft", "tracker", "columns", "fields", "comment", "slack", "watch"];
 const NOTIFY_FORBIDDEN = ["agent", "workflow", "columns", "fields", "comment"];
 /** An answer bot takes no issue and makes no worktree, so only these keys apply to it. */
 const ANSWER_KEYS = ["slack", "agent"];
+/** A watch bot only runs its jobs. */
+const WATCH_KEYS = ["slack", "agent", "watch"];
 
 /** A list of Slack IDs: no duplicates, each matching one of the shapes. */
 function slackIds(value: unknown, key: string, shapes: RegExp[], kind: string): string[] {
@@ -219,6 +255,11 @@ function slack(value: unknown): BotSlack {
   const app = entries.app === undefined ? null
     : slackId(entries.app, "slack.app", [SLACK_APP_ID], "app ID (A, then 8 to 11 uppercase letters or digits)");
   const owner = entries.owner === undefined ? null : slackId(entries.owner, "slack.owner", [SLACK_MEMBER_ID], MEMBER);
+  if (mode === "watch") {
+    const refused = ["callers", "direct"].find(key => entries[key] !== undefined);
+    if (refused !== undefined) fail(`slack.${refused} does not apply to a watch bot, since nobody calls it; remove it.`);
+    return { mode, app, owner, channels: slackChannels(entries.channels), direct: false, callers: [] };
+  }
   if (entries.direct !== undefined && typeof entries.direct !== "boolean") fail("slack.direct must be true or false.");
   const direct = entries.direct === undefined ? true : entries.direct as boolean;
   return { mode, app, owner, channels: slackChannels(entries.channels), direct, callers: slackCallers(entries.callers) };
@@ -293,6 +334,83 @@ function events(document: Mapping): BotSettings["events"] {
   return result;
 }
 
+/** A time zone the system knows by name. An offset such as +05:00 is not a name. */
+function timezone(value: unknown): string {
+  if (value === undefined) fail("watch.timezone is required: an IANA time zone name such as America/New_York.");
+  const name = line(value, "watch.timezone");
+  let known = /^[A-Za-z][A-Za-z0-9_+/-]*$/u.test(name);
+  if (known) {
+    try { new Intl.DateTimeFormat("en-US", { timeZone: name }); }
+    catch { known = false; }
+  }
+  if (!known) fail(`watch.timezone holds ${quote(name)}, which is not an IANA time zone name such as America/New_York.`);
+  return name;
+}
+
+/** One line kept exactly as written, at most `limit` long: a path, cron text, or argument. */
+function exactLine(value: unknown, key: string, limit: number): string {
+  const raw = text(value, key);
+  if (!isSafeLine(raw)) fail(`${key} must be one line with no control or invisible characters.`);
+  if (raw.length > limit) fail(`${key} is longer than ${limit} characters.`);
+  return raw;
+}
+
+/** Lexical checks only; ./watch-files.ts checks what is on disk. */
+function watchPath(value: unknown): string {
+  const path = exactLine(value, "watch.files", BOT_WATCH_LINE_LIMIT);
+  const relative = path.trim() === path && !path.includes("\\") && !/^[A-Za-z]:/u.test(path)
+    && path.split("/").every(part => part !== "" && part !== "." && part !== "..");
+  if (!relative) fail(`watch.files holds ${quote(path)}, which is not a relative path inside the checkout; write it with / and no . or .. parts.`);
+  return path;
+}
+
+function watchFiles(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > BOT_WATCH_FILE_LIMIT)
+    fail(`watch.files must be a list of 1 to ${BOT_WATCH_FILE_LIMIT} paths.`);
+  const files = (value as unknown[]).map(watchPath);
+  const twice = files.find((path, index) => files.indexOf(path) !== index);
+  if (twice !== undefined) fail(`watch.files names ${quote(twice)} twice.`);
+  return files;
+}
+
+function runArguments(value: unknown, key: string): string[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > BOT_WATCH_ARGUMENT_LIMIT)
+    fail(`${key} must be a list of an executable and its arguments, 1 to ${BOT_WATCH_ARGUMENT_LIMIT} entries, not a shell command line.`);
+  const run = (value as unknown[]).map(argument => exactLine(argument, key, BOT_TEXT_LIMIT));
+  if (run[0]!.trim() === "") fail(`${key} must start with an executable.`);
+  return run;
+}
+
+function postTargets(value: unknown, key: string, channels: string[] | null): BotWatchJob["post"] {
+  if (!Array.isArray(value) || value.length === 0) fail(`${key} must be a list naming ${POST_TARGETS.join(", ")}, or both.`);
+  const targets = (value as unknown[]).map(target => choice(target, key, POST_TARGETS));
+  if (new Set(targets).size !== targets.length) fail(`${key} names a target twice.`);
+  if (targets.includes("channel") && channels === null) fail(`${key} posts to channel, so slack.channels is required.`);
+  return targets;
+}
+
+function watchJob(value: unknown, key: string, channels: string[] | null): BotWatchJob {
+  const entries = mapping(value, key, ["cron", "run", "agent", "post"]);
+  if (entries.cron === undefined) fail(`${key}.cron is required.`);
+  const cron = exactLine(entries.cron, `${key}.cron`, BOT_WATCH_LINE_LIMIT).trim();
+  const schedule = parseCron(cron);
+  if (typeof schedule === "string") fail(`${key}.cron ${schedule}`);
+  if (entries.agent !== undefined && typeof entries.agent !== "boolean") fail(`${key}.agent must be true or false.`);
+  return { cron, ...schedule as CronSchedule, run: runArguments(entries.run, `${key}.run`), agent: entries.agent === true,
+    post: postTargets(entries.post, `${key}.post`, channels) };
+}
+
+function watchBlock(value: unknown, channels: string[] | null): BotWatch {
+  const entries = mapping(value, "watch", ["timezone", "files", "jobs"]);
+  const jobs = entries.jobs === undefined ? [] : Object.entries(mapping(entries.jobs, "watch.jobs", null));
+  if (jobs.length === 0 || jobs.length > BOT_WATCH_JOB_LIMIT) fail(`watch.jobs must hold 1 to ${BOT_WATCH_JOB_LIMIT} jobs.`);
+  return { timezone: timezone(entries.timezone), files: watchFiles(entries.files), jobs: Object.fromEntries(jobs.map(([name, job]) => {
+    if (name.length > BOT_NAME_LIMIT || !/^[a-z0-9-]+$/u.test(name))
+      fail(`watch.jobs holds ${quote(name)}; a job name is at most ${BOT_NAME_LIMIT} lowercase letters, digits, and '-'.`);
+    return [name, watchJob(job, `watch.jobs.${name}`, channels)];
+  })) };
+}
+
 /** The front matter text and the body, or an error. */
 function split(text: string): { front: string; body: string } {
   const lines = text.split("\n");
@@ -326,7 +444,8 @@ function settings(name: string, source: string): BotSettings {
   const instructions = body.replace(/^\n+/u, "").trimEnd();
   if (instructions.length > BOT_INSTRUCTIONS_LIMIT) fail(`The instructions are longer than ${BOT_INSTRUCTIONS_LIMIT} characters.`);
   if (!isSafeText(instructions)) fail("The instructions have a control or invisible character. Only line breaks and tabs are allowed.");
-  if (slackSettings?.mode === "answer") return answerBot(name, document, slackSettings, instructions);
+  const takesNone = botWithoutIssues(name, document, slackSettings, instructions);
+  if (takesNone !== null) return takesNone;
   if (document.level === undefined) fail(`level is required: ${BOT_LEVELS.join(", ")}.`);
   const level = choice(document.level, "level", BOT_LEVELS);
   if (slackSettings?.mode === "issue" && level === "notify") fail("slack.mode issue needs level stage, start, or pr.");
@@ -364,11 +483,36 @@ function settings(name: string, source: string): BotSettings {
     events: events(document), slack: slackSettings, instructions };
 }
 
+/** The settings of an answer or watch bot; null for a bot that takes issues. */
+function botWithoutIssues(name: string, document: Mapping, slackSettings: BotSlack | null, instructions: string): BotSettings | null {
+  if (document.watch !== undefined && slackSettings?.mode !== "watch") fail("A watch block needs slack.mode watch.");
+  if (slackSettings?.mode === "answer") return answerBot(name, document, slackSettings, instructions);
+  if (slackSettings?.mode === "watch") return watchBot(name, document, slackSettings, instructions);
+  return null;
+}
+
 /** An answer bot answers in the Slack thread: no trigger, level, claim, issue, or worktree. */
 function answerBot(name: string, document: Mapping, slackSettings: BotSlack, instructions: string): BotSettings {
   const extra = Object.keys(document).find(key => !ANSWER_KEYS.includes(key));
   if (extra !== undefined) fail(`An answer bot answers in Slack and takes no issue; remove ${extra}.`);
   if (instructions.trim() === "") fail("An answer bot needs instructions after the closing --- line.");
+  return untriggered(name, document, slackSettings, instructions);
+}
+
+/** A watch bot runs scheduled jobs: no trigger, level, claim, issue, or worktree. */
+function watchBot(name: string, document: Mapping, slackSettings: BotSlack, instructions: string): BotSettings {
+  const extra = Object.keys(document).find(key => !WATCH_KEYS.includes(key));
+  if (extra !== undefined) fail(`A watch bot runs scheduled jobs and takes no issue; remove ${extra}.`);
+  if (document.watch === undefined) fail("slack.mode watch needs a watch block.");
+  const watch = watchBlock(document.watch, slackSettings.channels);
+  const asking = Object.entries(watch.jobs).find(([, job]) => job.agent)?.[0];
+  if (asking !== undefined && instructions.trim() === "")
+    fail(`watch.jobs.${asking}.agent is true, so the bot needs instructions after the closing --- line.`);
+  return { ...untriggered(name, document, slackSettings, instructions), watch };
+}
+
+/** The settings of a bot that takes no issue: only `agent`, `slack`, and the instructions come from the file. */
+function untriggered(name: string, document: Mapping, slackSettings: BotSlack, instructions: string): BotSettings {
   return { name, level: null, trigger: null, claim: { kind: "none" }, agent: agentName(document), workflow: null,
     cap: BOT_DEFAULT_CAP, everyMs: BOT_DEFAULT_EVERY_MS, draft: true, tracker: null, events: events({}), slack: slackSettings, instructions };
 }

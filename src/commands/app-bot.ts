@@ -29,7 +29,7 @@ export type { BotVerifyServices } from "../bots/verify";
 export type { BotTakeServices } from "../bots/take";
 
 /** Options of `__app-bot`; each applies to one action only. */
-export interface AppBotOptions { skip?: string[]; digest?: string; workflowDigest?: string; withAnswerBots?: boolean; slack?: boolean }
+export interface AppBotOptions { skip?: string[]; digest?: string; workflowDigest?: string; withAnswerBots?: boolean; withWatchBots?: boolean; slack?: boolean }
 
 export const defaultAppBotServices = (env: NodeJS.ProcessEnv = process.env): AppBotServices => ({
   discoverRepository: cwd => discoverRepository(cwd),
@@ -83,8 +83,8 @@ export async function runAppBot(
   verify: () => BotVerifyServices = () => defaultBotVerifyServices(), extras: AppBotExtras = {},
 ): Promise<number> {
   const options = extras.options ?? {};
-  const allowed: Record<string, (keyof AppBotOptions)[]> = { list: ["withAnswerBots"], check: ["skip"], take: ["digest", "workflowDigest", "slack"] };
-  const flags: Partial<Record<keyof AppBotOptions, string>> = { workflowDigest: "workflow-digest", withAnswerBots: "with-answer-bots" };
+  const allowed: Record<string, (keyof AppBotOptions)[]> = { list: ["withAnswerBots", "withWatchBots"], check: ["skip"], take: ["digest", "workflowDigest", "slack"] };
+  const flags: Partial<Record<keyof AppBotOptions, string>> = { workflowDigest: "workflow-digest", withAnswerBots: "with-answer-bots", withWatchBots: "with-watch-bots" };
   const given = (Object.keys(options) as (keyof AppBotOptions)[]).filter(key => options[key] !== undefined);
   const stray = given.find(key => !(allowed[action] ?? []).includes(key));
   if (stray !== undefined) {
@@ -96,7 +96,8 @@ export async function runAppBot(
   };
   if (action === "list") {
     if (operands.length > 0) throw new Error("__app-bot list takes no arguments.");
-    return print(await readAppBotList(context.cwd, services, { withAnswerBots: options.withAnswerBots === true }));
+    return print(await readAppBotList(context.cwd, services,
+      { withAnswerBots: options.withAnswerBots === true, withWatchBots: options.withWatchBots === true }));
   }
   if (action === "new") {
     if (operands.length !== 2) throw new Error("Use __app-bot new <template> <name>.");

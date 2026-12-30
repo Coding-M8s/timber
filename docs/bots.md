@@ -1,7 +1,9 @@
 # Bot files
 
 A bot watches a repository's issue tracker, takes issues with a label or in a
-status, and works on them at the level it names. Bots are defined in the
+status, and works on them at the level it names. Two other kinds take no
+issue: an [answer bot](#slack) answers in Slack, and a
+[watch bot](#watch-bots) runs jobs on a schedule. Bots are defined in the
 repository, in `.timber/bots/<name>.md`, and committed with the code, so the
 whole team shares them. The Timber app runs them; Timber reads and checks the
 files, so every teammate's machine reads a bot the same way.
@@ -38,7 +40,7 @@ fields:                 # optional field writes on events
 comment:                # optional comments on events
   claimed: "Picked up by {bot} on {machine}."
 slack:                  # optional; how the bot behaves in Slack
-  mode: issue           # issue | answer
+  mode: issue           # issue | answer | watch
   app: A0456KLMN        # written by the app's Connect Slack
   owner: U012ABCDE      # written by Connect Slack
   channels: [C0123SECR] # optional; any channel the bot is in otherwise
@@ -60,8 +62,8 @@ only one of them.
 
 | Key | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `level` | yes, except an answer bot | | `notify`, `stage`, `start`, or `pr` |
-| `trigger` | yes, except an answer bot | | `label`, `column`, or both (both must hold); `field` only narrows |
+| `level` | yes, except an answer or watch bot | | `notify`, `stage`, `start`, or `pr` |
+| `trigger` | yes, except an answer or watch bot | | `label`, `column`, or both (both must hold); `field` only narrows |
 | `claim` | no | `assignee`; `none` for `notify` | How the bot marks an issue as taken |
 | `agent` | no | the default agent | An agent name from the app's settings |
 | `workflow` | no | none | A workflow name: lowercase letters, digits, `-`, `_` |
@@ -73,6 +75,7 @@ only one of them.
 | `fields` | no | none | Fields to set on each event, at most 20 per event |
 | `comment` | no | none | A comment to add on each event |
 | `slack` | no | none | How the bot behaves in Slack and who may call it; see [Slack](#slack) |
+| `watch` | only a watch bot | | The scheduled jobs; see [Watch bots](#watch-bots) |
 
 - A `column` is the tracker's status name: the Jira status, the Linear state,
   or the Status field of the GitHub Project Timber reads.
@@ -100,12 +103,12 @@ A bot that uses Slack has its own Slack app, owned by one person, and a
 
 | Key | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `mode` | yes | | `issue`: a Slack message becomes a tracker issue the bot takes and works at its level. `answer`: an agent answers in the Slack thread, with no issue and no worktree |
+| `mode` | yes | | `issue`: a Slack message becomes a tracker issue the bot takes and works at its level. `answer`: an agent answers in the Slack thread, with no issue and no worktree. `watch`: scheduled jobs post what they find; see [Watch bots](#watch-bots) |
 | `app` | no | none | The Slack app's ID, written by the app's Connect Slack |
 | `owner` | no | none | The app owner's member ID, written by Connect Slack |
-| `channels` | no | any channel the bot is in | Channel IDs the bot listens in; an empty list is invalid |
-| `direct` | no | `true` | Whether the bot takes direct messages |
-| `callers` | yes | | Member IDs (people) and bot IDs (other apps) that may call the bot, 1 to 50, no duplicates |
+| `channels` | no | any channel the bot is in | Channel IDs the bot listens in, or a watch bot posts in; an empty list is invalid |
+| `direct` | no | `true` | Whether the bot takes direct messages; refused for a watch bot |
+| `callers` | yes, except a watch bot | | Member IDs (people) and bot IDs (other apps) that may call the bot, 1 to 50, no duplicates; refused for a watch bot |
 
 Slack IDs are a prefix letter followed by 8 to 11 uppercase letters or
 digits: a member ID starts with `U` or `W`, a bot ID with `B`, a channel ID
@@ -121,6 +124,82 @@ names the value.
   `level`, `workflow`, `cap`, or `columns`, makes the file invalid, naming it.
 - The block is part of the file, so changing it, even one caller, changes the
   digest and the bot waits for approval again.
+
+## Watch bots
+
+A watch bot runs commands on a schedule and reports what they find. Nobody
+calls it, and it takes no issue. The Timber app runs the jobs; Timber reads the
+file and runs nothing from it.
+
+```markdown
+---
+agent: Claude Code          # optional; the default agent otherwise
+slack:
+  mode: watch
+  channels: [C0123SECR]     # where jobs post
+watch:
+  timezone: America/New_York
+  files: [.timber/watch/vulnerabilities.ts]
+  jobs:
+    early-warning:
+      cron: "*/15 8-19 * * 1-5"
+      run: [bun, .timber/watch/vulnerabilities.ts, early-warning]
+      post: [channel, owner]
+    hourly:
+      cron: "0 * * * *"
+      run: [bun, .timber/watch/vulnerabilities.ts, hourly]
+      agent: true
+      post: [owner]
+---
+Keep only posts that point to a real vulnerability.
+```
+
+`slack.mode: watch` and the `watch` block require each other. Only `agent`,
+`slack`, and `watch` are allowed at the top level, and `slack.callers` and
+`slack.direct` are refused.
+
+| Key | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `watch.timezone` | yes | | An IANA time zone name such as `America/New_York` or `UTC`; not an offset |
+| `watch.files` | yes | | 1 to 20 files that approval covers; see [What approval covers](#what-approval-covers) |
+| `watch.jobs` | yes | | 1 to 10 jobs by name: lowercase letters, digits, and `-`, at most 40 |
+| `cron` | yes | | When the job runs, in the time zone |
+| `run` | yes | | A list of the executable and its arguments, 1 to 50 entries of at most 4,000 characters each, never a shell command line |
+| `agent` | no | `false` | Whether the output goes to a read-only agent with the bot's instructions |
+| `post` | yes | | `channel`, `owner`, or both; `channel` requires `slack.channels` |
+
+Jobs run from the primary checkout. Instructions are required when any job
+sets `agent: true`.
+
+A `cron` has five fields: minute (0 to 59), hour (0 to 23), day of month (1 to
+31), month (1 to 12), and day of week (0 to 7, where 0 and 7 are Sunday). Each
+takes numbers, `*`, lists (`1,15`), ranges (`8-19`), and steps (`*/15` or
+`8-19/2`); a step is at most the field's largest number, and the whole text at
+most 400 characters. Names such as `mon`,
+macros such as `@hourly`, and anything else are invalid. One of day of month
+and day of week must be `*`: standard cron treats the pair as "either" when
+both are set, which Timber does not pass on.
+
+### What approval covers
+
+Approval of a watch bot covers its file, the `.timber.toml` settings any bot's
+approval covers, and the path and bytes of each file in `watch.files`. When a
+listed file changes, the bot waits for approval again.
+
+- Each entry is a path relative to the primary checkout, written with `/`, with
+  no `.` or `..` parts, at most 400 characters. A path that leaves the checkout
+  makes the file invalid.
+- Each must be a regular file of at most 1 MiB. A missing or larger file, or one
+  reached through a symbolic link, leaves the bot listed but impossible to
+  approve.
+- A `run` argument that names a file in the checkout, alone or after its first
+  `=` as in `--preload=./setup.ts`, must be listed, or the file is invalid. A
+  symbolic link, such as one in `node_modules/.bin`, cannot be listed: run the
+  tool through `bunx` or `npx`, or name the real file.
+- **List the files your scripts import too.** Timber does not find them: not
+  imports, not files inside a directory argument, not what a package script or
+  an inline `-e` program reads. A change to an unlisted file does not ask for
+  approval again.
 
 ## Placeholders
 
@@ -143,10 +222,11 @@ than guesses, because a bot runs unattended:
 - a control or invisible character (an escape sequence, a bidirectional
   override) anywhere in the settings or instructions; instructions, comments,
   and field values may hold line breaks and tabs;
-- no instructions at `stage`, `start`, or `pr`, or for an answer bot (only a
-  `notify` bot may have an empty body);
-- a `slack` block with a bad ID, no callers or more than 50, a caller or
-  channel named twice, `mode: issue` at level `notify`, or an answer bot with
+- no instructions at `stage`, `start`, or `pr`, for an answer bot, or for a
+  watch bot with a job that sets `agent: true`;
+- a watch bot that breaks a rule in [Watch bots](#watch-bots);
+- a `slack` block with a bad ID, no callers (except a watch bot) or more than
+  50, a caller or channel named twice, `mode: issue` at level `notify`, or an answer bot with
   any key besides `slack` and `agent`;
 - instructions over 10,000 characters, a comment or field value over 4,000, a
   label, status, or field name over 100, a field name with `=`, or one field
@@ -179,7 +259,9 @@ person fields.
 
 A bot runs only with the file and the `.timber.toml` settings that were
 approved: its workflow's agent (or the configured agent it falls back to) and
-setup hooks, and the repository's own setup hooks. When either changes, the bot waits for approval again.
+setup hooks, and the repository's own setup hooks. When either changes, the
+bot waits for approval again. A watch bot's approval also covers its
+[listed files](#what-approval-covers).
 
 ## Templates
 

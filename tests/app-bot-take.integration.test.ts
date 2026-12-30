@@ -106,6 +106,7 @@ const bug = (number: number, extra: Partial<GithubIssue> = {}): GithubIssue => (
 /** FIXER with a Slack block in issue mode: a Slack message becomes an issue it takes with --slack. */
 const SLACK_FIXER = FIXER.replace("workflow: review\n", "workflow: review\nslack:\n  mode: issue\n  callers: [U012ABCDE]\n");
 const ANSWERER = "---\nslack:\n  mode: answer\n  callers: [U012ABCDE]\n---\nAnswer it.\n";
+const WATCHER = "---\nslack:\n  mode: watch\nwatch:\n  timezone: UTC\n  files: [check.ts]\n  jobs:\n    hourly: { cron: \"0 * * * *\", run: [date], post: [owner] }\n---\n";
 /** An issue made from a Slack message: no trigger label. */
 const fromSlack = (number: number, extra: Partial<GithubIssue> = {}): GithubIssue => ({ number, labels: [], assignees: [], ...extra });
 const issueLists = (double: ReturnType<typeof githubDouble>) =>
@@ -452,6 +453,23 @@ test("take --slack refuses a bot without slack mode issue before reading the tra
       const record = await take(primary, "12", checked, services, name, true);
       expect(record).toMatchObject({ outcome: "failed", worktree: null, update: null, released: false });
       expect(record.diagnostic).toContain("take --slack needs a bot with slack mode issue");
+    }
+    expect(double.sent.length).toBe(sent);
+    expect(await gitState(primary)).toEqual(before);
+  });
+});
+
+test("take refuses a watch bot, with --slack too, before reading the tracker, and changes nothing", async () => {
+  await withFixture([bug(10)], FIXER, async ({ primary, directory, double }) => {
+    const services = takeServices(directory, double.fetch);
+    const checked = await check(primary, services);
+    await writeBot(primary, "watcher", WATCHER);
+    const sent = double.sent.length;
+    const before = await gitState(primary);
+    for (const [slack, text] of [[false, "watcher is a watch bot; it runs on a schedule and takes no issue."],
+      [true, "take --slack needs a bot with slack mode issue."]] as const) {
+      expect(await take(primary, "10", checked, services, "watcher", slack))
+        .toMatchObject({ outcome: "failed", worktree: null, update: null, released: false, diagnostic: text });
     }
     expect(double.sent.length).toBe(sent);
     expect(await gitState(primary)).toEqual(before);

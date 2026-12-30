@@ -1945,6 +1945,14 @@ are a prefix letter (`U` or `W` member, `B` bot, `C` or `G` channel, `A` app)
 followed by 8 to 11 uppercase letters or digits. `check`, `take`, and `verify`
 refuse an answer bot.
 
+`slack.mode` `watch` with a `watch` block makes a
+[watch bot](bots.md#watch-bots): 1 to 10 jobs, each a five-field `cron`, a
+`run` argument list, and what it posts to. `__app-bot list` leaves valid watch
+bots out unless `--with-watch-bots` is given, and `check`, `take`, and `verify`
+refuse them. Approval also covers the path and bytes of each file in
+`watch.files`; a `run` argument that names a file in the checkout must be
+listed there. Timber runs no job.
+
 `timber __app-bot check <name>` lists the open issues a bot may take, and
 `timber __app-bot take <name> <key>` claims one and creates its worktree, with
 no setup hooks, editor, or agent. With `--slack`, a bot whose `slack.mode` is
