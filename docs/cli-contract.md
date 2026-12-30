@@ -15,7 +15,10 @@ mode checks. Absolute XDG paths retain precedence, with HOME then USERPROFILE
 fallback. Filesystem path collision/identity comparisons normalize separators and
 case on Windows, while Git branch/ref names retain their exact spelling. Windows
 support and this change's Linux regression gates remain unverified until actual
-platform evidence is recorded. Existing Linux-specific promises below continue
+platform evidence is recorded. Git for Windows refuses paths over 260 characters
+by default, so worktree removal, the status and content checks before it, and
+arena pick's archive pass `core.longpaths=true` to those Git commands only,
+without changing the user's or repository's Git configuration. Existing Linux-specific promises below continue
 to describe Linux, including Orca and POSIX process-group behavior.
 
 1. Discover repositories from nested directories and linked worktrees; distinguish the current worktree root from the common Git directory.

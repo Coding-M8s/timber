@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join, toNamespacedPath } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execa } from "execa";
+import { archiveArenaAttempt } from "../src/arena/archive";
+import { discardFingerprint } from "../src/git/cleanup-discard";
+import { listWorktrees } from "../src/git/worktrees";
 import { createWorktree } from "../src/git/create-worktree";
 import { resolveBase } from "../src/git/branches";
 import { discoverRepository } from "../src/git/repository";
@@ -147,5 +150,90 @@ windows("native PowerShell agent argv stays literal and startup failures preserv
     expect(await git(primary, "show-ref")).toBe(refs);
     expect(await git(primary, "worktree", "list", "--porcelain")).toBe(inventory);
     expect(await readFile(join(tree.path, "tracked.txt"), "utf8")).toBe("original\n");
+  });
+}, 60_000);
+
+const longSegments = ["long", "a".repeat(80), "b".repeat(80), "c".repeat(80), "file.txt"];
+const longRelative = longSegments.join("/");
+
+/** A repository whose Git refuses long paths, whatever the runner's system configuration says. */
+async function withShortPathGit(run: (primary: string, directory: string) => Promise<void>): Promise<void> {
+  await withRepository(async (primary, directory) => {
+    await git(primary, "config", "core.longpaths", "false");
+    try { await run(primary, directory); }
+    finally { await rm(toNamespacedPath(directory), { recursive: true, force: true }); }
+  });
+}
+
+async function writeLongFile(tree: string, content: string): Promise<string> {
+  const path = join(tree, ...longSegments);
+  expect(path.length).toBeGreaterThan(260);
+  await mkdir(toNamespacedPath(dirname(path)), { recursive: true });
+  await writeFile(toNamespacedPath(path), content);
+  return path;
+}
+
+async function longPathSettings(primary: string): Promise<string[]> {
+  const read = async (scope: string) => (await execa("git", ["config", scope, "--get-all", "core.longpaths"],
+    { cwd: primary, reject: false })).stdout;
+  return [await read("--local"), await read("--global")];
+}
+
+/** Add a linked worktree holding one long untracked file, inspected as cleanup would see it. */
+async function longUntrackedTree(primary: string, path: string, content: string) {
+  await git(primary, "worktree", "add", "-b", "long-topic", path);
+  const file = await writeLongFile(path, content);
+  const repository = await discoverRepository(primary);
+  const tree = (await listWorktrees(repository)).find(candidate => samePath(candidate.path, path))!;
+  return { repository, tree, file };
+}
+
+windows("done removes a worktree holding ignored paths over 260 characters, and --keep-ignored still sees them", async () => {
+  await withShortPathGit(async (primary, directory) => {
+    const env = { CI: "true", XDG_CONFIG_HOME: join(directory, "config"), XDG_STATE_HOME: join(directory, "state") };
+    const cli = (...args: string[]) => execa(process.execPath, ["--no-env-file", entry, ...args], { cwd: primary, env, reject: false, timeout: 60_000 });
+    await writeFile(join(primary, ".timber.toml"), 'base_branch = "trunk"\n');
+    await writeFile(join(primary, ".git", "info", "exclude"), "long/\n");
+    const tree = join(directory, "long-topic");
+    await git(primary, "worktree", "add", "-b", "long-topic", tree);
+    const file = await writeLongFile(tree, "ignored");
+    const settings = await longPathSettings(primary);
+    const refs = await git(primary, "show-ref");
+    const inventory = await git(primary, "worktree", "list", "--porcelain");
+
+    const kept = await cli("done", "long-topic", "--keep-ignored");
+    expect(kept.exitCode).toBe(1);
+    expect(kept.stderr).toContain("--keep-ignored preserves ignored files");
+    expect(await readFile(toNamespacedPath(file), "utf8")).toBe("ignored");
+    expect(await git(primary, "show-ref")).toBe(refs);
+    expect(await git(primary, "worktree", "list", "--porcelain")).toBe(inventory);
+
+    const done = await cli("done", "long-topic");
+    expect(done.stderr).toBe("");
+    expect(done.exitCode).toBe(0);
+    await expect(lstat(tree)).rejects.toThrow();
+    expect(await git(primary, "branch", "--list", "long-topic")).toBe("");
+    expect(await git(primary, "worktree", "list", "--porcelain")).not.toContain("long-topic");
+    expect(await longPathSettings(primary)).toEqual(settings);
+  });
+}, 120_000);
+
+windows("cleanup reports long untracked files and binds discard permission to their contents", async () => {
+  await withShortPathGit(async (primary, directory) => {
+    const { tree, file } = await longUntrackedTree(primary, join(directory, "long-topic"), "before");
+    expect(tree.status).toMatchObject({ kind: "known", untracked: [longRelative] });
+    const fingerprint = await discardFingerprint(tree, true);
+    await writeFile(toNamespacedPath(file), "edited");
+    expect(await discardFingerprint(tree, true)).not.toBe(fingerprint);
+  });
+}, 60_000);
+
+windows("arena archives keep untracked files over 260 characters", async () => {
+  await withShortPathGit(async (primary, directory) => {
+    const { repository, tree } = await longUntrackedTree(primary, join(directory, "long-topic"), "unsaved work");
+    const archive = await archiveArenaAttempt(repository, tree, "long-arena", "a");
+    expect(archive.snapshot).toBe(true);
+    // cat-file, not show: show first stats the whole argument as a file name, which is too long here.
+    expect(await git(primary, "cat-file", "blob", `${archive.commit}:${longRelative}`)).toBe("unsaved work");
   });
 }, 60_000);

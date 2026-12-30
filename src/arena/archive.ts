@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RepositoryContext, Worktree } from "../types";
-import { gitCommand } from "../platform/git-command";
+import { gitCommand, longPathArgs } from "../platform/git-command";
 
 export interface ArenaArchive {
   ref: string;
@@ -19,7 +19,7 @@ const identity = {
 };
 
 async function git(cwd: string, args: readonly string[], env: Record<string, string> = {}): Promise<string> {
-  const result = await execa(gitCommand(), [...args], {
+  const result = await execa(gitCommand(), [...longPathArgs, ...args], {
     cwd, stdin: "ignore", reject: false, timeout: 60_000, env: { GIT_OPTIONAL_LOCKS: "0", ...env },
   });
   if (result.exitCode !== 0) throw new Error(`Git ${args[0]} failed while archiving: ${result.stderr.split("\n")[0] || "no detail"}`);

@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readlink, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, toNamespacedPath } from "node:path";
 import { execa } from "execa";
 import { gitOperation } from "./operations";
 import type { Worktree } from "../types";
-import { gitCommand } from "../platform/git-command";
+import { gitCommand, longPathArgs } from "../platform/git-command";
 
 /** Cancellation is successful at the command boundary and never runs hooks. */
 export class CleanupCancelled extends Error {
@@ -21,26 +21,28 @@ export async function discardFingerprint(tree: Worktree, discardIgnored: boolean
   field({ modified: tree.status.modified, untracked: tree.status.untracked });
   const visit = async (cwd: string, path: string): Promise<void> => {
     field(path);
+    // Windows file calls need the namespaced form past 260 characters; elsewhere it is unchanged.
+    const file = toNamespacedPath(join(cwd, path));
     let info;
-    try { info = await lstat(join(cwd, path)); }
+    try { info = await lstat(file); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") { field("absent"); return; }
       throw error;
     }
     field(info.mode);
-    if (info.isSymbolicLink()) field(await readlink(join(cwd, path)));
+    if (info.isSymbolicLink()) field(await readlink(file));
     else if (info.isDirectory()) {
       field("directory");
-      for (const name of (await readdir(join(cwd, path))).sort()) await visit(cwd, join(path, name));
+      for (const name of (await readdir(file)).sort()) await visit(cwd, join(path, name));
     } else if (info.isFile()) {
       field(info.size);
-      for await (const chunk of createReadStream(join(cwd, path))) hash.update(chunk);
+      for await (const chunk of createReadStream(file)) hash.update(chunk);
     } else throw new Error("Cannot verify special file contents for discard.");
     field("end");
   };
   try {
     const captureRepository = async (cwd: string): Promise<void> => {
-      const run = (args: string[]) => execa(gitCommand(), args,
+      const run = (args: string[]) => execa(gitCommand(), [...longPathArgs, ...args],
         { cwd, stdin: "ignore", env: { GIT_OPTIONAL_LOCKS: "0" }, timeout: 10_000 });
       field(cwd);
       // Ignored runtime files are disposable by default. Their path inventory
@@ -72,7 +74,7 @@ export async function discardFingerprint(tree: Worktree, discardIgnored: boolean
         .map(entry => entry.slice(entry.indexOf("\t") + 1)));
       for (const path of [...modules].sort()) {
         const module = join(cwd, path);
-        try { await lstat(join(module, ".git")); }
+        try { await lstat(toNamespacedPath(join(module, ".git"))); }
         catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
           throw error;
