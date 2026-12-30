@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { git, withRepository } from "./helpers/git";
-import { saveBase } from "./helpers/done";
+import { absent, commit, saveBase } from "./helpers/done";
 import { previewCleanup, applyCleanup } from "../src/machine-done";
 
 const io = { stdout: (_text: string) => {}, stderr: (_text: string) => {} };
@@ -58,6 +58,84 @@ test.each(["local", "remote"])("native preview and apply skip a saved %s base br
     const result = await applyCleanup(primary, path, preview, io);
     expect(result.deletedLocalBranch).toBe("feature");
     expect(await git(primary, "worktree", "list", "--porcelain")).not.toContain(path);
+  });
+});
+/** A linked worktree on a remote base, plus a second clone that moves that base on the server. */
+async function remoteBase(primary: string, directory: string, selection: string) {
+  const path = join(directory, "linked"), remote = join(directory, "base.git"), publisher = join(directory, "publisher");
+  await git(directory, "init", "--bare", remote);
+  await git(primary, "remote", "add", "backup", remote);
+  await git(primary, "push", "backup", "trunk", "trunk:release");
+  await git(primary, "symbolic-ref", "refs/remotes/backup/HEAD", "refs/remotes/backup/trunk");
+  await writeFile(join(primary, ".timber.toml"), selection === "configured" ? 'base_branch = "refs/remotes/backup/trunk"\n' : "");
+  await git(primary, "worktree", "add", "-b", "feature", path);
+  if (selection === "saved") await saveBase(primary, path, "refs/remotes/backup/trunk");
+  await git(directory, "clone", "--branch", "trunk", remote, publisher);
+  const advance = () => commit(publisher, "later.txt", "later server change").then(async tip => {
+    await git(publisher, "push", "origin", "trunk");
+    return tip;
+  });
+  const rewrite = async () => {
+    await git(publisher, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--amend", "-m", "rewritten");
+    await git(publisher, "push", "--force", "origin", "trunk");
+    return git(publisher, "rev-parse", "HEAD");
+  };
+  return { path, advance, rewrite, tracked: () => git(primary, "rev-parse", "refs/remotes/backup/trunk") };
+}
+const changed = "Worktree, files, settings or repository changed";
+test.each([["saved", false], ["configured", false], ["default", false], ["saved", true]] as const)(
+  "first apply accepts a %s remote base that only gained commits (dirty: %p)", async (selection, dirty) => {
+    await withRepository(async (primary, directory) => {
+      const { path, advance, tracked } = await remoteBase(primary, directory, selection);
+      if (dirty) await writeFile(join(path, "tracked.txt"), "local edit");
+      const cached = await tracked();
+      const tip = await advance();
+      const preview = await previewCleanup(primary, path, { keepBranch: false, discardIgnored: true });
+      expect(await tracked()).toBe(cached);
+      expect(await absent(join(primary, ".git", "FETCH_HEAD"))).toBe(true);
+      await expect(git(primary, "cat-file", "-e", tip)).rejects.toThrow();
+      const result = await applyCleanup(primary, path, preview, io);
+      expect(result.deletedLocalBranch).toBe("feature");
+      expect(await tracked()).toBe(tip);
+      expect(await git(primary, "worktree", "list", "--porcelain")).not.toContain(path);
+    });
+  });
+test.each([false, true])("apply refuses a rewritten remote base (dirty: %p)", async dirty => {
+  await withRepository(async (primary, directory) => {
+    const { path, rewrite, tracked } = await remoteBase(primary, directory, "saved");
+    if (dirty) await writeFile(join(path, "tracked.txt"), "local edit");
+    const preview = await previewCleanup(primary, path, { keepBranch: false, discardIgnored: true });
+    const tip = await rewrite();
+    await expect(applyCleanup(primary, path, preview, io)).rejects.toThrow(changed);
+    expect(await tracked()).toBe(tip);
+    expect(await git(primary, "worktree", "list", "--porcelain")).toContain(path);
+    expect(await git(primary, "branch", "--list", "feature")).toContain("feature");
+  });
+});
+test.each(["files", "base selection"])("apply refuses changed %s after preview when the remote base also advanced", async change => {
+  await withRepository(async (primary, directory) => {
+    const { path, advance } = await remoteBase(primary, directory, "saved");
+    const preview = await previewCleanup(primary, path, options);
+    await advance();
+    if (change === "files") await writeFile(join(path, "tracked.txt"), "new edit");
+    else await saveBase(primary, path, "refs/remotes/backup/release");
+    await expect(applyCleanup(primary, path, preview, io)).rejects.toThrow(changed);
+    expect(await git(primary, "worktree", "list", "--porcelain")).toContain(path);
+  });
+});
+test.each(["worktree root", "settings"])("apply refuses a %s replaced by a hook after refreshing the remote base", async change => {
+  await withRepository(async (primary, directory) => {
+    const { path, advance, tracked } = await remoteBase(primary, directory, "saved");
+    const config = join(primary, ".timber.toml");
+    const hook = change === "settings"
+      ? `printf '[hooks]\\npre_delete = ["true"]\\n' > '${config}'`
+      : 'saved="$TIMBER_WORKTREE.saved"; mv "$TIMBER_WORKTREE" "$saved"; mkdir "$TIMBER_WORKTREE"; cp -a "$saved/." "$TIMBER_WORKTREE/"';
+    await writeFile(config, "[hooks]\npre_delete = [" + JSON.stringify(hook) + "]\n");
+    const preview = await previewCleanup(primary, path, options);
+    const tip = await advance();
+    await expect(applyCleanup(primary, path, preview, io)).rejects.toThrow(changed);
+    expect(await tracked()).toBe(tip);
+    expect(await git(primary, "worktree", "list", "--porcelain")).toContain(path);
   });
 });
 test("native preview enforces keep-ignored and primary protections", async () => {
