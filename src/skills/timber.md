@@ -225,8 +225,8 @@ Never parse Timber's human output or labels. Use the JSON forms:
 - `timber ls --json`: one JSON object with the repository and every worktree:
   its `path`, `branch`, `isPrimary`, file `status`, saved `base` and linked
   `issue`.
-- `--result-file <path>` on `new`, `open`, `rebase`, `base`, `publish` and
-  `pr`: writes one JSON outcome to a new file. On `new` and `open` it needs
+- `--result-file <path>` on `new`, `open`, `rebase`, `merge`, `base`, `publish`
+  and `pr`: writes one JSON outcome to a new file. On `new` and `open` it needs
   `--no-editor --no-agent`. Setup hooks still run unless `--no-setup` is given.
 
 ```bash
@@ -241,6 +241,9 @@ The result file must not exist yet: use a new name for each run. Read
 
 - `timber rebase <branch>`: rebase onto the saved base. Conflicts are left for
   you to resolve with `git rebase --continue` or `--abort` in that worktree.
+- `timber merge <branch>`: merge the saved base into the branch, keeping commit
+  IDs. Use it, not rebase, for a branch others are built on. Conflicts are left
+  for `git merge --continue` or `--abort`.
 - `timber publish <branch>`: push the branch and set its upstream. Never
   force-pushes, except with `--force-with-lease=<commit>`, which replaces the
   remote branch if it is still at that commit. Never use that flag unless the

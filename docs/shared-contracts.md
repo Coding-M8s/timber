@@ -10,7 +10,7 @@ in source; update them and their consumers together when a shared interface chan
 | [types.ts](../src/types.ts) | Repository, worktree, configuration, and operation results |
 | [services.ts](../src/services.ts) | Injected command services, handlers, and context |
 | [commands](../src/commands) | Command orchestration through narrow service interfaces |
-| [git](../src/git) | Discovery, refs, worktree identity, creation, rebase, and cleanup |
+| [git](../src/git) | Discovery, refs, worktree identity, creation, rebase, merge, and cleanup |
 | [config.ts](../src/config.ts) | Strict global/repository configuration and precedence |
 | [setup](../src/setup) | Interactive drafts and private, atomic configuration saves |
 | [jira](../src/jira) | Ticket lookup and private credential storage |

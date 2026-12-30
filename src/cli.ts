@@ -174,6 +174,20 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
         : await runMachineCommand("rebase", context, machineContext => rebase(input, normalized, machineContext), options.resultFile));
     });
 
+  program.command("merge <branch-or-worktree>")
+    .description("Merge a worktree's saved base into its branch; leave conflicts for manual resolution")
+    .option("--base <ref>", "Override and remember the base (remote/branch, plain remote branch, refs/heads/local-branch, tag, or full commit hash)")
+    .option("--result-file <path>", "Write an experimental v1 JSON outcome to a new file")
+    .addHelpText("after", "\nKeeps existing commit IDs: fast-forwards a branch with no commits of its own, otherwise adds one merge\ncommit. Use this for a branch others are built on; use rebase for a linear history. The base never changes.\nNo automatic stash, abort, push or tool launch. Resolve and stage conflicts, then use native\ngit merge --continue or --abort in the target worktree.\nRemote bases are fetched; local bases are used as-is and must be up to date.")
+    .action(async (input: string, options: { base?: string; resultFile?: string }) => {
+      const merge = handlers.merge;
+      if (!merge) throw new Error("Merge handler is unavailable in this embedding.");
+      const normalized = options.base === undefined ? {} : { base: options.base };
+      onExitCode(options.resultFile === undefined
+        ? await merge(input, normalized, context)
+        : await runMachineCommand("merge", context, machineContext => merge(input, normalized, machineContext), options.resultFile));
+    });
+
   program.command("base <branch-or-worktree>")
     .description("Set or clear a worktree's saved base without rebasing; changes only Timber's metadata")
     .option("--set <ref>", "Save this base (remote/branch, plain remote branch, refs/heads/local-branch, tag, or full commit hash)")

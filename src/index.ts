@@ -271,13 +271,20 @@ const handlers: CommandHandlers = {
       startRebaseRetention: (repository, rebaseIo, observed) => startRebaseRetention(repository, rebaseIo, new Date(), observed),
     });
   }),
+  // Shares rebase selection, so a branch paused in a rebase is refused with its recovery commands.
+  merge: lazy(async () => {
+    const [{ createMergeHandler }, shared, { mergeWorktree }, { resolveRebaseTarget }] = await Promise.all([
+      import("./commands/merge"), common(), import("./git/merge"), import("./git/rebase"),
+    ]);
+    return createMergeHandler({ ...shared, mergeWorktree, resolveOpenTarget: resolveRebaseTarget });
+  }),
   // Shares rebase selection so a paused rebase's branch reports its detached worktree.
   base: lazy(async () => {
-    const [{ createBaseHandler }, shared, rebase, metadata] = await Promise.all([
-      import("./commands/base"), common(), import("./git/rebase"), import("./git/base-metadata"),
+    const [{ createBaseHandler }, shared, rebase, { selectBaseRef }, metadata] = await Promise.all([
+      import("./commands/base"), common(), import("./git/rebase"), import("./git/base-update"), import("./git/base-metadata"),
     ]);
     return createBaseHandler({
-      ...shared, resolveOpenTarget: rebase.resolveRebaseTarget, selectBaseRef: rebase.selectBaseRef,
+      ...shared, resolveOpenTarget: rebase.resolveRebaseTarget, selectBaseRef,
       readBaseAssociation: metadata.readBaseAssociation, writeBaseAssociation: metadata.writeBaseAssociation,
       clearBaseAssociation: metadata.clearBaseAssociation,
     });

@@ -30,6 +30,7 @@ export function createServiceDouble(overrides: Partial<CommandServices> = {}): C
     readIssueLink: async () => ({ kind: "none" }),
     writeIssueLink: async () => "saved",
     rebaseWorktree: unexpected("rebaseWorktree"),
+    mergeWorktree: unexpected("mergeWorktree"),
     publishWorktree: unexpected("publishWorktree"),
     openPullRequest: unexpected("openPullRequest"),
     createBackup: unexpected("createBackup"),

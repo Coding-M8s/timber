@@ -1,5 +1,5 @@
 import type { BaseAssociationRead } from "../git/base-metadata";
-import { isOperationFailure } from "../git/rebase";
+import { isOperationFailure } from "../git/base-update";
 import { baseRefDisplay, jsonDisplay, safeDisplay } from "../display";
 import type { Remote } from "../types";
 import type { BaseOptions, CommandHandlers, CommandServices } from "../services";

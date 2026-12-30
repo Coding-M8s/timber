@@ -11,15 +11,15 @@ timber ls
 timber rebase my-feature
 ```
 
-`rebase` and `done` choose their base in this order:
+`rebase`, `merge` and `done` choose their base in this order:
 
 1. Explicit `--base`.
 2. The worktree's saved base.
 3. Repository/global configuration.
 4. Existing remote-default and unambiguous main/master discovery.
 
-An explicit replacement becomes the saved choice when the rebase succeeds, is
-already up to date, or pauses with conflicts:
+An explicit replacement becomes the saved choice when the rebase or merge succeeds,
+is already up to date, or pauses with conflicts:
 
 ```sh
 timber rebase my-feature --base origin/release
@@ -31,11 +31,31 @@ or `git rebase --abort` in that worktree. A later native abort restores Git's br
 state but does not restore the old saved base. To have your coding assistant resolve
 conflicts, see [assisted resolution](rebase-resolve.md).
 
+## Rebase or merge
+
+Both bring a worktree up to date with its base, fetch and check it the same way,
+and never change the base:
+
+- `timber rebase` replays your commits on the base, giving a linear history. It
+  rewrites their IDs, so a published branch then needs a force push.
+- `timber merge` keeps every commit and adds a merge commit (or fast-forwards).
+  Use it for a branch that other branches or worktrees are built on, such as an
+  epic branch.
+
+```sh
+timber merge my-epic
+timber merge my-epic --base origin/release
+```
+
+A conflicted merge stays paused: resolve and stage, then use `git merge --continue`
+or `git merge --abort` in that worktree. A later `timber rebase` of a merged branch
+drops its merge commits, so conflicts you resolved in them can come back.
+
 ## Local and remote branches
 
 `--base main` means the selected remote's `main`, matching existing rebase behavior.
 Use `origin/main` to select the remote explicitly. Remote bases are fetched and
-validated before rebasing; a stale cache never substitutes for a failed fetch. `timber new --base origin/release` also fetches that branch first, even
+validated before use; a stale cache never substitutes for a failed fetch. `timber new --base origin/release` also fetches that branch first, even
 if it was never fetched before; `open --base` does not fetch.
 
 Select a local branch with its full ref:
@@ -47,7 +67,7 @@ timber rebase my-feature --base refs/heads/main
 Local bases work offline, including repositories without remotes. Timber uses the
 local branch's current commit and checks that it has not changed before starting.
 It warns on every invocation that the branch must be up to date. Timber does not
-fetch, pull, or advance the local base branch. `ls`, `base` and `rebase` show a
+fetch, pull, or advance the local base branch. `ls`, `base`, `rebase` and `merge` show a
 local base by its branch name, such as `main`; a name with no remote in front is
 local, and remote bases show as `origin/main`. When a local name could be misread,
 such as a local branch named `origin/main`, Timber shows its full ref instead.
@@ -70,7 +90,7 @@ name, such as `v1.2.0` or `refs/tags/v1.2.0`, is saved as the commit it points t
 a branch with the same name wins over a plain tag name. Tags are never fetched. `ls` shows the first 12 characters of the hash, and
 `ls --json` reports `{ "kind": "commit", "commit": "<hash>" }`.
 
-A commit base never moves. `rebase` onto it needs no network and does not fetch.
+A commit base never moves. `rebase` or `merge` with it needs no network and does not fetch.
 `done` checks the branch against that commit without refreshing it. That counts
 only while another branch or a tag contains the commit, since a bare commit keeps
 nothing safe on its own. Merged work usually counts through its published upstream

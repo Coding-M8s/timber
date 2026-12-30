@@ -6,9 +6,10 @@ import { git } from "./git";
 
 // Shared fixtures for the tests/rebase-*.integration.test.ts files.
 export const entry = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
-export const cli = (cwd: string, ...args: string[]) => execa(process.execPath, ["--no-env-file", entry, ...args], {
-  cwd, reject: false, timeout: 10_000, env: { CI: "true", GIT_EDITOR: "false", GIT_SEQUENCE_EDITOR: "false" },
+export const cliWithin = (timeout: number) => (cwd: string, ...args: string[]) => execa(process.execPath, ["--no-env-file", entry, ...args], {
+  cwd, reject: false, timeout, env: { CI: "true", GIT_EDITOR: "false", GIT_SEQUENCE_EDITOR: "false" },
 });
+export const cli = cliWithin(10_000);
 
 export async function commit(cwd: string, name: string, contents: string | Uint8Array) {
   await writeFile(join(cwd, name), contents);

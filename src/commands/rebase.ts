@@ -1,10 +1,10 @@
 import type { CommandContext, CommandHandlers, CommandServices, RebaseOptions } from "../services";
 import { createRebaseReport } from "../git/rebase";
 import { assertResolveTerminal, resolveHandoff, resolveRebase } from "../git/rebase-resolve";
+import { runBaseUpdate } from "./base-update";
 import { selectRegisteredWorktree } from "./select-worktree";
 import { resolveInstructionsSchema } from "../config";
 
-/** Select only registered worktrees; execution owns fresh preflight and mutation. */
 export function createRebaseHandler(
   services: Pick<CommandServices, "discoverRepository" | "loadConfig" | "resolveOpenTarget" | "rebaseWorktree">
     & Partial<Pick<CommandServices, "createBackup" | "launchAgent" | "startRebaseRetention">>,
@@ -15,29 +15,12 @@ export function createRebaseHandler(
       return resolveCommand(input, options, context);
     }
     if (options.resolveNote !== undefined) throw new Error("--resolve-note requires --resolve.");
-    // Result-file mode reports through the record; a stop before rebase is a refusal.
-    const report = context.machine ? createRebaseReport() : undefined;
-    if (report) context.machine?.rebase(report);
-    if (!input.trim()) throw new Error("Provide an existing branch or absolute worktree path to rebase.");
-    const repository = await services.discoverRepository(context.cwd);
-    await context.machine?.repository(repository);
-    const config = await services.loadConfig(repository);
-    // A machine consumer gets exact-selection guidance, never a chooser.
-    const { choose: _choose, ...withoutChooser } = context;
-    const selectionContext = report ? withoutChooser : context;
-    const selected = await selectRegisteredWorktree(services, repository, config, input, selectionContext,
-      { command: "rebase", past: "rebased", rerun: "timber rebase" },
-      // Only the machine record snapshots status; plain rebase inspects at preflight.
-      { inspectStatus: report !== undefined });
-    if (selected === null) { context.io.stdout("Cancelled.\n"); return 0; }
-    if (!report) return services.rebaseWorktree(repository, selected, config, options.base, context.io);
-    // Snapshot before the rebase; the saved base is read again afterwards.
-    await context.machine?.worktree(selected, false);
-    try {
-      return await services.rebaseWorktree(repository, selected, config, options.base, context.io, report);
-    } finally {
-      await context.machine?.refreshMetadata();
-    }
+    return runBaseUpdate(services, input, context, {
+      command: "rebase", past: "rebased", createReport: createRebaseReport,
+      attach: report => context.machine?.rebase(report),
+      update: (repository, worktree, config, ...report) =>
+        services.rebaseWorktree(repository, worktree, config, options.base, context.io, ...report),
+    });
   };
 
   /** Explicit per-invocation opt-in; every refusal here happens before any Git change. */

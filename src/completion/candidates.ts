@@ -19,6 +19,11 @@ function filtered(values: readonly string[], prefix: string): string[] {
   return [...new Set(values)].filter(value => value.startsWith(prefix)).sort();
 }
 
+/** `rebase` and `merge` take the same worktree and base selectors. */
+const isBaseUpdate = (command: Command) => command.name() === "rebase" || command.name() === "merge";
+
+const operandMode = (name: string) => name === "merge" ? "rebase" : name as "open" | "done" | "rebase";
+
 /** Raw selectors, independent of any shell's quoting or transport protocol. */
 async function repositoryCandidates(cwd: string, mode: "open" | "done" | "rebase" | "base" | "rebase-base"): Promise<string[]> {
   try {
@@ -109,13 +114,13 @@ export async function completionCandidates(program: Command, request: Completion
   if (expectingValue) {
     const previous = words.at(-1);
     if (previous === "--tool" && command.parent?.name() === "arena") return filtered([...nativeArenaTools, "manual"], prefix);
-    return previous === "--base" ? filtered(await repositoryCandidates(cwd, command.name() === "rebase" ? "rebase-base" : "base"), prefix) : [];
+    return previous === "--base" ? filtered(await repositoryCandidates(cwd, isBaseUpdate(command) ? "rebase-base" : "base"), prefix) : [];
   }
   if (!endOptions && prefix.startsWith("--tool=") && command.parent?.name() === "arena") {
     return filtered([...nativeArenaTools, "manual"].map(value => "--tool=" + value), prefix);
   }
   if (!endOptions && prefix.startsWith("--base=") && options.some(option => option.long === "--base")) {
-    return filtered((await repositoryCandidates(cwd, command.name() === "rebase" ? "rebase-base" : "base")).map(value => "--base=" + value), prefix);
+    return filtered((await repositoryCandidates(cwd, isBaseUpdate(command) ? "rebase-base" : "base")).map(value => "--base=" + value), prefix);
   }
   if (!endOptions && prefix.startsWith("-")) {
     return filtered(options.flatMap(option => [option.short, option.long].filter((flag): flag is string => !!flag)), prefix);
@@ -126,8 +131,8 @@ export async function completionCandidates(program: Command, request: Completion
   if (command.name() === "create" && command.parent?.name() === "backup") return filtered(await repositoryCandidates(cwd, "rebase"), prefix);
   if (command.parent?.name() === "backup") return [];
   if (command.name() === "publish" || command.name() === "pr" || command.name() === "base") return filtered(await repositoryCandidates(cwd, "rebase"), prefix);
-  if (command.name() === "open" || command.name() === "done" || command.name() === "rebase") {
-    return filtered(await repositoryCandidates(cwd, command.name() as "open" | "done" | "rebase"), prefix);
+  if (command.name() === "open" || command.name() === "done" || isBaseUpdate(command)) {
+    return filtered(await repositoryCandidates(cwd, operandMode(command.name())), prefix);
   }
   return [];
 }

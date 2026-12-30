@@ -452,7 +452,7 @@ The primary worktree is marked `primary`; detached HEAD shows `(detached HEAD)`.
 Dirty status includes modified and untracked file counts. Staged and unstaged
 changes to the same file count once; a rename counts as one modified file.
 Listing does not read ignored files such as `.env` or `node_modules`, so large
-ignored folders do not slow it down; `done` and `rebase` still check them.
+ignored folders do not slow it down; `done`, `rebase` and `merge` still check them.
 Missing or inaccessible worktrees stay visible with `unknown` status; `missing`,
 `locked`, and `prunable` markers describe their state. Control
 characters in paths are escaped so each worktree occupies one row.
