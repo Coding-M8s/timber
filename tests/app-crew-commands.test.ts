@@ -6,7 +6,7 @@ import type { CrewRequest } from "../src/services";
 import { crew, fakeApp, session, withApp } from "./helpers/crew-app";
 
 const posix = process.platform !== "win32";
-const all = ["propose", "delegate", "wait", "send", "status", "ask", "add"];
+const all = ["propose", "delegate", "wait", "send", "status", "ask", "add", "land"];
 const id = "a".repeat(32);
 
 type App = Awaited<ReturnType<typeof fakeApp>>;
@@ -179,6 +179,69 @@ test.skipIf(!posix)("add run again after no decision yet does not ask twice", as
   }, all);
 });
 
+const landed = { result: "ready", branch: "landing/2026-12-29", landed: ["GH-12", "GH-14"], setAside: [], text: "It passed." };
+
+test.skipIf(!posix)("land sends the workers sorted and once each, and prints every result", async () => {
+  await withApp(async app => {
+    const aside = { worker: "GH-15", reason: "breaks-together", with: ["GH-12"], text: "Fails with GH-12." };
+    const replies = [
+      landed,
+      { ...landed, setAside: [aside] },
+      { result: "failed", branch: null, landed: [], setAside: [{ worker: "GH-12", reason: "a reason added later", text: "Why." }], text: "It failed." },
+      { result: "stopped", branch: null, landed: [], setAside: [], text: "Stopped.\n\u009b31m" },
+    ];
+    for (const reply of replies) {
+      const output = await exchange(app, { command: "land", workers: ["worker:docs", "github:14", "gh-12", "GH-012"] },
+        ["land", "GH-12", "GH-14", "worker:docs"], { workers: ["GH-12", "GH-14", "worker:docs"] }, reply);
+      expect(JSON.parse(output.stdout)).toEqual(reply);
+      expect(output.stdout.indexOf("\n")).toBe(output.stdout.length - 1);
+      expect(output.stdout).not.toContain("\u009b");
+      expect(output.stderr).toBe("");
+    }
+  }, all);
+});
+
+test.skipIf(!posix)("land passes through fields a newer app added, without the reply's envelope", async () => {
+  await withApp(async app => {
+    const reply = { ...landed, check: "bun test", setAside: [{ worker: "GH-15", reason: "needs", text: "Needs GH-9.", needs: "GH-9" }] };
+    const output = await exchange(app, { command: "land", workers: ["GH-12"] }, ["land", "GH-12"], { workers: ["GH-12"] }, reply);
+    expect(JSON.parse(output.stdout)).toEqual(reply);
+  }, all);
+});
+
+test.skipIf(!posix)("land finds the same request for the same workers in any order, named once or twice", async () => {
+  await withApp(async app => {
+    for (const workers of [["GH-14", "GH-12"], ["gh-12", "GH-14", "github:12"]]) {
+      const run = crew({ command: "land", workers }, env(app), { waitMs: 20 });
+      expect(await run.status).toBe(3);
+      expect(run.output.stderr).toBe("The landing has not finished. Run the same command again to keep waiting.\n");
+    }
+    expect(await app.requests()).toEqual([`land-${hashed(["land", "GH-12", "GH-14"])}.request.json`]);
+  }, all);
+});
+
+test.skipIf(!posix)("land sorts the names by code unit, not by number", async () => {
+  await withApp(async app => {
+    expect(await crew({ command: "land", workers: ["GH-9", "GH-12"] }, env(app), { waitMs: 20 }).status).toBe(3);
+    expect(await app.request() as unknown).toMatchObject({ workers: ["GH-12", "GH-9"] });
+  }, all);
+});
+
+test.skipIf(!posix)("land takes 1 to 20 different workers, all of them usable", async () => {
+  await withApp(async app => {
+    const many = (count: number) => Array.from({ length: count }, (_, index) => `GH-${index + 1}`);
+    const cases: [string[], RegExp][] = [[[], /1 to 20 workers/u], [many(21), /1 to 20 workers/u],
+      [["GH-1", "docs"], /is not a worker/u]];
+    for (const [workers, message] of cases) {
+      const run = crew({ command: "land", workers }, env(app));
+      expect(await run.status).toBe(1);
+      expect(run.output.stderr).toMatch(message);
+    }
+    expect(await readdir(app.folder)).toEqual(["app"]);
+    expect(await crew({ command: "land", workers: [...many(20), "gh-1"] }, env(app), { waitMs: 20 }).status).toBe(3);
+  }, all);
+});
+
 test.skipIf(!posix)("a refusal reaches the agent in plain words", async () => {
   await withApp(async app => {
     const running = crew({ command: "delegate", worker: "GH-12", file: await brief(app) }, env(app));
@@ -202,6 +265,8 @@ test.skipIf(!posix)("an unreadable reply says what may already have happened", a
       [{ command: "add", worker: "GH-12" }, { decision: "added", text: "" }, /may already have decided/u],
       [{ command: "wait" }, { event: { type: "stalled", worker: "GH-12", text: "" } }, /event may have been lost/u],
       [{ command: "status" }, { status: { schemaVersion: 2 } }, /Run the command again\./u],
+      [{ command: "land", workers: ["GH-12"] }, { ...landed, result: undefined }, /may have run: check the app before running it again/u],
+      [{ command: "land", workers: ["GH-12"] }, { ...landed, result: "merged" }, /may have run/u],
     ];
     for (const [request, reply, message] of cases) {
       const running = crew(request, env(app));
@@ -257,7 +322,8 @@ test.skipIf(!posix)("an app that cannot answer a command is named before its arg
   await withApp(async app => {
     const missing = join(app.root, "missing.md");
     const requests: CrewRequest[] = [{ command: "propose", file: missing }, { command: "add", worker: "12" }, { command: "delegate", worker: "12", file: missing },
-      { command: "wait" }, { command: "send", worker: "12", file: missing }, { command: "status" }];
+      { command: "wait" }, { command: "send", worker: "12", file: missing }, { command: "status" },
+      { command: "land", workers: ["12"] }];
     for (const request of requests) {
       const old = crew(request, env(app));
       expect(await old.status).toBe(4);
@@ -382,6 +448,7 @@ test.skipIf(!posix)("only send and delegate read a note", async () => {
       [{ command: "ask", file }, "No answer yet."],
       [{ command: "wait" }, "Nothing yet."],
       [{ command: "status" }, "No status yet."],
+      [{ command: "land", workers: ["GH-12"] }, "The landing has not finished."],
     ];
     for (const [request, said] of cases) {
       await gaveUp(app, request);

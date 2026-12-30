@@ -15,6 +15,8 @@ import type { CommandContext, CrewRequest } from "./services";
 const FILE_LIMIT = 16 * 1024;
 /** The most characters a role, agent or model name may have. */
 const NAME_LIMIT = 128;
+/** The most workers one `land` may name. */
+const LAND_LIMIT = 20;
 
 const jsonLine = (value: unknown) => `${jsonDisplay(value)}\n`;
 const worker = z.string();
@@ -35,6 +37,16 @@ const status = z.looseObject({
   checks: z.array(z.looseObject({ worker, state: z.enum(["pending", "passed", "failed"]) })),
   limits: z.array(z.looseObject({ agent: z.string(), usedPercent: z.number(), resetsAt: nullable })),
 });
+
+/** How a landing ended. The envelope is dropped; everything else is printed, fields a newer app added included. */
+const landing = z.looseObject({
+  schemaVersion: z.literal(1), id: z.string(), outcome: z.literal("answered"),
+  result: z.enum(["ready", "failed", "stopped"]),
+  branch: nullable,
+  landed: z.array(worker),
+  setAside: z.array(z.looseObject({ worker, reason: z.string(), with: z.array(worker).optional(), text: z.string() })),
+  text: z.string(),
+}).transform(({ schemaVersion, id, outcome, ...result }) => ({ stdout: jsonLine(result) }));
 
 const accepted = z.object({}).transform(() => ({ stdout: "The Timber app accepted it.\n" }));
 const MAY_BE_ACCEPTED = "The app may already have accepted it: check timber crew status --json before running it again.";
@@ -64,6 +76,10 @@ const replies: Record<CrewRequest["command"], Replies> = {
   add: {
     answer: decision, notYet: "No decision yet.", kept: "request",
     unreadable: "The person may already have decided: ask them to check the Orchestration board before running it again.",
+  },
+  land: {
+    answer: landing, notYet: "The landing has not finished.", kept: "request",
+    unreadable: "The landing may have run: check the app before running it again.",
   },
   ask: {
     answer: z.object({ from: z.enum(["person", "orchestrator"]), text: z.string() }).transform(({ from, text }) => {
@@ -142,6 +158,13 @@ function assignee(request: Extract<CrewRequest, { command: "delegate" }>): Recor
   return { role, agent, model };
 }
 
+/** The workers to land, sorted and once each, so that the same set of them finds the same request. */
+function landWorkers(inputs: string[]): string[] {
+  const workers = [...new Set(inputs.map(workerName))].sort();
+  if (workers.length === 0 || workers.length > LAND_LIMIT) throw fail(`land takes 1 to ${LAND_LIMIT} workers.`);
+  return workers;
+}
+
 /** The arguments to hash and the record's own fields, once everything the command names is usable. */
 async function sent(request: CrewRequest, cwd: string): Promise<Pick<CrewCommand, "hashed" | "fields">> {
   switch (request.command) {
@@ -158,6 +181,10 @@ async function sent(request: CrewRequest, cwd: string): Promise<Pick<CrewCommand
       const { role, agent, model } = assignee(request);
       const text = await fileText(request.file, cwd);
       return { hashed: [name, role, agent, model, text], fields: { ...given({ worker: name, role, agent, model }), text } };
+    }
+    case "land": {
+      const workers = landWorkers(request.workers);
+      return { hashed: workers, fields: { workers } };
     }
     case "add": {
       const name = workerName(request.worker);

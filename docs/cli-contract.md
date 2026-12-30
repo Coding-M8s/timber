@@ -2528,6 +2528,10 @@ failure before the handoff end with a line of their own:
   answers its question.
 - `wait` returns when a worker finishes, fails or asks something.
 - `status --json` prints workers, queue, pull requests, checks and plan limits.
+- `land <worker>...` asks the app to land the branches of 1 to 20 workers as one
+  tested stack and prints how it ended, as one JSON object. A `result` of `ready`
+  means tested, not approved, pushed or merged: the person still approves it in
+  the app.
 - `add <worker> [file]` asks the person to add a task to the orchestrator's
   plan, with the file as its brief, and prints the decision. Any session may run
   it, as may `ask`; the others are the orchestrator's.

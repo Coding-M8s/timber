@@ -128,7 +128,7 @@ These commands work only when the environment has `TIMBER_APP_CREW` set.
 | Command | Who may run it |
 | --- | --- |
 | `ask`, `add` | any session |
-| `propose`, `delegate`, `wait`, `send`, `status` | the orchestrator only |
+| `propose`, `delegate`, `wait`, `send`, `status`, `land` | the orchestrator only |
 
 Files are UTF-8 text, at most 16 KiB, with no secrets. `<worker>` is an issue
 (`GH-12`, `ENG-42`, `linear:ENG-42`) or `worker:<name>`.
@@ -173,6 +173,16 @@ orchestrator may do it, ask the person to start the orchestrator, or use `add`.
   adding `--question <questionId>`.
 - `timber crew status --json`: workers, queue, pull requests, checks and plan
   limits. After an exit 3, the next one may be old: run it once more.
+- `timber crew land <worker>...`: ask the app to combine the branches of 1 to 20
+  workers into one tested stack. Name only workers of the approved plan whose
+  `ready` event arrived. The check takes a while, so expect exit 3 and run the
+  identical command again. Prints JSON with `result` (`ready`, `failed` or
+  `stopped`), `branch`, `landed`, `setAside` and `text`; exit 0 does not mean it
+  passed. A `result` of `ready` means the stack passed its check, not that it is
+  approved, pushed or merged: the person still approves it in the app. Send each
+  worker in `setAside` a follow-up that gives its `text`, and land again once it
+  is `ready`. `land` needs a Timber app version that answers it. An older one
+  gets exit 4, saying to update the app, and nothing is sent.
 
 `delegate` and `send` outside an approved plan wait for the person.
 

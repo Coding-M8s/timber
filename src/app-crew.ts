@@ -61,7 +61,7 @@ export interface CrewCommand {
   /** The arguments hashed after the command's name, so that running it again finds its request. */
   hashed: (string | null)[];
   /** The request's fields besides the ones every request has. */
-  fields: Record<string, string>;
+  fields: Record<string, string | string[]>;
   /** Checks the fields of an `answered` reply and answers what to print: stdout, and a note for stderr. */
   answer: z.ZodType<{ stdout: string; note?: string }>;
   /** Said when one run ends before the app has replied. */
