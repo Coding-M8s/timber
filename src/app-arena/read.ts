@@ -1,6 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { execa } from "execa";
 import { safeDiagnostic } from "../display";
+import { PrivateFolderError } from "../platform/private-storage";
 import { arenaAgentLaunch, assertArenaAttemptResumable } from "../arena/launch";
 import { recoverArenaParticipant } from "../arena/recovery";
 import { arenaLocation, listArenaNames, observeArena, readArena, readArenaPick, validateArenaAttempt } from "../arena/storage";
@@ -203,7 +204,7 @@ async function readEntry(repository: RepositoryContext, name: string): Promise<A
   return entry;
 }
 
-/** Read-only: never takes a lock, writes a record, or changes a ref. */
+/** Never takes a lock, writes a record, or changes a ref; may make a readable-only Timber folder private. */
 export async function readAppArenaList(cwd: string, services: Pick<AppArenaServices, "discoverRepository">): Promise<AppArenaListRecord> {
   const record: AppArenaListRecord = { schemaVersion: 1, repository: null, diagnostic: null, arenas: [] };
   let repository: RepositoryContext;
@@ -215,7 +216,10 @@ export async function readAppArenaList(cwd: string, services: Pick<AppArenaServi
   }
   let names: string[];
   try { names = await listArenaNames(repository); }
-  catch { return { ...record, diagnostic: "Cannot read private arena storage; inspect <git common dir>/timber/arenas." }; }
+  catch (error) {
+    return { ...record, diagnostic: error instanceof PrivateFolderError ? safeDiagnostic(error.message)
+      : "Cannot read private arena storage; inspect <git common dir>/timber/arenas." };
+  }
   record.arenas = await Promise.all(names.map(name => readEntry(repository, name)));
   return record;
 }

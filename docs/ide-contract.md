@@ -3480,9 +3480,11 @@ timber backup list --json
 
 It prints one `BackupListRecord` (schema version 1) plus newline to stdout and
 exits with the record's `exitCode`: 0, or 1 when the repository or its backup
-storage could not be read. The record is printed in both cases and stderr stays
-empty. It never prompts, never writes files, never changes a ref or backup
-storage, and contacts nothing. The schema, ordering and failure rules are in the
+storage could not be read. The record is printed in both cases. It never prompts,
+never writes files, never changes a ref or backup contents, and contacts nothing.
+stderr stays empty unless Timber made a readable-only
+[storage folder](cli-contract.md#storage-folder-permissions-379) private, which it
+reports there in one line per folder. The schema, ordering and failure rules are in the
 [CLI contract](cli-contract.md#backup-list-deletion-and-done-lifecycle-120).
 
 - Timber decides which backups are usable and which are protected; the app shows
@@ -3661,7 +3663,9 @@ the repository with stdin closed. It prints one `ArenaListRecord` plus newline
 to stdout and exits 0, or 1 when the repository or any arena could not be read;
 the record is printed in both cases. It never prompts, takes no lock, writes no
 file or record, changes no ref, and contacts nothing. It also reads arenas whose
-invocation lock is held.
+invocation lock is held. The one change it may make is setting a readable-only
+[storage folder](cli-contract.md#storage-folder-permissions-379) to 0700, with a
+line on stderr; `__app-arena launch` does the same.
 
 ```ts
 type ArenaListRecord = {

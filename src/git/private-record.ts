@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { lstat, open, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { assertPrivateStorage, protectNewStorage } from "../platform/private-storage";
+import { assertPrivateStorage, ensurePrivateFolder, PrivateFolderError, protectNewStorage } from "../platform/private-storage";
 
 /** One small JSON record in a worktree's private Git metadata directory. */
 export type PrivateRecordRead =
@@ -32,21 +32,13 @@ export async function readPrivateRecord(directory: string, file: string, maxByte
   }
 }
 
-/** Create the private directory if needed and refuse one that other users can reach. */
+/** Create the private directory if needed and refuse one that others could have changed. */
 export async function preparePrivateDirectory(directory: string, label: string): Promise<void> {
-  try {
-    await mkdir(directory, { mode: 0o700 });
-    await protectNewStorage(directory);
-  } catch (error) {
-    if (!(typeof error === "object" && error !== null && "code" in error && error.code === "EEXIST")) {
-      throw new Error(`Cannot create private ${label} metadata; worktree retained. Check Git directory permissions.`);
-    }
+  try { await ensurePrivateFolder(directory, { create: true }); }
+  catch (error) {
+    if (error instanceof PrivateFolderError) throw error;
+    throw new Error(`Cannot create private ${label} metadata; worktree retained. Check Git directory permissions.`);
   }
-  const directoryInfo = await lstat(directory);
-  if (!directoryInfo.isDirectory() || (process.platform !== "win32" && (directoryInfo.mode & 0o077) !== 0)) {
-    throw new Error(`${label[0]!.toUpperCase()}${label.slice(1)} metadata directory is unsafe; no association saved.`);
-  }
-  await assertPrivateStorage(directory, directoryInfo, true);
 }
 
 /** Atomically replace `file` with `content`; throws without a user-facing message. */

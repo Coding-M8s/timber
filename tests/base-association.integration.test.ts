@@ -277,7 +277,7 @@ test.each([false, true])("metadata publication failure reports actual Git outcom
     const file = await metadata(target);
     const record = await readFile(file, "utf8");
     const hook = join(primary, ".git/hooks/pre-rebase");
-    await writeFile(hook, '#!/bin/sh\nchmod 755 "$TIMBER_TEST_METADATA_DIR"\n');
+    await writeFile(hook, '#!/bin/sh\nchmod 770 "$TIMBER_TEST_METADATA_DIR"\n');
     await chmod(hook, 0o755);
     const result = await execa(process.execPath, ["--no-env-file", entry, "rebase", target, "--base", "refs/heads/alternate"], {
       cwd: primary, reject: false, timeout: 10_000,
@@ -285,6 +285,7 @@ test.each([false, true])("metadata publication failure reports actual Git outcom
     });
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("base association could not be saved");
+    expect(result.stderr).toContain("others can write to it");
     expect(result.stderr).toContain(conflict ? "paused with conflicts" : "completed (or was already up to date)");
     expect(await readFile(file, "utf8")).toBe(record);
     expect(await git(primary, "rev-parse", "alternate")).toBe(incoming);

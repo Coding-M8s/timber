@@ -716,6 +716,28 @@ Exit codes: 0 for `deleted`, `absent` and `cancelled`; 1 for `refused`, for
 `failed` (the remote could not be read or refused the push; the stderr line, or
 `diagnostic`, names the ref), and when a local review ref could not be deleted.
 
+## Storage folder permissions (#379)
+
+This covers Timber's folders under a Git directory: `timber/`, `timber/backups/`,
+`timber/arenas/` and `timber/arenas/<name>/` in the common directory, and the
+`timber/` folder in a linked worktree's administrative directory. It applies to
+backup and arena commands, including their read-only listings, and whenever
+Timber saves, moves or clears a saved base or issue link. On Linux and macOS:
+
+- A folder you own that others can read or enter, but not write to, is set to
+  0700. Timber reports `Made <folder> private (mode 0700); other users could read
+  it.` on stderr and continues.
+- A folder that others can write to is refused, since they could have changed its
+  contents. The error names the folder and shows the `chmod 700` command to run
+  after checking them.
+- A link, something that is not a folder, or a folder owned by another user is
+  refused. This also applies to root.
+
+Refused folders are left unchanged. Files and per-backup folders inside them are
+never repaired and keep their own private checks. On Windows, permissions are
+checked but never changed, and the error names the folder. Reading a saved base
+or issue link does not check or change folder permissions.
+
 ## Saved worktree bases (#79)
 
 `new` saves its resolved canonical base ref in private, versioned Git-admin metadata
@@ -913,7 +935,8 @@ describes copied files, manifests and blobs, it means the file copy that
 Storage lives in `<commonGitDir>/timber/backups/`, outside every worktree, so
 `timber done` or `git worktree remove` cannot delete it. Deleting the repository's
 common Git directory deletes its backups. Directories are 0700 and files 0600
-(private ACLs on Windows). A published file copy `<id>/` holds `record.json`,
+(private ACLs on Windows), and [readable-only folders are
+repaired](#storage-folder-permissions-379). A published file copy `<id>/` holds `record.json`,
 `manifest.json` and numbered regular-file blobs; a snapshot holds only
 `record.json`. IDs are
 `<UTC YYYYMMDDTHHMMSSZ>-<8 lowercase hex>`. The private ref
@@ -1061,7 +1084,8 @@ lifecycle are below (#120); retention and the storage warning follow (#121).
 
 ## Backup list, deletion and done lifecycle (#120)
 
-`timber backup list` is read-only. It reads `<commonGitDir>/timber/backups/` and
+`timber backup list` is read-only, apart from making a readable-only
+[storage folder](#storage-folder-permissions-379) private. It reads `<commonGitDir>/timber/backups/` and
 `refs/timber/backups/` and prints, for each usable backup, its ID, source branch
 (or `detached HEAD`), creation time, snapshot size and entry count, recorded source
 worktree path, protection status and expiry, followed by the total size. Names,
@@ -1085,7 +1109,8 @@ copies of ignored files such as `.env` after their source worktree is removed.
 `timber backup list --json` prints the same list for app consumers as one JSON
 object plus newline on stdout, schema version 1 (`schemaVersion: 1`). It reads the
 same inventory, validation and protection as the text form, so the two never
-disagree, and it is just as read-only: it changes no files, refs or backup storage,
+disagree, and it is just as read-only: it changes no files, refs or backup storage
+contents,
 creates nothing when storage is missing, and skips the first-use setup hint. It
 never includes snapshot file names or contents.
 
@@ -1128,9 +1153,10 @@ type BackupListRecord = {
 
 Unusable entries, leftovers, unfinished deletions and protected backups keep `outcome:
 "succeeded"` and exit 0, as in the text form; exit 0 does not mean every entry is
-usable. Storage that is not private, a ref listing Git cannot read, or a failed
+usable. A refused storage folder, a ref listing Git cannot read, or a failed
 repository discovery give `outcome: "failed"`, exit 1, empty lists and
-`totalBytes: 0`, with nothing on stderr. Names, branches and paths are raw values
+`totalBytes: 0`. The only stderr output is the notice for a
+[storage folder made private](#storage-folder-permissions-379). Names, branches and paths are raw values
 (JSON-escaped on the wire), not the escaped terminal rendering; treat them as
 untrusted text. `reason` is the text form's terminal-safe wording, not a stable
 code. `expiry: null` means no recorded retention policy; the non-null form is
@@ -3115,7 +3141,7 @@ heads; unknown/unreachable remote collisions cannot be ruled out offline.
 Creation still rechecks local targets and expected physical paths at mutation time.
 
 Reserve `<commonGitDir>/timber/arenas/<name>/` exclusively after source finalization.
-Private dirs 0700/files 0600 hold immutable `task.txt` and atomic versioned manifest.
+Private dirs 0700 ([repair rule](#storage-folder-permissions-379))/files 0600 hold immutable `task.txt` and atomic versioned manifest.
 Manifest reads have no fixed byte ceiling tied to attempt count; regular-file,
 private-permission, symlink, schema, and identity checks still apply. Task snapshots
 retain their separate 1 MiB limit. V2 includes arena/attempt UUIDs, canonical repository identity, pinned base, source
