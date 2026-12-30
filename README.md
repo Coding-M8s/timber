@@ -68,6 +68,13 @@ macOS. Timber never edits startup files, so add the line for your shell yourself
 Zsh also needs `autoload -Uz compinit; compinit` in `~/.zshrc`, unless a framework
 such as Oh My Zsh already runs it.
 
+## Desktop app (beta)
+
+The [Timber app](https://github.com/Coding-M8s/timber-app) shows every
+repository, worktree, agent, and terminal in one window. It is a beta for
+Linux x64 and Windows x64 and brings its own Timber. Download it from its
+[releases](https://github.com/Coding-M8s/timber-app/releases/latest).
+
 ## Everyday commands
 
 Run these inside the Git repository you want to work on:
