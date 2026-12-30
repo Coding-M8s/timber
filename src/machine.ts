@@ -7,6 +7,7 @@ import type { AppConfigReport } from "./app-config/settings";
 import type { ArenaNewReport, ArenaPickReport } from "./arena/report";
 import type { BackupDeleteReport } from "./backup/lifecycle";
 import type { BackupCreateReport, BackupRestoreReport } from "./backup/service";
+import type { MergeReport } from "./git/merge";
 import type { RebaseReport } from "./git/rebase";
 import type { BaseChangeReport } from "./commands/base";
 import type { PublishReport } from "./git/publish";
@@ -26,6 +27,8 @@ export interface MachineReporter {
   inventory(entries: readonly InventoryEntry[]): Promise<void>;
   /** Attaches the live rebase report; it is read once the handler has finished. */
   rebase(report: RebaseReport): void;
+  /** Attaches the live merge report; it is read once the handler has finished. */
+  merge(report: MergeReport): void;
   /** Attaches the live publish report; it is read once the handler has finished. */
   publish(report: PublishReport): void;
   /** Attaches the live base change report; it is read once the handler has finished. */
@@ -83,7 +86,7 @@ interface WorktreeRecord extends Worktree {
 
 export interface MachineRecord {
   schemaVersion: 1;
-  command: "ls" | "new" | "open" | "done" | "rebase" | "base" | "publish" | "pr" | "config" | "backup-create" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
+  command: "ls" | "new" | "open" | "done" | "rebase" | "merge" | "base" | "publish" | "pr" | "config" | "backup-create" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
   outcome: "succeeded" | "cancelled" | "failed";
   exitCode: number;
   repository: RepositoryIdentity | null;
@@ -94,6 +97,8 @@ export interface MachineRecord {
   worktrees?: WorktreeRecord[];
   /** Present only for rebase. */
   rebase?: RebaseReport;
+  /** Present only for merge. */
+  merge?: MergeReport;
   /** Present only for publish. */
   publish?: PublishReport;
   /** Present only for base: the saved base before and after. */
@@ -129,6 +134,16 @@ async function worktreeRecord({ worktree: tree, base, issue }: InventoryEntry): 
 }
 
 const unread = { kind: "invalid", reason: "unreadable" } as const;
+
+/** Why a command that returned nonzero failed, from the report it attached. */
+function exitDiagnostic({ rebase, merge, backupCreate }: MachineRecord): string {
+  if (rebase?.result === "conflicts") return "Rebase paused with conflicts; resolve and stage them, then continue or abort with Git in the worktree.";
+  if (rebase !== undefined) return "Git rebase failed or was interrupted; inspect the worktree with Git before retrying.";
+  if (merge?.result === "conflicts") return "Merge paused with conflicts; resolve and stage them, then continue or abort with Git in the worktree.";
+  if (merge !== undefined) return "Git merge failed or was interrupted; inspect the worktree with Git before retrying.";
+  if (backupCreate?.result === "created") return "The backup was created, but expiry cleanup before it did not delete every expired backup; see stderr.";
+  return "Command returned a nonzero exit status; reconcile the worktree inventory before retrying.";
+}
 
 /** One result after handler completion. Hooks keep their ordinary terminal IO. */
 export async function runMachineCommand(
@@ -168,6 +183,7 @@ export async function runMachineCommand(
     },
     inventory: async trees => { record.worktrees = await Promise.all(trees.map(worktreeRecord)); },
     rebase: report => { record.rebase = report; },
+    merge: report => { record.merge = report; },
     publish: report => { record.publish = report; },
     baseChange: report => { record.baseChange = report; },
     pr: report => { record.pr = report; },
@@ -189,13 +205,7 @@ export async function runMachineCommand(
       record.exitCode = (await action({ ...context, machine })) ?? 0;
       if (record.exitCode !== 0) {
         record.outcome = "failed";
-        record.diagnostic = record.rebase?.result === "conflicts"
-          ? "Rebase paused with conflicts; resolve and stage them, then continue or abort with Git in the worktree."
-          : record.rebase !== undefined
-            ? "Git rebase failed or was interrupted; inspect the worktree with Git before retrying."
-          : record.backupCreate?.result === "created"
-            ? "The backup was created, but expiry cleanup before it did not delete every expired backup; see stderr."
-            : "Command returned a nonzero exit status; reconcile the worktree inventory before retrying.";
+        record.diagnostic = exitDiagnostic(record);
       }
     } catch (error) {
       failed = true;

@@ -1,7 +1,7 @@
 # Timber CLI behavioral contract
 
 The additive [experimental IDE machine interface](ide-contract.md) defines opt-in
-`ls --json`, `backup list --json` and New/Open/Rebase/Publish/PR/backup restore
+`ls --json`, `backup list --json` and New/Open/Rebase/Merge/Publish/PR/backup restore
 `--result-file` records, plus hidden commands that let an app read settings, pull
 requests and linked issues, save and check settings, and delete one confirmed backup.
 Ordinary human commands and
@@ -92,6 +92,39 @@ even when conflicts are staged and the index has no unmerged paths. Native Git
 continuation/abort suffice; no Timber continuation flags. Without `--resolve`,
 no AI resolution, agent launch or backup happens, whatever `[agent]`, workflow or
 editor settings say.
+
+## Merge a base into a worktree (#381)
+
+`timber merge <branch-or-worktree> [--base <ref>] [--result-file <path>]` merges the
+worktree's base into its branch. It never changes the base and never merges a branch
+into its base. Use it for a branch that others are built on, such as an epic branch:
+existing commits keep their IDs and a published branch needs no force push. Use
+`rebase` for a linear history. A later `rebase` of a merged branch drops its merge
+commits, so conflicts resolved in them can come back.
+
+Selection, refused worktrees, base choice and base forms, fetching remote bases, the
+local base warning, saving the base used, revalidation, ignored-file preservation and
+the owned noninteractive Git process are the same as for
+[`rebase`](#rebase-an-existing-worktree-tim-28). There is no automatic stash, abort,
+push or tool launch. Histories with no common commit are refused.
+
+A branch that already contains the base is a no-op. One with no commits of its own
+fast-forwards. Any other gets one merge commit with the message
+`Merge <base> into <branch>`, where `<base>` is the branch name, `tag '<name>'`, or
+`pinned commit` for a commit base. `merge.ff`, `merge.autoStash`, `merge.log`,
+`rerere.autoUpdate`, `pull.twohead` and the branch's `mergeOptions` do not change the
+result. Content and signing policy, such as `merge.renames`,
+`merge.directoryRenames`, `merge.renormalize`, merge drivers, `commit.gpgSign` and
+`merge.verifySignatures`, stay the repository's own.
+
+The ignored-file check reads the merge result that Git computes without touching the
+worktree (`git merge-tree --write-tree`, Git 2.38 or newer), so it covers renamed
+directories. It runs only when the worktree has ignored files.
+
+Conflicts return nonzero, leave the merge paused, list every unmerged path, and print
+`git -C '<path>' merge --continue` / `--abort`. Any other nonzero Git result, such as
+a rejecting hook, is a failure; a merge Git left in progress stays for the user to
+continue or abort. Rerunning Timber refuses an existing operation.
 
 ## Assisted conflict resolution (#59)
 
@@ -781,12 +814,12 @@ result files and saved metadata keep full refs. Printed retry commands, and the
 not validate whether a saved branch still exists. Never infer parent branches from
 history or from a feature branch's publication upstream.
 
-`rebase` uses explicit selection before saved metadata, then existing config/default
+`rebase` and `merge` use explicit selection before saved metadata, then existing config/default
 selection. Missing saved targets stop with `--base` replacement guidance, without a
 fallback. Invalid metadata stops before mutation; stale identity records may be
 replaced by an explicit selection, while malformed or unreadable records require
 repair first. Save the selected canonical ref after success, an up-to-date result,
-or a verified paused rebase with unmerged conflicts. Other failures retain the
+or a verified paused rebase or merge with unmerged conflicts. Other failures retain the
 previous association. Metadata publication failure after rebase reports the actual
 Git outcome and recovery guidance; it never resets or aborts Git. Conflicts retain
 native Git continuation/abort behavior. A later native abort does not restore the
@@ -795,7 +828,7 @@ previous saved association. Cleanup uses the same saved-base precedence, with in
 ## Commit bases (#187)
 
 A saved base may be a commit instead of a branch. `new --base`, `open --base`,
-`rebase --base`, `base --set` and `done --base` accept a full commit hash (40 hex characters, or 64
+`rebase --base`, `merge --base`, `base --set` and `done --base` accept a full commit hash (40 hex characters, or 64
 in a SHA-256 repository, in any case). Timber checks offline that it names an
 existing commit object in the repository, refusing the hash of a tag object or
 any other object rather than peeling it, and stores it in lowercase. A tag given
@@ -811,7 +844,7 @@ unchanged. `ls` shows the first 12 characters in its BASE column, and
 [app interface](ide-contract.md#saved-base). Timber releases before this change
 read a commit record as malformed.
 
-`rebase` onto a commit base verifies the commit locally and never fetches or
+`rebase` or `merge` with a commit base verifies the commit locally and never fetches or
 warns about freshness, so it works offline. It saves the hash on the same
 outcomes as a branch base. `done` checks containment and content integration
 against the pinned commit; it never refreshes it, and a saved commit that no
@@ -827,7 +860,7 @@ base with `--base` guidance, as it does a local branch.
 
 ## Tag bases (#337)
 
-`new --base`, `open --base`, `rebase --base`, `base --set` and `done --base`
+`new --base`, `open --base`, `rebase --base`, `merge --base`, `base --set` and `done --base`
 accept a tag by name. Timber peels the tag to its commit and uses that commit as a
 [commit base](#commit-bases-187): the saved record holds the commit, not the tag's
 name, so moving or deleting the tag later does not change the base. Tags are read

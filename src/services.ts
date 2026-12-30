@@ -13,7 +13,9 @@ import type { ResolveBaseOptions } from "./git/branches";
 import type { NewBranchInspection } from "./git/new-collision";
 import type { IssueLink, IssueLinkRead, IssueLinkWrite } from "./git/issue-link";
 import type { BackupListRecord, ObservedRebase } from "./backup/lifecycle";
-import type { BaseWording, RebaseReport, RebaseRunOptions } from "./git/rebase";
+import type { BaseWording } from "./git/base-update";
+import type { MergeReport } from "./git/merge";
+import type { RebaseReport, RebaseRunOptions } from "./git/rebase";
 import type { PublishOptions, PublishReport } from "./git/publish";
 import type { PullRequestOptions, PullRequestReport } from "./github/pull-request";
 import type { TerminalChooser, TerminalTextPrompt } from "./selection";
@@ -84,6 +86,9 @@ export interface CommandServices {
   /** Select a saved/explicit base, fetch remote bases and rebase only a verified, clean registered worktree. */
   rebaseWorktree(repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig,
     explicitBase: string | undefined, io: CommandIO, report?: RebaseReport, options?: RebaseRunOptions): Promise<number>;
+  /** Select a saved/explicit base, fetch remote bases and merge it into a verified, clean registered worktree. */
+  mergeWorktree(repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig,
+    explicitBase: string | undefined, io: CommandIO, report?: MergeReport): Promise<number>;
   /** Push a verified registered worktree's branch under its own name; forces only over an explicitly named commit and never prompts. */
   publishWorktree(repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig,
     io: CommandIO, report?: PublishReport, options?: PublishOptions): Promise<number>;
@@ -225,6 +230,7 @@ export interface CommandHandlers {
   update?(options: { check?: boolean; version?: string }, context: CommandContext): Promise<number>;
   updateCheck?(context: CommandContext): Promise<number>;
   rebase?(input: string, options: RebaseOptions, context: CommandContext): Promise<number>;
+  merge?(input: string, options: { base?: string }, context: CommandContext): Promise<number>;
   /** Optional for existing embedders; production entry point wires the Timber app's crew commands. */
   crew?(request: CrewRequest, context: CommandContext): Promise<number>;
   /** Optional for existing embedders; production entry point wires publishing. */

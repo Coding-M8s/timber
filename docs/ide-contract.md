@@ -1,7 +1,7 @@
 # Experimental IDE machine interface (v1)
 
 This additive interface is experimental. It supports repository inventory,
-ordinary New/Open outcomes, Rebase, Publish and PR outcomes, reading, saving and
+ordinary New/Open outcomes, Rebase, Merge, Publish and PR outcomes, reading, saving and
 checking settings for app consumers, reading each worktree's pull request,
 reading when a pull request was opened and merged and how its first checks
 ended, reading the end of a failing check's log, listing who can review a
@@ -10,7 +10,7 @@ issue, listing recovery backups, creating, restoring or
 deleting one recovery backup, and listing, launching, creating and picking arenas.
 It does not change the existing
 human CLI, release version, setup/provider/workflow behavior, or platform promises.
-No IDE consumer is included. Rebase, Publish and PR records, native cleanup approval,
+No IDE consumer is included. Rebase, Merge, Publish and PR records, native cleanup approval,
 [settings for app consumers](#settings-for-app-consumers-experimental-v1),
 [pull requests for app consumers](#pull-requests-for-app-consumers-experimental-v1),
 [pull request history for app consumers](#pull-request-history-for-app-consumers-experimental-v1),
@@ -38,6 +38,7 @@ timber new 'jira:ENG-42' --branch 'ENG-42-short' --result-file /private/temp/new
 timber open 'GH-123' --result-file /private/temp/open.json --no-editor --no-agent
 timber open --setup --result-file /private/temp/retry.json --no-editor --no-agent -- '/absolute/worktree path'
 timber rebase --result-file /private/temp/rebase.json -- '/absolute/worktree path'
+timber merge --result-file /private/temp/merge.json -- '/absolute/worktree path'
 timber base --set origin/main --result-file /private/temp/base.json -- '/absolute/worktree path'
 timber publish --result-file /private/temp/publish.json -- '/absolute/worktree path'
 timber pr --title 'Add login' --result-file /private/temp/pr.json -- '/absolute/worktree path'
@@ -93,6 +94,9 @@ prompted for. A failed check writes a failed record and creates nothing. See
 failure rules. Rebase launches no editor or agent, so it has no launch flags to
 require. See [Rebase outcome](#rebase-outcome).
 
+`merge` accepts `--result-file <path>` under the same rules and also launches
+nothing. See [Merge outcome](#merge-outcome).
+
 `base` accepts `--result-file <path>` under the same rules and launches nothing.
 See [Base change outcome](#base-change-outcome).
 
@@ -142,7 +146,8 @@ content, so do not publish raw streams or result files as public logs.
 
 The following TypeScript notation defines the JSON values, not an importable SDK.
 All fields are required except the `worktrees` array, which exists only on `ls`,
-the `rebase` object, which exists only on `rebase`, the `publish` object, which
+the `rebase` object, which exists only on `rebase`, the `merge` object, which
+exists only on `merge`, the `publish` object, which
 exists only on `publish`, the `pr` object, which exists only on `pr`, the `config` object, which exists only on a
 [settings apply](#saving-settings), the `backupRestore` object, which exists only on `backup-restore`, and the
 `backupDelete` object, which exists only on `backup-delete`, and the `arenaNew` and
@@ -188,6 +193,10 @@ type RebaseRecord = {
   originalTip: string | null; // branch tip before the rebase
   conflicts: string[];        // worktree-relative unmerged paths; empty unless result is "conflicts"
   baseSaved: boolean;         // this run wrote the saved base association
+};
+
+type MergeRecord = Omit<RebaseRecord, "result"> & {
+  result: "merged" | "up-to-date" | "conflicts" | "refused" | "failed";
 };
 
 type BaseChangeRecord = {
@@ -257,7 +266,7 @@ type BackupDeleteRecord = {
 
 type RecordV1 = {
   schemaVersion: 1;
-  command: "ls" | "new" | "open" | "done" | "rebase" | "base" | "publish" | "pr" | "config" | "backup-create" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
+  command: "ls" | "new" | "open" | "done" | "rebase" | "merge" | "base" | "publish" | "pr" | "config" | "backup-create" | "backup-restore" | "backup-delete" | "arena-new" | "arena-pick";
   outcome: "succeeded" | "cancelled" | "failed";
   exitCode: number;
   repository: RepositoryIdentity | null;
@@ -266,6 +275,7 @@ type RecordV1 = {
   diagnostic: string | null;
   worktrees?: WorktreeRecord[]; // always present for ls, including failed ls
   rebase?: RebaseRecord;        // always present for rebase, including refusals
+  merge?: MergeRecord;          // always present for merge, including refusals
   baseChange?: BaseChangeRecord; // always present for base, including refusals
   publish?: PublishRecord;      // always present for publish, including refusals
   pr?: PullRequestRecord;       // always present for pr, including refusals
@@ -837,7 +847,7 @@ deletion.
 | `cancelled` | 0 | Existing interactive chooser cancelled before materialization, without command mutation. |
 | `failed` | 1 | Command failed. `diagnostic` contains terminal-safe failure text, not a stable error code. |
 
-Rebase is the exception to the `failed` row: a failed rebase exits with Git's own
+Rebase and merge are the exceptions to the `failed` row: a failed one exits with Git's own
 status or a signal status (for example 130 or 143), not always 1. `exitCode`
 always equals the real process exit code.
 
@@ -949,6 +959,31 @@ chooser, so `cancelled` does not occur. Select by exact branch or absolute path.
 After any outcome, refresh `ls --json` and read Git state before acting on the
 worktree. Never retry automatically after `conflicts` or `failed`. Progress
 streaming and automatic conflict resolution are not part of this interface.
+
+## Merge outcome
+
+`timber merge <branch-or-worktree> [--base <ref>] --result-file <path>` works as
+[rebase](#rebase-outcome) does, with `command: "merge"` and a `merge` object in
+place of `rebase`. The object's fields, when each is null, `baseSaved`,
+`worktree`, the chooser rule and the refusal cases are the same; `originalTip` is
+the branch tip before the merge and `baseCommit` the commit merged in. See
+[merge](cli-contract.md#merge-a-base-into-a-worktree-381).
+
+| `result` | `outcome` | Exit | Meaning |
+| --- | --- | --- | --- |
+| `merged` | `succeeded` | 0 | The branch fast-forwarded to `baseCommit`, or gained one merge commit. Existing commit IDs are unchanged. |
+| `up-to-date` | `succeeded` | 0 | The branch already contained `baseCommit`. Nothing changed. |
+| `conflicts` | `failed` | nonzero | Git paused with unmerged paths, listed in `conflicts`. The paused merge is left for the user. |
+| `refused` | `failed` | 1 | Timber declined before starting Git's merge. The branch, files and saved base are unchanged. |
+| `failed` | `failed` | nonzero | An operation broke: remote discovery or fetch, Git itself, a Git hook, an interruption, or saving the base. |
+
+A branch with no history in common with the base is also `refused`. A rejecting
+merge hook is `failed` and normally leaves the branch at `originalTip` with the
+merge still in progress; check Git state, then `git merge --continue` or
+`--abort`. After `conflicts`, the user resolves and stages the files and runs
+`git merge --continue`, or runs `git merge --abort`. A later abort does not
+restore the previous saved base. After any outcome, refresh `ls --json` and read
+Git state before acting on the worktree.
 
 ## Base change outcome
 

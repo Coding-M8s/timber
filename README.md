@@ -7,7 +7,7 @@ Git worktrees without the bookkeeping.
 ![Timber creating two worktrees, listing them, and removing one](docs/assets/demo.gif)
 
 Work on several Git branches at once, each in its own folder. Timber creates,
-opens, lists, rebases, and removes Git worktrees. It can also run setup scripts
+opens, lists, rebases, merges, and removes Git worktrees. It can also run setup scripts
 and launch your editor or coding assistant.
 
 ## Compared with plain `git worktree`
@@ -83,6 +83,7 @@ Run these inside the Git repository you want to work on:
 | `timber open my-feature --editor` | Open your configured editor |
 | `timber open my-feature --agent` | Start your configured assistant |
 | `timber rebase my-feature` | Rebase onto its saved base; [bases and recovery](docs/worktree-bases.md) |
+| `timber merge my-epic` | Merge its saved base into it, keeping commit IDs; [rebase or merge](docs/worktree-bases.md#rebase-or-merge) |
 | `timber rebase my-feature --resolve` | Let your assistant resolve conflicts; [assisted resolution](docs/rebase-resolve.md) |
 | `timber base my-feature --set origin/main` | Save or correct its base without rebasing (`--clear` removes it); [bases](docs/worktree-bases.md) |
 | `timber publish my-feature` | Push its branch and set the upstream; never force-pushes, except over a commit you name with [`--force-with-lease=<commit>`](docs/guide.md#publish-a-branch) |

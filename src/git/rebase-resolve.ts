@@ -9,7 +9,8 @@ import { samePath } from "../platform/paths";
 import type { CommandContext, CommandServices } from "../services";
 import type { AgentResult, RepositoryConfig, RepositoryContext, ResolveHandoff, Worktree, WorktreeInventory } from "../types";
 import { gitOperation } from "./operations";
-import { createRebaseReport, rebaseGitEnvironment, recovery, runOwnedGit, type OwnedGitResult } from "./rebase";
+import { baseUpdateEnvironment, rebaseRecovery, runOwnedGit, type OwnedGitResult } from "./base-update";
+import { createRebaseReport } from "./rebase";
 import { buildResolveTask, resolveAgentCommand } from "./rebase-resolve-task";
 import { assertWorktreeIdentity, listWorktreeInventory } from "./worktrees";
 import { gitCommand } from "../platform/git-command";
@@ -46,7 +47,7 @@ export function resolveHandoff(config: RepositoryConfig): ResolveHandoff {
 
 async function git(cwd: string, args: readonly string[]) {
   try {
-    return await execa(gitCommand(), [...args], { cwd, stdin: "ignore", reject: false, env: rebaseGitEnvironment, stripFinalNewline: false });
+    return await execa(gitCommand(), [...args], { cwd, stdin: "ignore", reject: false, env: baseUpdateEnvironment, stripFinalNewline: false });
   } catch {
     throw new Error("Could not run Git to inspect the paused rebase.");
   }
@@ -220,7 +221,7 @@ async function assist(
   const [headName, originalTip, onto] = await Promise.all(["head-name", "orig-head", "onto"]
     .map(name => optionalFile(join(rebaseDirectory, name))));
   if (!headName?.startsWith("refs/heads/") || !originalTip || !oid.test(originalTip) || !onto || !oid.test(onto)) {
-    throw new FormattedError(`Cannot identify the paused rebase's branch and commits; the assistant was not started.\n${recovery(path)}`);
+    throw new FormattedError(`Cannot identify the paused rebase's branch and commits; the assistant was not started.\n${rebaseRecovery(path)}`);
   }
   const branch = headName.slice("refs/heads/".length);
   if (selectedBranch !== null && selectedBranch !== branch) throw new Error("The paused rebase belongs to another branch; the assistant was not started.");
@@ -239,7 +240,7 @@ async function assist(
     throw new Error("The rebase is no longer paused; the assistant was not started.");
   }
   if (!before.unmerged.length) {
-    io.stderr(`error: The paused rebase has no unmerged paths, so there is nothing for the assistant to resolve. Review the staged changes yourself.\n${recovery(path)}\n`);
+    io.stderr(`error: The paused rebase has no unmerged paths, so there is nothing for the assistant to resolve. Review the staged changes yourself.\n${rebaseRecovery(path)}\n`);
     return 1;
   }
   const worktree: Worktree = { ...inventory, pathExists: true, status: { kind: "unknown", reason: "Not inspected" } };
@@ -257,13 +258,13 @@ async function assist(
     backupFailure = error instanceof Error ? error.message : "The backup failed.";
   }
   if (backupFailure !== null) {
-    io.stderr(`error: ${backupFailure}\nCould not create the recovery backup, so the assistant was not started. The rebase is still paused at ${safeDisplay(path)}.\n${recovery(path)}\n`);
+    io.stderr(`error: ${backupFailure}\nCould not create the recovery backup, so the assistant was not started. The rebase is still paused at ${safeDisplay(path)}.\n${rebaseRecovery(path)}\n`);
     return 1;
   }
   const backup = backupReport.id!;
   const checked = await readState(path, gitDirectory, branch);
   if (!sameStep(before, checked) || checked.unmerged.join("\0") !== before.unmerged.join("\0")) {
-    io.stderr(`error: The paused rebase changed while the backup was made, so the assistant was not started. Recovery backup: ${backup}.\n${recovery(path)}\n`);
+    io.stderr(`error: The paused rebase changed while the backup was made, so the assistant was not started. Recovery backup: ${backup}.\n${rebaseRecovery(path)}\n`);
     return 1;
   }
 
@@ -328,19 +329,19 @@ async function afterSession(
   if (after.unmerged.length) {
     io.stderr("error: The rebase is still paused with unmerged paths:\n");
     for (const conflict of after.unmerged) io.stderr(`  ${jsonDisplay(conflict)}\n`);
-    io.stderr(`Resolve and stage them, or rerun timber rebase --resolve to ask the assistant again.\n${recovery(path)}\n`);
+    io.stderr(`Resolve and stage them, or rerun timber rebase --resolve to ask the assistant again.\n${rebaseRecovery(path)}\n`);
     return failed();
   }
   io.stdout(`The rebase is still paused with every conflict staged. Review the result first: git -C ${shellQuoteForDisplay(path)} diff --cached\n`);
   const answer = await context.ask!("Continue the rebase now? Type y and press Enter to continue [y/N] ");
   if (answer !== "y" && answer !== "Y") {
-    io.stderr(`The rebase is still paused; nothing was continued.\n${recovery(path)}\n`);
+    io.stderr(`The rebase is still paused; nothing was continued.\n${rebaseRecovery(path)}\n`);
     return failed();
   }
   let continued: OwnedGitResult;
   try { continued = await runOwnedGit(path, ["rebase", "--continue"]); }
   catch {
-    io.stderr(`error: Git rebase --continue could not start or finish. No automatic abort or reset was attempted.\n${recovery(path)}\n`);
+    io.stderr(`error: Git rebase --continue could not start or finish. No automatic abort or reset was attempted.\n${rebaseRecovery(path)}\n`);
     return failed();
   }
   let final: ResolveState;
@@ -353,11 +354,11 @@ async function afterSession(
   if (final.operation === "rebase" && final.unmerged.length) {
     io.stderr("error: A later commit conflicts. The rebase is paused again with unmerged paths:\n");
     for (const conflict of final.unmerged) io.stderr(`  ${jsonDisplay(conflict)}\n`);
-    io.stderr(`Resolve them yourself, or rerun timber rebase --resolve to ask the assistant again.\n${recovery(path)}\n`);
+    io.stderr(`Resolve them yourself, or rerun timber rebase --resolve to ask the assistant again.\n${rebaseRecovery(path)}\n`);
     return failed();
   }
   const interrupted = continued.signal ?? continued.requestedSignal;
-  io.stderr(`error: ${interrupted ? `git rebase --continue was interrupted by ${interrupted}` : continued.exitCode === 0 ? "git rebase --continue finished, but the branch is not rebased onto the base" : "git rebase --continue failed (for example a hook rejected the commit)"}. Workspace retained; no automatic abort or reset.\n${final.operation === "rebase" ? recovery(path) : "Inspect the worktree with git status."}\n`);
+  io.stderr(`error: ${interrupted ? `git rebase --continue was interrupted by ${interrupted}` : continued.exitCode === 0 ? "git rebase --continue finished, but the branch is not rebased onto the base" : "git rebase --continue failed (for example a hook rejected the commit)"}. Workspace retained; no automatic abort or reset.\n${final.operation === "rebase" ? rebaseRecovery(path) : "Inspect the worktree with git status."}\n`);
   return failed();
 }
 
