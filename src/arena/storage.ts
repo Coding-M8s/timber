@@ -1,5 +1,5 @@
 import { pathKey, samePath } from "../platform/paths";
-import { assertPrivateStorage, protectNewStorage } from "../platform/private-storage";
+import { assertPrivateStorage, ensurePrivateFolder, PrivateFolderError, protectNewStorage } from "../platform/private-storage";
 import { constants } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
@@ -154,23 +154,13 @@ const manifestSchema = z.discriminatedUnion("version", [
   manifestV2Schema,
 ]);
 
-/** Existing metadata must be private real directories; never follow redirecting symlinks. */
+/** Metadata folders must be private real directories; never follow redirecting symlinks. */
 async function privateDirectory(path: string, create: boolean): Promise<void> {
-  if (create) {
-    try {
-      await mkdir(path, { mode: 0o700 });
-      await protectNewStorage(path);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST")
-        throw new Error("Cannot create private arena metadata directory.");
-    }
+  try { await ensurePrivateFolder(path, { create }); }
+  catch (error) {
+    if (error instanceof PrivateFolderError || !create) throw error;
+    throw new Error("Cannot create private arena metadata directory.");
   }
-  const info = await lstat(path);
-  if (!info.isDirectory() || (process.platform !== "win32" && (info.mode & 0o077) !== 0))
-    throw new Error(
-      "Unsafe arena metadata directory; inspect Git directory permissions.",
-    );
-  await assertPrivateStorage(path, info, true);
 }
 async function directory(
   repository: RepositoryContext,
@@ -259,6 +249,10 @@ function validateRecord(
       "Stale or inconsistent arena manifest; inspect retained state.",
     );
 }
+/** Failures that already say what to fix, so they are not replaced with a general one. */
+function namesItsProblem(error: unknown): boolean {
+  return error instanceof PrivateFolderError || (error instanceof Error && /Arena|arena|manifest/u.test(error.message));
+}
 async function readArenaRecord(
   repository: RepositoryContext,
   name: string,
@@ -296,8 +290,7 @@ async function readArenaRecord(
       );
     return { manifest, taskPath };
   } catch (error) {
-    if (error instanceof Error && /Arena|arena|manifest/u.test(error.message))
-      throw error;
+    if (namesItsProblem(error)) throw error;
     throw new Error(
       "Cannot read arena record or task snapshot; inspect private Git metadata. Nothing was recreated.",
     );
@@ -331,7 +324,7 @@ export interface ArenaObservation {
   createdAt: string | null;
 }
 
-/** Read a record without taking or requiring the lock; changes nothing. */
+/** Read a record without taking or requiring the lock; changes only readable-only folder permissions. */
 export async function observeArena(repository: RepositoryContext, name: string): Promise<ArenaObservation> {
   const { manifest, taskPath } = await readArenaRecord(repository, name, false);
   const dir = await directory(repository, name);
@@ -698,7 +691,8 @@ export async function validateArenaAttempt(
     )
       throw new Error("marker");
     return worktree;
-  } catch {
+  } catch (error) {
+    if (error instanceof PrivateFolderError) throw error;
     throw new Error(
       "Arena attempt identity is missing, stale, or replaced; inspect Git worktrees and private markers. Nothing was recreated.",
     );

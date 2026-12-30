@@ -3,7 +3,7 @@ import { lstat, readdir, readFile, realpath, rename, rmdir, unlink } from "node:
 import { join, relative, sep } from "node:path";
 import { FormattedError, safeDiagnostic, safeDisplay, shellQuoteForDisplay } from "../display";
 import { samePath } from "../platform/paths";
-import { assertPrivateStorage } from "../platform/private-storage";
+import { assertPrivateStorage, ensurePrivateFolder, PrivateFolderError } from "../platform/private-storage";
 import type { CommandIO } from "../services";
 import type { TerminalTextPrompt } from "../selection";
 import type { RepositoryContext } from "../types";
@@ -153,16 +153,17 @@ async function readRefs(gitCwd: string): Promise<Map<string, string>> {
 
 async function assertPrivateRoot(commonGitDir: string): Promise<boolean> {
   try {
-    await assertPrivateStorage(join(commonGitDir, "timber"), await lstat(join(commonGitDir, "timber")), true);
-    await assertPrivateStorage(backupsRoot(commonGitDir), await lstat(backupsRoot(commonGitDir)), true);
+    await ensurePrivateFolder(join(commonGitDir, "timber"));
+    await ensurePrivateFolder(backupsRoot(commonGitDir));
     return true;
   } catch (error) {
+    if (error instanceof PrivateFolderError) throw error;
     if (code(error) === "ENOENT") return false;
     throw new Error("Backup storage is not a private directory; inspect it before retrying. Nothing was changed.");
   }
 }
 
-/** Read everything under the backup root and refs namespace; validation failures become problems, never deletions. */
+/** Read everything under the backup root and refs namespace, tightening readable-only storage folders; validation failures become problems, never deletions. */
 export async function readInventory(repository: RepositoryContext): Promise<BackupInventory> {
   const commonGitDir = await realpath(repository.commonGitDir);
   const root = backupsRoot(commonGitDir);
@@ -302,7 +303,7 @@ function partitionInventory(items: readonly BackupItem[]): BackupListing {
   };
 }
 
-/** `timber backup list`: read-only and safe to run anywhere. */
+/** `timber backup list`: safe to run anywhere; changes only the permissions of readable-only storage folders. */
 export async function listBackups(repository: RepositoryContext, io: CommandIO, now: Date = new Date()): Promise<number> {
   const inventory = await readInventory(repository);
   const { backups, unfinished, problems, total } = partitionInventory(inventory.items);
@@ -858,7 +859,7 @@ function shortRetention(record: BackupRecord, now: Date): string {
   }
 }
 
-/** For `timber done`: valid backups recorded from the removed worktree, with size and retention. Read-only. */
+/** For `timber done`: valid backups recorded from the removed worktree, with size and retention. Changes only readable-only storage folders' permissions. */
 export async function retainedBackups(repository: RepositoryContext, worktreePath: string, now: Date = new Date()): Promise<RetainedBackup[]> {
   const { items } = await readInventory(repository);
   return items.flatMap(item => item.kind === "backup" && samePath(item.record.worktreePath, worktreePath)

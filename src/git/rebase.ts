@@ -15,6 +15,7 @@ import { readBaseAssociation, writeBaseAssociation } from "./base-metadata";
 import { resolveOpenTarget } from "./open-target";
 import { isFullCommitHash, refuseAbbreviatedHash, resolveTagBase, verifyCommitBase } from "./commit-base";
 import { gitCommand } from "../platform/git-command";
+import { PrivateFolderError } from "../platform/private-storage";
 
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
@@ -339,8 +340,9 @@ async function rebaseSelected(
       if (branch !== `refs/heads/${selected.branch}`) throw new Error("Branch changed");
       await writeBaseAssociation(repository, selected, ref);
       report.baseSaved = true;
-    } catch {
-      throw operationFailure(new FormattedError(`Git rebase ${paused ? "paused with conflicts" : "completed (or was already up to date)"}, but the base association could not be saved. Workspace retained; inspect private Git metadata and after resolving any operation, retry with:\ntimber rebase --base ${shellQuoteForDisplay(ref)} -- ${shellQuoteForDisplay(selected.path)}\n${paused ? recovery(selected.path) : "No automatic reset or abort was attempted."}`));
+    } catch (error) {
+      const folder = error instanceof PrivateFolderError ? `\n${error.message}` : "";
+      throw operationFailure(new FormattedError(`Git rebase ${paused ? "paused with conflicts" : "completed (or was already up to date)"}, but the base association could not be saved. Workspace retained; inspect private Git metadata and after resolving any operation, retry with:\ntimber rebase --base ${shellQuoteForDisplay(ref)} -- ${shellQuoteForDisplay(selected.path)}\n${paused ? recovery(selected.path) : "No automatic reset or abort was attempted."}${folder}`));
     }
   }
   const baseLines = pinned ? `Commit base: ${commit}\n`

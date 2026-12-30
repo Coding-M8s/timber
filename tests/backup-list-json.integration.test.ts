@@ -218,12 +218,12 @@ test("JSON list reports nonprivate storage as a failed record with the repositor
   await withRepository(async (primary, directory) => {
     await feature(primary, directory);
     await backup(primary, "feature/lifecycle");
-    await fs.chmod(root(primary), 0o755);
+    await fs.chmod(root(primary), 0o770);
     const before = await repositoryState(primary, [primary]);
     const record = await listJson(primary);
     expect(record).toMatchObject({ outcome: "failed", exitCode: 1, backups: [], unfinished: [], notUsable: [], totalBytes: 0 });
     expect(record.repository?.primaryWorktreeRoot).toBe(primary);
-    expect(record.diagnostic).toContain("Backup storage is not a private directory");
+    expect(record.diagnostic).toContain("others can write to it");
     expect(await repositoryState(primary, [primary])).toBe(before);
     // The text form refuses the same storage.
     expect((await cli(primary, ["backup", "list"])).exitCode).not.toBe(0);

@@ -1,4 +1,5 @@
 import { samePath } from "../platform/paths";
+import { ensurePrivateFolder } from "../platform/private-storage";
 import { unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { baseRetry, shellQuoteForDisplay } from "../display";
@@ -151,6 +152,7 @@ export async function clearBaseAssociation(repository: RepositoryContext, worktr
   if (previous.kind === "invalid" && previous.reason !== "stale") {
     throw new Error("Base metadata is malformed or unreadable; inspect the worktree's private Git metadata before clearing the base.");
   }
+  await ensurePrivateFolder(place.directory);
   try { await unlink(place.file); }
   catch (error) {
     if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return;

@@ -12,6 +12,7 @@ import type { TerminalTextPrompt } from "../selection";
 import type { BackupProgress } from "./progress";
 import { ownerFile, writeOwner } from "./leftover";
 import { cleanupExpiredBackups, readInventory, reviewBackupDeletion } from "./lifecycle";
+import { PrivateFolderError } from "../platform/private-storage";
 import { describeRetention, isExpired, type BackupSettings } from "./retention";
 import type { RepositoryContext, Worktree, WorktreeInventory } from "../types";
 import { gitCommand } from "../platform/git-command";
@@ -178,12 +179,17 @@ export function createBackupCreateReport(pausedRebase: boolean): BackupCreateRep
 
 const defaultCreateOptions: BackupCreateOptions = { keep: false, settings: { retentionDays: 7, warningBytes: 5 * 1024 ** 3 } };
 
+/** A refused storage folder already says what to fix; anything else gets the general message. */
+function unreadableBackups(error: unknown, message: string): Error {
+  return error instanceof PrivateFolderError ? error : new Error(message);
+}
+
 interface StorageUse { count: number; total: number; expired: number; eligible: number }
 
 async function storageUse(repository: RepositoryContext, now: Date): Promise<StorageUse> {
   let inventory;
   try { inventory = await readInventory(repository); }
-  catch { throw new Error("Cannot read existing recovery backups to check storage; no backup was created. Inspect them with timber backup list."); }
+  catch (error) { throw unreadableBackups(error, "Cannot read existing recovery backups to check storage; no backup was created. Inspect them with timber backup list."); }
   const use: StorageUse = { count: 0, total: 0, expired: 0, eligible: 0 };
   for (const item of inventory.items) {
     if (item.kind !== "backup") continue;
@@ -311,7 +317,7 @@ export async function createBackup(
   // Expired, unprotected backups go first; a partial deletion is reported and makes the run exit 1.
   let cleanup;
   try { cleanup = await cleanupExpiredBackups(repository, io, now(), { quietWhenNone: true }); }
-  catch { throw new Error("Cannot read existing recovery backups for expiry cleanup; no backup was created. Inspect them with timber backup list."); }
+  catch (error) { throw unreadableBackups(error, "Cannot read existing recovery backups for expiry cleanup; no backup was created. Inspect them with timber backup list."); }
   if (cleanup.partial) io.stderr("Expiry cleanup did not fully delete every expired backup; creating the new backup anyway.\n");
   if (!await confirmStorage(repository, source, options.settings, io, options.ask, now)) return 0;
   const commonGitDir = await realpath(repository.commonGitDir);

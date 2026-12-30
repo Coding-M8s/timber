@@ -3,7 +3,7 @@ import { lstat, mkdir, open, readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { validateWindowsComponent } from "../platform/paths";
 import { isGitName } from "./snapshot";
-import { assertPrivateStorage, privateDirectory, protectNewStorage } from "../platform/private-storage";
+import { assertPrivateStorage, ensurePrivateFolder, PrivateFolderError, protectNewStorage } from "../platform/private-storage";
 
 export type ManifestEntry =
   | { path: string; type: "directory"; mode: number }
@@ -93,9 +93,10 @@ export function backupsRoot(commonGitDir: string): string {
 
 export async function ensureBackupsRoot(commonGitDir: string): Promise<string> {
   try {
-    await privateDirectory(join(commonGitDir, "timber"));
-    await privateDirectory(backupsRoot(commonGitDir));
-  } catch {
+    await ensurePrivateFolder(join(commonGitDir, "timber"), { create: true });
+    await ensurePrivateFolder(backupsRoot(commonGitDir), { create: true });
+  } catch (error) {
+    if (error instanceof PrivateFolderError) throw error;
     throw new BackupRecordError("Cannot prepare private backup storage in the Git directory; check its permissions. No backup was created.");
   }
   return backupsRoot(commonGitDir);
@@ -241,9 +242,10 @@ export interface PublishedBackup {
 export async function readPublishedBackup(commonGitDir: string, id: string): Promise<PublishedBackup> {
   if (!backupIdPattern.test(id)) throw new BackupRecordError("Invalid backup ID; use the ID printed by timber backup create.");
   try {
-    await assertPrivateStorage(join(commonGitDir, "timber"), await lstat(join(commonGitDir, "timber")), true);
-    await assertPrivateStorage(backupsRoot(commonGitDir), await lstat(backupsRoot(commonGitDir)), true);
+    await ensurePrivateFolder(join(commonGitDir, "timber"));
+    await ensurePrivateFolder(backupsRoot(commonGitDir));
   } catch (error) {
+    if (error instanceof PrivateFolderError) throw error;
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new BackupRecordError("No backup with that ID exists in this repository.");
     throw new BackupRecordError("Backup storage is not a private directory; inspect it before retrying.");
   }

@@ -379,11 +379,11 @@ test("timber backup cleanup runs without a terminal, deletes expired backups and
     expect(nothing.stdout).toBe("No expired backups; nothing was deleted.");
 
     if (process.getuid?.() === 0) return; // Root ignores directory permissions.
-    await fs.chmod(root(primary), 0o755);
+    await fs.chmod(root(primary), 0o770);
     try {
       const refused = await cli(primary, "backup", "cleanup");
       expect(refused.exitCode).toBe(1);
-      expect(refused.stderr).toContain("Backup storage is not a private directory");
+      expect(refused.stderr).toContain("others can write to it");
     } finally { await fs.chmod(root(primary), 0o700); }
     expect(await entries(primary)).toEqual([fresh.id]);
   });
