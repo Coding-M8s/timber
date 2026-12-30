@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CrewRequest } from "../src/services";
 import { crew, fakeApp, session, withApp } from "./helpers/crew-app";
@@ -277,5 +277,117 @@ test.skipIf(!posix)("an app that quits keeps the request under its command's nam
     expect(await running.status).toBe(4);
     expect(running.output.stderr).toContain("Your plan is kept; run the same command again");
     expect(JSON.parse(await readFile(join(app.folder, name!), "utf8")).command).toBe("propose");
+  }, all);
+});
+
+const plain = "Not accepted yet. Run the same command again to keep waiting.\n";
+
+/** One run that gives up at once, leaving its request for the next run. */
+async function gaveUp(app: App, request: CrewRequest): Promise<string> {
+  const run = crew(request, env(app), { waitMs: 20 });
+  expect(await run.status).toBe(3);
+  expect(run.output.stdout).toBe("");
+  return run.output.stderr;
+}
+
+test.skipIf(!posix)("send and delegate say why the app holds them", async () => {
+  await withApp(async app => {
+    const file = await brief(app);
+    const reason = "it waits for the person to press Send now on the worker's card. This worker is not in the approved plan.";
+    for (const command of ["send", "delegate"] as const) {
+      const request = { command, worker: "GH-12", file };
+      expect(await gaveUp(app, request)).toBe(plain);
+      await app.note(reason);
+      expect(await gaveUp(app, request)).toBe(`Not accepted yet: ${reason} Run the same command again to keep waiting.\n`);
+      await app.note(" \u001b[31mheld\u0007\r\nby\u009b\u2028you\n");
+      expect(await gaveUp(app, request))
+        .toBe("Not accepted yet: \\u001b[31mheld\\u0007\\r\\nby\\u009b\\u2028you. Run the same command again to keep waiting.\n");
+      await app.reply({});
+      expect(await crew(request, env(app)).status).toBe(0);
+    }
+  }, all);
+});
+
+test.skipIf(!posix)("a note that cannot be used is ignored", async () => {
+  await withApp(async app => {
+    const request: CrewRequest = { command: "send", worker: "GH-12", file: await brief(app) };
+    await gaveUp(app, request);
+    const { id: asked } = await app.request();
+    const path = join(app.folder, `${asked}.note.json`);
+    const valid = { schemaVersion: 1, id: asked, reason: "held." };
+    const json = (fields: object = {}) => writeFile(path, JSON.stringify({ ...valid, ...fields }));
+    const cases: (() => Promise<unknown>)[] = [
+      () => writeFile(path, "not json"),
+      () => json({ reason: "x".repeat(4 * 1024) }),
+      async () => {
+        const target = join(app.root, "note.json");
+        await writeFile(target, JSON.stringify(valid));
+        await symlink(target, path);
+      },
+      () => mkdir(path),
+      () => json({ id }),
+      () => json({ schemaVersion: 2 }),
+      () => json({ reason: " \n" }),
+      () => writeFile(path, Buffer.from(JSON.stringify({ ...valid, reason: "held\u00ff" }), "latin1")),
+    ];
+    if (process.getuid?.() !== 0) cases.push(async () => { await json(); await chmod(path, 0o000); });
+    for (const leave of cases) {
+      await leave();
+      expect(await gaveUp(app, request)).toBe(plain);
+      await rm(path, { recursive: true, force: true });
+    }
+    // Each case above fails for its own reason: the same note left as the contract says is printed.
+    await json();
+    expect(await gaveUp(app, request)).toStartWith("Not accepted yet: held. ");
+  }, all);
+});
+
+test.skipIf(!posix)("a note is not an answer, and the later answer is printed once", async () => {
+  await withApp(async app => {
+    const request: CrewRequest = { command: "send", worker: "GH-12", file: await brief(app) };
+    await gaveUp(app, request);
+    const { id: asked } = await app.request();
+    await app.note("held.");
+    await gaveUp(app, request);
+    expect((await app.request()).id).toBe(asked);
+    await app.reply({});
+    const answered = crew(request, env(app));
+    expect(await answered.status).toBe(0);
+    expect(answered.output).toEqual({ stdout: "The Timber app accepted it.\n", stderr: "" });
+    expect(await readdir(app.folder)).toEqual(["app"]);
+
+    const refused = crew(request, env(app));
+    await app.note("held.");
+    await app.reply({ outcome: "refused", reason: "Removed." });
+    expect(await refused.status).toBe(5);
+    expect(refused.output.stderr).toBe("error: The Timber app refused: Removed.\n");
+    expect(await readdir(app.folder)).toEqual(["app"]);
+
+    await gaveUp(app, request);
+    const { id: again } = await app.request();
+    await mkdir(join(app.folder, `${again}.note.json`));
+    await app.reply({});
+    const delivered = crew(request, env(app));
+    expect(await delivered.status).toBe(0);
+    expect(delivered.output).toEqual({ stdout: "The Timber app accepted it.\n", stderr: "" });
+  }, all);
+});
+
+test.skipIf(!posix)("only send and delegate read a note", async () => {
+  await withApp(async app => {
+    const file = await brief(app);
+    const cases: [CrewRequest, string][] = [
+      [{ command: "propose", file }, "No decision yet."],
+      [{ command: "add", worker: "GH-12" }, "No decision yet."],
+      [{ command: "ask", file }, "No answer yet."],
+      [{ command: "wait" }, "Nothing yet."],
+      [{ command: "status" }, "No status yet."],
+    ];
+    for (const [request, said] of cases) {
+      await gaveUp(app, request);
+      await app.note("held.");
+      expect(await gaveUp(app, request)).toBe(`${said} Run the same command again to keep waiting.\n`);
+      await rm(join(app.folder, (await app.requests())[0]!));
+    }
   }, all);
 });

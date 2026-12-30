@@ -21,6 +21,8 @@ const CREW_EXIT = { answered: 0, failed: 1, notYet: 3, noApp: 4, refused: 5 } as
 
 /** The most an `app`, request or reply file may hold: a full text file with every byte escaped still fits. */
 const RECORD_LIMIT = 128 * 1024;
+/** The most the app's note on a waiting request may hold: a line or two. */
+const NOTE_LIMIT = 4 * 1024;
 
 export interface CrewTiming {
   pollMs: number;
@@ -51,6 +53,7 @@ const replyFile = z.discriminatedUnion("outcome", [
   z.looseObject({ schemaVersion: z.literal(1), id: z.string(), outcome: z.literal("answered") }),
   z.object({ schemaVersion: z.literal(1), id: z.string(), outcome: z.literal("refused"), reason: z.string() }),
 ]);
+const noteFile = z.object({ schemaVersion: z.literal(1), id: z.string(), reason: z.string() });
 
 /** A crew command, checked and ready to send. */
 export interface CrewCommand {
@@ -63,6 +66,8 @@ export interface CrewCommand {
   answer: z.ZodType<{ stdout: string; note?: string }>;
   /** Said when one run ends before the app has replied. */
   notYet: string;
+  /** Whether the app's note on why the request waits is added to `notYet`. */
+  noted?: boolean;
   /** What the app keeps for a later run if it quits, such as "question". */
   kept: string;
   /** Said when the reply cannot be read: what may already have happened, and what to do. */
@@ -130,9 +135,9 @@ export async function readText(path: string, limit: number, follow = false): Pro
 }
 
 /** Parse one of the folder's JSON files; null when it is absent, undefined when it is not what the contract says. */
-async function readRecord<T>(path: string, schema: z.ZodType<T>): Promise<T | null | undefined> {
+async function readRecord<T>(path: string, schema: z.ZodType<T>, limit = RECORD_LIMIT): Promise<T | null | undefined> {
   try {
-    const text = await readText(path, RECORD_LIMIT);
+    const text = await readText(path, limit);
     return text === null ? null : schema.safeParse(JSON.parse(text)).data;
   } catch (error) {
     // Too large, not a file, not UTF-8, a link or not JSON. A blocked read is reported as such.
@@ -220,6 +225,18 @@ interface Waiting {
   id: string;
 }
 
+const notePath = (directory: string, id: string) => join(directory, `${id}.note.json`);
+
+/** What a run that got no reply says: `notYet`, with the reason from the app's note when there is a usable one. */
+async function stillWaiting({ command, directory, id }: Waiting): Promise<string> {
+  if (!command.noted) return command.notYet;
+  // The note only explains the wait, so one that cannot be used, for any cause, is no note.
+  const note = await readRecord(notePath(directory, id), noteFile, NOTE_LIMIT).catch(() => null);
+  const reason = note?.id === id ? note.reason.trim() : "";
+  if (reason === "") return command.notYet;
+  return `${command.notYet.replace(/\.$/u, ":")} ${safeDiagnostic(reason)}${/[.!?]$/u.test(reason) ? "" : "."}`;
+}
+
 /** Print the reply to this request if the app has written it; answers the exit status, or null when there is none yet. */
 async function takeReply({ command, directory, requestPath, id }: Waiting, context: CommandContext,
   deliver: CrewDependencies["deliver"]): Promise<number | null> {
@@ -230,6 +247,8 @@ async function takeReply({ command, directory, requestPath, id }: Waiting, conte
   const discard = async () => {
     if ((await readRecord(requestPath, requestFile))?.id === id) await rm(requestPath, { force: true });
     await rm(path, { force: true });
+    // Whatever cannot be removed here must not fail a reply that was delivered.
+    await rm(notePath(directory, id), { force: true }).catch(() => undefined);
   };
   if (reply?.id === id && reply.outcome === "refused") {
     await discard();
@@ -300,7 +319,7 @@ async function awaitReply(waiting: Waiting, context: CommandContext, deliver: Cr
       throw fail("Another run of this command already received the answer.");
     }
     if (performance.now() - started >= timing.waitMs) {
-      throw new CrewExit(CREW_EXIT.notYet, `${waiting.command.notYet} Run the same command again to keep waiting.`);
+      throw new CrewExit(CREW_EXIT.notYet, `${await stillWaiting(waiting)} Run the same command again to keep waiting.`);
     }
     await new Promise(done => setTimeout(done, timing.pollMs));
   }

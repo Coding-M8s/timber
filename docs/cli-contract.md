@@ -2538,7 +2538,8 @@ The reply goes to stdout with terminal control characters escaped (`ask` keeps
 line breaks and tabs); everything else goes to stderr. They exit 0 when done, 1
 on failure, 3 when there is nothing yet (run the same command again), 4 when
 there is no app to talk to (outside the app, too old or not running) and 5 when
-the app refused. The
+the app refused. When the app says why it holds a `send` or `delegate`, the line
+printed with exit 3 gives that reason. The
 [crew contract](ide-contract.md#crew-commands-experimental-v1) has the files,
 checks, time limits and output formats.
 

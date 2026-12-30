@@ -39,7 +39,7 @@ const status = z.looseObject({
 const accepted = z.object({}).transform(() => ({ stdout: "The Timber app accepted it.\n" }));
 const MAY_BE_ACCEPTED = "The app may already have accepted it: check timber crew status --json before running it again.";
 
-type Replies = Pick<CrewCommand, "answer" | "notYet" | "kept" | "unreadable">;
+type Replies = Pick<CrewCommand, "answer" | "notYet" | "noted" | "kept" | "unreadable">;
 
 /** What the person at the app decided, printed as one JSON object. */
 const decision = z.object({ decision: z.enum(["approved", "changed", "rejected"]), text: z.string() })
@@ -50,13 +50,13 @@ const replies: Record<CrewRequest["command"], Replies> = {
     answer: decision,
     notYet: "No decision yet.", kept: "plan", unreadable: "Running the command again proposes the plan anew.",
   },
-  delegate: { answer: accepted, notYet: "Not accepted yet.", kept: "task", unreadable: MAY_BE_ACCEPTED },
+  delegate: { answer: accepted, notYet: "Not accepted yet.", noted: true, kept: "task", unreadable: MAY_BE_ACCEPTED },
   wait: {
     answer: z.object({ event }).transform(reply => ({ stdout: jsonLine(reply.event) })),
     notYet: "Nothing yet.", kept: "request",
     unreadable: "An event may have been lost: check timber crew status --json.",
   },
-  send: { answer: accepted, notYet: "Not accepted yet.", kept: "message", unreadable: MAY_BE_ACCEPTED },
+  send: { answer: accepted, notYet: "Not accepted yet.", noted: true, kept: "message", unreadable: MAY_BE_ACCEPTED },
   status: {
     answer: z.object({ status }).transform(reply => ({ stdout: jsonLine(reply.status) })),
     notYet: "No status yet.", kept: "request", unreadable: "Run the command again.",
