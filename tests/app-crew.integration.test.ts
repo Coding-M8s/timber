@@ -59,6 +59,16 @@ test.skipIf(process.platform === "win32")("crew add without a file sends no text
   expect(result.stderr).toBe("");
 });
 
+test.skipIf(process.platform === "win32")("crew land names its workers and prints only how the landing ended", async () => {
+  const landing = { result: "ready", branch: "landing/2026-12-29", landed: ["GH-12", "GH-14"], setAside: [], text: "It passed." };
+  const result = await answered("land", ["GH-14", "GH-12"], landing, request => {
+    expect(request).toMatchObject({ command: "land", workers: ["GH-12", "GH-14"] });
+  });
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual(landing);
+  expect(result.stderr).toBe("");
+});
+
 test.skipIf(process.platform === "win32")("crew status --json without a terminal prints only the status on stdout", async () => {
   const status = { schemaVersion: 1, workers: [], queue: [], pullRequests: [], checks: [], limits: [] };
   const result = await answered("status", ["--json"], { status });

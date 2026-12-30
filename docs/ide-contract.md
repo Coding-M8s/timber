@@ -406,6 +406,7 @@ Which agents can use it, and what the app must do for them, is in
 | `timber crew wait` | orchestrator | Returns when a worker opens a pull request, is ready or stuck, finishes, fails or asks something. |
 | `timber crew send <worker> <file> [--question <id>]` | orchestrator | Sends a follow-up to a running worker, or answers its question. |
 | `timber crew status --json` | orchestrator | Prints workers, queue, pull requests, checks and plan limits. |
+| `timber crew land <worker>...` | orchestrator | Lands the branches of 1 to 20 workers as one tested stack and prints how it ended. |
 | `timber crew ask <file>` | any session | Asks a question and prints the answer. |
 | `timber crew add <worker> [file]` | any session | Asks the person to add a task to the plan and prints the decision. |
 
@@ -488,7 +489,13 @@ not given:
 | `wait` | `["wait"]` | `reads`; no `text` |
 | `send` | `["send", worker, question, text]` | `worker`, and `questionId` when given |
 | `status` | `["status"]` | `reads`; no `text` |
+| `land` | `["land", ...workers]` | `workers`; no `text` |
 | `add` | `["add", worker, text]` | `worker`; `text` only when a file was given |
+
+The `workers` of `land` are names in their recorded form, without duplicates,
+sorted by code unit (not by locale). `"land"` stays first in the array. The same
+set of workers therefore finds the same request, however it is typed. The limit
+of 20 counts different workers.
 
 The same command run again therefore finds its own request and keeps waiting on
 it, instead of asking, delegating or sending twice. Changed text or arguments
@@ -514,6 +521,7 @@ and Timber prints them:
 | `delegate`, `send` | none | one line saying the app accepted it |
 | `wait` | `event` | the event as one JSON object |
 | `status` | `status` | the status as one JSON object |
+| `land` | `result`, `branch`, `landed`, `setAside`, `text` (see [Landing](#landing)) | one JSON object with them |
 
 Timber reads the reply, prints it, and only then removes the request, then the
 reply, then any [note](#waiting-notes). A reply that cannot be read, including
@@ -521,7 +529,8 @@ one without its command's fields, is removed with its request and the command
 fails, so the next run asks anew.
 The error says what may already have happened: the app may have accepted a
 `delegate` or `send`, and a `wait` event counts as delivered, so check `status`.
-For `add`, the person may already have decided.
+For `add`, the person may already have decided. For `land`, the landing may have
+run: check the app before running it again.
 When two runs of one command wait at once, one prints the reply and the other may
 fail saying another run received it, so run one `wait` at a time.
 
@@ -676,6 +685,47 @@ list `add` in `commands` is sent nothing.
 
 The plan file `propose` takes is the app's format. The example in Timber's agent
 guide (`timber skills get timber`) is one the app must keep accepting.
+
+### Landing
+
+`timber crew land <worker>...` asks the app to land the workers' branches as one
+tested stack. The request has no file, check command or order: those belong to
+the person and the app. The reply comes when the landing passed its check,
+failed or was stopped. Until then a run exits 3.
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "9f1c2a44d8e0b3a17c5f0e6b2d4a8c10",
+  "outcome": "answered",
+  "result": "ready",
+  "branch": "landing/2026-12-29",
+  "landed": ["GH-12", "GH-14"],
+  "setAside": [
+    { "worker": "GH-15", "reason": "breaks-together", "with": ["GH-12"], "text": "The check passes with this branch alone, and fails once it lands with GH-12" }
+  ],
+  "text": "The stack passed its check. It waits for the person's approval."
+}
+```
+
+Timber prints the reply as one JSON object on one line, without `schemaVersion`,
+`id` and `outcome`, and passes through fields it does not know.
+
+| Field | Value |
+| --- | --- |
+| `result` | `ready`, `failed` or `stopped` |
+| `branch` | the landing's branch, or null |
+| `landed` | the workers in the stack |
+| `setAside` | the workers left out: `worker`, `reason`, `with` (the workers it breaks with; may be left out) and `text` |
+| `text` | how it ended, in words |
+
+All five are present for every `result`; a list may be empty. Each `setAside`
+entry has `worker`, `reason` and `text`. `reason` is text, not a fixed list, so a
+new one never makes a reply unreadable.
+
+`ready` means tested, not approved, pushed or merged: the person still approves
+the stack in the app. Exit 0 means the reply was printed, whatever its `result`.
+An app that does not list `land` in `commands` is sent nothing.
 
 ### Exit status and time limits
 

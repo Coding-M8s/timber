@@ -249,11 +249,13 @@ test("each crew command dispatches its arguments and keeps the handler's exit st
     [["send", "GH-12", "note.md"], { command: "send", worker: "GH-12", file: "note.md" }],
     [["send", "GH-12", "note.md", "--question", "abc"], { command: "send", worker: "GH-12", file: "note.md", question: "abc" }],
     [["status", "--json"], { command: "status" }],
+    [["land", "GH-12", "worker:docs"], { command: "land", workers: ["GH-12", "worker:docs"] }],
   ];
   for (const [argv, request] of cases) {
     expect(await run(argv)).toBe(3);
     expect(requests.at(-1)).toEqual(request);
   }
   expect(await run(["status"])).toBe(1);
+  expect(await run(["land"])).toBe(1);
   expect(requests).toHaveLength(cases.length);
 });

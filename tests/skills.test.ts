@@ -178,10 +178,12 @@ test("the review guide's example is the documented example, and Timber accepts i
 test("the guide says who may run each crew command, and that add needs a newer app", () => {
   const text = guide("timber");
   expect(text).toContain("| `ask`, `add` | any session |");
-  expect(text).toContain("| `propose`, `delegate`, `wait`, `send`, `status` | the orchestrator only |");
+  expect(text).toContain("| `propose`, `delegate`, `wait`, `send`, `status`, `land` | the orchestrator only |");
   expect(text.replace(/\s+/gu, " ")).toContain("`add` needs a Timber app version that answers it");
   expect(text.replace(/\s+/gu, " ")).toContain("run the identical command again, with the file unchanged");
   expect(text.replace(/\s+/gu, " ")).toContain("tell the person that reason, with what to press, before you run it again");
+  expect(text.replace(/\s+/gu, " ")).toContain("not that it is approved, pushed or merged: the person still approves it in the app");
+  expect(text.replace(/\s+/gu, " ")).toContain("`land` needs a Timber app version that answers it");
 });
 
 // The app parses this file (parsePlanFile in timber-app) and cannot be imported here: check its shape.
