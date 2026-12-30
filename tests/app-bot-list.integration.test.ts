@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
-import { runAppBot } from "../src/commands/app-bot";
+import { runAppBot, type AppBotOptions } from "../src/commands/app-bot";
+import { BOT_WATCH_FILE_BYTES } from "../src/bots/watch-files";
+import { loadRepositoryConfig } from "../src/config";
 import { discoverRepository } from "../src/git/repository";
 import { BOT_TEMPLATES, botTemplateText } from "../src/bots/templates";
 import type { CommandContext } from "../src/services";
@@ -16,16 +18,30 @@ const entry = resolve(import.meta.dir, "../src/index.ts");
 const VALID = "---\nlevel: start\ntrigger:\n  label: bot:bug\n---\nFix it.\n";
 const ANSWER = "---\nslack:\n  mode: answer\n  app: A0456KLMN\n  owner: U012ABCDE\n  callers: [U012ABCDE, B034FGHIJ]\n---\nAnswer questions.\n";
 const windows = process.platform === "win32";
+/** Machine settings from an empty folder, never the person's own. */
+const env = (cwd: string) => ({ XDG_CONFIG_HOME: join(cwd, "no-config"), XDG_STATE_HOME: join(cwd, "no-state") });
+const SCRIPT = ".timber/watch/check.ts";
+const watchBot = (files = `[${SCRIPT}]`, run = `[bun, ${SCRIPT}, hourly]`) => `---
+slack:
+  mode: watch
+watch:
+  timezone: UTC
+  files: ${files}
+  jobs:
+    hourly: { cron: "0 * * * *", run: ${run}, post: [owner] }
+---
+`;
 
 function app(cwd: string) {
   let stdout = "", stderr = "";
   const context: CommandContext = { cwd, io: { stdout(s) { stdout += s; }, stderr(s) { stderr += s; } } };
   return async (action: string, ...operands: string[]) => {
     stdout = ""; stderr = "";
-    const withAnswerBots = operands[0] === "--with-answer-bots";
-    if (withAnswerBots) operands.shift();
-    const code = await runAppBot(action, operands, context, { discoverRepository }, undefined,
-      withAnswerBots ? { options: { withAnswerBots } } : {});
+    const options: AppBotOptions = {};
+    while (operands[0] === "--with-answer-bots" || operands[0] === "--with-watch-bots")
+      options[operands.shift() === "--with-answer-bots" ? "withAnswerBots" : "withWatchBots"] = true;
+    const code = await runAppBot(action, operands, context, { discoverRepository, loadConfig: repository => loadRepositoryConfig(repository, env(cwd)) },
+      undefined, { options });
     return { code, record: JSON.parse(stdout), stdout, stderr };
   };
 }
@@ -72,12 +88,12 @@ test("answer bots are listed only with --with-answer-bots, with trigger null and
     // An invalid answer bot is listed with its error either way: its mode cannot be trusted.
     await writeBot(primary, "broken.md", ANSWER.replace("---\nslack:", "---\nlevel: start\nslack:"));
     const plain = await app(primary)("list");
-    expect(plain).toMatchObject({ code: 0, record: { outcome: "found", features: ["slack"] } });
+    expect(plain).toMatchObject({ code: 0, record: { outcome: "found", features: ["slack", "watch"] } });
     expect(plain.record.bots.map((bot: { name: string }) => bot.name)).toEqual(["broken", "fixer"]);
     expect(plain.record.bots[0]).toMatchObject({ settings: null, error: "An answer bot answers in Slack and takes no issue; remove level." });
     expect(plain.record.bots[1].settings.slack).toBeNull();
     const all = await app(primary)("list", "--with-answer-bots");
-    expect(all).toMatchObject({ code: 0, record: { outcome: "found", features: ["slack"] } });
+    expect(all).toMatchObject({ code: 0, record: { outcome: "found", features: ["slack", "watch"] } });
     expect(all.record.bots.map((bot: { name: string }) => bot.name)).toEqual(["asker", "broken", "fixer"]);
     expect(all.record.bots[0]).toMatchObject({ name: "asker", digest: sha256(ANSWER), error: null, settings: {
       level: null, trigger: null, claim: { kind: "none" }, instructions: "Answer questions.",
@@ -93,7 +109,7 @@ test("list with no bots folder finds none; outside a repository it fails", async
     const { code, record } = await app(outside)("list");
     expect(code).toBe(1);
     expect(record.outcome).toBe("failed");
-    expect(record.features).toEqual(["slack"]);
+    expect(record.features).toEqual(["slack", "watch"]);
     expect(record.diagnostic).toEqual(expect.any(String));
   });
 });
@@ -215,6 +231,12 @@ test("the hidden __app-bot command works end to end without the first-use hint",
     expect(JSON.parse(all.stdout).bots.map((bot: { name: string }) => bot.name)).toEqual(["asker", "reviews"]);
     const stray = await timber(["__app-bot", "check", "reviews", "--with-answer-bots"]);
     expect([stray.exitCode, stray.stderr.trim()]).toEqual([1, "error: __app-bot check does not take --with-answer-bots."]);
+    await writeBot(primary, "watcher.md", watchBot());
+    const watching = await timber(["__app-bot", "list", "--with-watch-bots"]);
+    expect([watching.exitCode, watching.stderr]).toEqual([0, ""]);
+    expect(JSON.parse(watching.stdout).bots.map((bot: { name: string }) => bot.name)).toEqual(["reviews", "watcher"]);
+    const strayWatch = await timber(["__app-bot", "check", "reviews", "--with-watch-bots"]);
+    expect([strayWatch.exitCode, strayWatch.stderr.trim()]).toEqual([1, "error: __app-bot check does not take --with-watch-bots."]);
     expect(JSON.parse(listed.stdout).bots[0]).toMatchObject({ name: "reviews", error: null,
       settings: { level: "notify", claim: { kind: "none" }, trigger: { status: "In Review", personField: { name: "Initial Reviewer" } } } });
     const refused = await timber(["__app-bot", "new", "review-watcher", "reviews"]);
@@ -307,5 +329,119 @@ test.skipIf(windows)("list refuses a symbolic link .timber/bots and a FIFO bot f
     expect(await app(primary)("list")).toMatchObject({ code: 1, record: { outcome: "failed", diagnostic: expect.stringContaining("symbolic link is not followed") } });
     expect(await app(primary)("new", "planner", "y")).toMatchObject({ code: 1, record: { outcome: "failed" } });
     expect(await readdir(outside)).toEqual(["x.md"]);
+  });
+});
+
+async function writeScript(primary: string, content: string, path = SCRIPT) {
+  await mkdir(join(primary, path, ".."), { recursive: true });
+  await writeFile(join(primary, path), content);
+}
+
+/** The one watch bot's entry. */
+async function watcher(primary: string) {
+  const { record } = await app(primary)("list", "--with-watch-bots");
+  return record.bots[0];
+}
+
+test("watch bots are listed only with --with-watch-bots, with their watch settings", async () => {
+  await withRepository(async primary => {
+    await writeScript(primary, "one\n");
+    await writeBot(primary, "asker.md", ANSWER);
+    await writeBot(primary, "fixer.md", VALID);
+    await writeBot(primary, "watcher.md", watchBot());
+    // An invalid watch bot is listed with its error either way.
+    await writeBot(primary, "broken.md", watchBot().replace("UTC", "Nowhere"));
+    const names = async (...flags: string[]) => (await app(primary)("list", ...flags)).record.bots.map((bot: { name: string }) => bot.name);
+    expect(await names()).toEqual(["broken", "fixer"]);
+    expect(await names("--with-answer-bots")).toEqual(["asker", "broken", "fixer"]);
+    expect(await names("--with-watch-bots")).toEqual(["broken", "fixer", "watcher"]);
+    expect(await names("--with-answer-bots", "--with-watch-bots")).toEqual(["asker", "broken", "fixer", "watcher"]);
+    const { record } = await app(primary)("list", "--with-watch-bots");
+    expect(record.features).toEqual(["slack", "watch"]);
+    expect(record.bots[2]).toMatchObject({ error: null, digest: sha256(watchBot()), workflowDigest: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      settings: { level: null, trigger: null, watch: { timezone: "UTC", files: [SCRIPT],
+        jobs: { hourly: { cron: "0 * * * *", minutes: [0], run: ["bun", SCRIPT, "hourly"], agent: false, post: ["owner"] } } } } });
+    expect(record.bots[1].settings).not.toHaveProperty("watch");
+  });
+});
+
+test("a change to a listed file changes workflowDigest; other bots keep theirs", async () => {
+  await withRepository(async primary => {
+    await writeScript(primary, "one\n");
+    await writeBot(primary, "fixer.md", VALID);
+    await writeBot(primary, "watcher.md", watchBot());
+    const digests = async () => (await app(primary)("list", "--with-watch-bots")).record.bots
+      .map((bot: { digest: string; workflowDigest: string }) => [bot.digest, bot.workflowDigest]);
+    const [fixer, before] = await digests();
+    // The digest of a bot with no listed files covers exactly what it did before watch bots.
+    expect(fixer[1]).toBe(sha256(JSON.stringify({ workflow: null, agent: null, postCreate: [], workflowPostCreate: [] })));
+    expect((await digests())[1]).toEqual(before);
+    await writeScript(primary, "two\n");
+    const [same, after] = await digests();
+    expect(same).toEqual(fixer);
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).toMatch(/^[0-9a-f]{64}$/u);
+    expect(after[1]).not.toBe(before[1]);
+  });
+});
+
+test("a listed file that is missing, too large, or a folder gives no workflowDigest", async () => {
+  await withRepository(async primary => {
+    await writeBot(primary, "watcher.md", watchBot());
+    const unapprovable = { error: null, workflowDigest: "" };
+    expect(await watcher(primary)).toMatchObject(unapprovable);
+    await mkdir(join(primary, SCRIPT), { recursive: true });
+    expect(await watcher(primary)).toMatchObject(unapprovable);
+    await rm(join(primary, SCRIPT), { recursive: true });
+    await writeScript(primary, "x".repeat(BOT_WATCH_FILE_BYTES + 1));
+    expect(await watcher(primary)).toMatchObject(unapprovable);
+    await writeScript(primary, "x".repeat(BOT_WATCH_FILE_BYTES));
+    expect((await watcher(primary)).workflowDigest).toMatch(/^[0-9a-f]{64}$/u);
+  });
+});
+
+test.skipIf(windows)("a listed file reached through a symbolic link gives no workflowDigest", async () => {
+  await withRepository(async (primary, directory) => {
+    const outside = join(directory, "outside");
+    await writeScript(outside, "secret\n", "check.ts");
+    await writeBot(primary, "watcher.md", watchBot());
+    await mkdir(join(primary, ".timber", "watch"));
+    // The file itself, to outside and to inside the checkout.
+    for (const target of [join(outside, "check.ts"), join(primary, ".timber", "bots", "watcher.md")]) {
+      await symlink(target, join(primary, SCRIPT));
+      expect(await watcher(primary)).toMatchObject({ error: null, workflowDigest: "" });
+      await rm(join(primary, SCRIPT));
+    }
+    await rm(join(primary, ".timber", "watch"), { recursive: true });
+    await symlink(outside, join(primary, ".timber", "watch"));
+    expect(await watcher(primary)).toMatchObject({ error: null, workflowDigest: "" });
+  });
+});
+
+test("a path outside the checkout makes the watch bot invalid", async () => {
+  await withRepository(async (primary, directory) => {
+    await writeFile(join(directory, "outside.ts"), "x\n");
+    await writeBot(primary, "watcher.md", watchBot("[../outside.ts]", "[date]"));
+    expect(await watcher(primary)).toMatchObject({ settings: null, workflowDigest: "", error: expect.stringContaining("watch.files holds") });
+  });
+});
+
+test("a run argument that names a file in the checkout must be listed", async () => {
+  await withRepository(async (primary, directory) => {
+    await writeScript(primary, "one\n");
+    await writeScript(primary, "two\n", "tools/extra.ts");
+    await writeFile(join(directory, "outside.ts"), "x\n");
+    const listed = async (run: string) => {
+      await writeBot(primary, "watcher.md", watchBot(undefined, run));
+      return watcher(primary);
+    };
+    for (const run of ["[bun, tools/extra.ts]", "[tools/extra.ts]", '[bun, "--preload=./tools/extra.ts"]',
+      `[bun, ${JSON.stringify(join(primary, "tools", "extra.ts"))}]`, "[bun, tools/../tools/extra.ts]"]) {
+      expect(await listed(run)).toMatchObject({ settings: null, workflowDigest: "",
+        error: 'watch.jobs.hourly.run names "tools/extra.ts", which watch.files does not list.' });
+    }
+    // Folders, names of no file, and files outside the checkout need no listing.
+    for (const run of [`[bun, ./${SCRIPT}, tools, --hourly, "", ../outside.ts]`, `[curl, "https://example.com/${"a".repeat(3000)}"]`])
+      expect((await listed(run)).error).toBeNull();
   });
 });

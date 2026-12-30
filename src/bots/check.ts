@@ -42,13 +42,13 @@ export const maxSkipKeys = 100;
 
 export class BotFailure extends Error {}
 
-/** Whether settings watch the tracker: every bot but an answer bot, which has no trigger or level. */
+/** Whether settings watch the tracker: every bot but an answer or watch bot, which has no trigger or level. */
 const isTriggered = (settings: BotSettings): settings is TriggeredBotSettings =>
   settings.trigger !== null && settings.level !== null;
 
 /**
  * The bot named, with its settings; throws a BotFailure for a missing or invalid
- * one, for an answer bot, and, when `slack` is set (take --slack), for any bot
+ * one, for an answer or watch bot, and, when `slack` is set (take --slack), for any bot
  * whose `slack.mode` is not `issue`.
  */
 export async function namedBot(repository: RepositoryContext, name: string, slack = false): Promise<{ digest: string; settings: TriggeredBotSettings }> {
@@ -56,6 +56,7 @@ export async function namedBot(repository: RepositoryContext, name: string, slac
   if (bot === undefined) throw new BotFailure(`No bot file .timber/bots/${name}.md.`);
   if (bot.error !== null) throw new BotFailure(`The bot file is invalid: ${bot.error}`);
   if (slack && bot.settings.slack?.mode !== "issue") throw new BotFailure("take --slack needs a bot with slack mode issue.");
+  if (bot.settings.slack?.mode === "watch") throw new BotFailure(`${name} is a watch bot; it runs on a schedule and takes no issue.`);
   if (!isTriggered(bot.settings)) throw new BotFailure(`${name} is an answer bot; it answers in Slack and has no trigger.`);
   return { digest: bot.digest, settings: bot.settings };
 }
@@ -64,8 +65,12 @@ export async function namedBot(repository: RepositoryContext, name: string, slac
  * SHA-256, in lowercase hex, of what `.timber.toml` adds to a bot when it runs:
  * the workflow's name, the agent it falls back to (the workflow's own, else
  * the configured `[agent]`), the ordinary setup hooks, and the workflow's setup hooks. Throws for a workflow the settings do not define.
+ * A watch bot's digest also covers `files`, from `watchFileDigests`; it throws
+ * without them, so no digest that leaves out its scripts can be approved.
  */
-export function botWorkflowDigest(config: RepositoryConfig, settings: Pick<BotSettings, "workflow">): string {
+export function botWorkflowDigest(config: RepositoryConfig, settings: Pick<BotSettings, "workflow" | "watch">,
+  files?: readonly (readonly [string, string])[]): string {
+  if (settings.watch !== undefined && files === undefined) throw new BotFailure("A watch bot's digest needs its listed files.");
   const name = settings.workflow;
   if (name !== null && (config.workflows === undefined || !Object.hasOwn(config.workflows, name))) {
     throw new BotFailure(`The bot names the workflow ${name}, which .timber.toml does not define.`);
@@ -75,7 +80,7 @@ export function botWorkflowDigest(config: RepositoryConfig, settings: Pick<BotSe
   const command = workflow?.agent === false ? false : workflow?.agent ?? config.agent ?? null;
   const agent = command === false || command === null ? command : { command: command.command, args: [...command.args] };
   const text = JSON.stringify({ workflow: name, agent, postCreate: [...(config.hooks?.postCreate ?? [])],
-    workflowPostCreate: [...(workflow?.postCreate ?? [])] });
+    workflowPostCreate: [...(workflow?.postCreate ?? [])], ...(settings.watch === undefined ? {} : { files }) });
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 

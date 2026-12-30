@@ -517,8 +517,9 @@ export function createCli(dependencies: CliDependencies, onExitCode: (code: numb
     .option("--digest <hex>")
     .option("--workflow-digest <hex>")
     .option("--with-answer-bots")
+    .option("--with-watch-bots")
     .option("--slack")
-    .action(async (action: string, operands: string[], options: { skip?: string[]; digest?: string; workflowDigest?: string; withAnswerBots?: boolean; slack?: boolean }) => {
+    .action(async (action: string, operands: string[], options: { skip?: string[]; digest?: string; workflowDigest?: string; withAnswerBots?: boolean; withWatchBots?: boolean; slack?: boolean }) => {
       const bot = await import("./commands/app-bot");
       onExitCode(await bot.runAppBot(action, operands, context, undefined, undefined, { options }));
     });
