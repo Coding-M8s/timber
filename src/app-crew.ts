@@ -316,6 +316,9 @@ async function awaitReply(waiting: Waiting, context: CommandContext, deliver: Cr
     if ((await readRecord(requestPath, requestFile))?.id !== id) {
       const last = await takeReply(waiting, context, deliver);
       if (last !== null) return last;
+      // A session folder being deleted can lose the request before its `app` file, so look again after a poll.
+      await new Promise(done => setTimeout(done, timing.pollMs));
+      if (await appGone()) throw await appQuit(waiting);
       throw fail("Another run of this command already received the answer.");
     }
     if (performance.now() - started >= timing.waitMs) {
