@@ -5,6 +5,21 @@ import { gitCommand } from "../platform/git-command";
 /** The remote answered and no longer has the base branch; a failed query never raises this. */
 export class RemoteBaseGone extends Error {}
 
+/**
+ * The base a cleanup approval binds: the approved one while the same remote base has only
+ * gained commits since, and the current one otherwise, including when Git cannot prove it.
+ */
+export async function approvalBase(
+  repository: RepositoryContext, approved: ValidatedBase | null, current: ValidatedBase | null,
+): Promise<ValidatedBase | null> {
+  if (!approved || !current?.ref.startsWith("refs/remotes/") ||
+      approved.ref !== current.ref || approved.source !== current.source) return current;
+  const result = await execa(gitCommand(), ["merge-base", "--is-ancestor", approved.commit, current.commit], {
+    cwd: repository.primaryWorktreeRoot, reject: false, stdin: "ignore", timeout: 10_000, env: { GIT_OPTIONAL_LOCKS: "0" },
+  });
+  return result.exitCode === 0 ? approved : current;
+}
+
 /** Refresh only the selected cleanup base, without following refs into local branches. */
 export async function refreshCleanupBase(
   repository: RepositoryContext, base: ValidatedBase | null, retained = "the worktree and local branch are retained",

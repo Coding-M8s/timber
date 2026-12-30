@@ -4,12 +4,13 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { loadRepositoryConfig } from "./config";
 import { cleanupWorktree } from "./git/cleanup";
+import { approvalBase } from "./git/cleanup-base";
 import { discardFingerprint } from "./git/cleanup-discard";
 import { readCleanupTarget } from "./git/cleanup-evidence";
 import { discoverRepository } from "./git/repository";
 import { listWorktreeInventory, uninspectedWorktree } from "./git/worktrees";
 import type { CommandContext, CommandIO } from "./services";
-import type { CleanupOptions, RepositoryConfig, RepositoryContext } from "./types";
+import type { CleanupOptions, RepositoryConfig, RepositoryContext, ValidatedBase } from "./types";
 import { runMachineCommand } from "./machine";
 import { defaultAppBitbucketRuntime, defaultGithubRuntime } from "./app-pr/read";
 import { listBranches } from "./git/branches";
@@ -60,8 +61,11 @@ export async function readApprovalFile(path: string): Promise<unknown> {
   return JSON.parse(await readFile(path, "utf8"));
 }
 
-/** A read-only snapshot for a native confirmation, not an unbound force option. */
-export async function previewCleanup(cwd: string, target: string, options: CleanupOptions) {
+/**
+ * Reads the preview and the base its snapshot binds. That is approvedBase when the current
+ * base is the same remote base with only new commits, and the current base otherwise.
+ */
+async function readPreview(cwd: string, target: string, options: CleanupOptions, approvedBase: ValidatedBase | null) {
   if (!isAbsolute(target)) throw new Error("Native cleanup requires an exact absolute worktree path.");
   const repository = await discoverRepository(cwd);
   const config = await loadRepositoryConfig(repository);
@@ -76,6 +80,7 @@ export async function previewCleanup(cwd: string, target: string, options: Clean
   if (!options.keepBranch && evidence.branchRef === evidence.validatedBase?.ref) {
     throw new Error("The cleanup target is the base branch and cannot be deleted.");
   }
+  const base = await approvalBase(repository, approvedBase, evidence.validatedBase);
   const review = previewReview(repository, config, worktree.branch, options);
   const identity = { commonGitDir: await realpath(repository.commonGitDir),
     primaryWorktreeRoot: repository.primaryWorktreeRoot, currentWorktreeRoot: repository.currentWorktreeRoot };
@@ -85,22 +90,31 @@ export async function previewCleanup(cwd: string, target: string, options: Clean
   const snapshot = createHash("sha256").update(JSON.stringify({
     repository: identity.commonGitDir, primary: identity.primaryWorktreeRoot, target: canonicalPath,
     directory: [directory.dev, directory.ino], head: evidence.headCommit, branch: evidence.branchRef,
-    base: evidence.validatedBase, options: { keepBranch: options.keepBranch, discardIgnored: options.discardIgnored, base: options.base ?? null,
+    base, options: { keepBranch: options.keepBranch, discardIgnored: options.discardIgnored, base: options.base ?? null,
       deleteReview: options.deleteReview === true, keepReview: options.keepReview === true }, review, fingerprint, hooks: config.hooks?.preDelete ?? [],
   })).digest("hex");
-  return { schemaVersion: 1 as const, snapshot, expiresAt: approvalExpiry(),
+  const preview = { schemaVersion: 1 as const, snapshot, expiresAt: approvalExpiry(),
     repository: identity, worktree: { ...worktree, canonicalPath, detached: worktree.branch === null }, options, review };
+  return { preview, base };
+}
+
+/** A read-only snapshot for a native confirmation, not an unbound force option. It does not fetch. */
+export async function previewCleanup(cwd: string, target: string, options: CleanupOptions) {
+  return (await readPreview(cwd, target, options, null)).preview;
 }
 
 export async function applyCleanup(cwd: string, target: string, input: unknown, io: CommandIO) {
   const approval = approvalSchema.parse(input);
+  // Null for the first check, which is exact. Later checks follow cleanup's refresh of a remote base.
+  let approvedBase: ValidatedBase | null = null;
   const assertCurrent = async () => {
     if (!approvalIsCurrent(approval.expiresAt) || approval.worktree.path !== target) throw new Error("Cleanup preview expired or target changed. Review the worktree again.");
-    const current = await previewCleanup(cwd, target, approval.options);
+    const { preview: current, base } = await readPreview(cwd, target, approval.options, approvedBase);
     if (current.snapshot !== approval.snapshot || current.worktree.canonicalPath !== approval.worktree.canonicalPath
       || current.repository.commonGitDir !== approval.repository.commonGitDir) {
       throw new Error("Worktree, files, settings or repository changed. Review the updated preview before removing.");
     }
+    approvedBase = base;
     return current;
   };
   const current = await assertCurrent();
