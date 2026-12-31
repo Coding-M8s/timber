@@ -108,7 +108,7 @@ test("Readline Tab inserts metacharacter paths as one literal argument", async (
       }
     });
   });
-}, 30_000);
+});
 
 test("Readline insertion respects equal/colon word breaks and a closed quoted prefix", async () => {
   await withRepository(async (primary, directory) => {
@@ -158,4 +158,4 @@ test("Readline insertion respects equal/colon word breaks and a closed quoted pr
       }
     });
   });
-}, 30_000);
+});

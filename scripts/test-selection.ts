@@ -39,6 +39,27 @@ export function namedFiles(names: readonly string[], files: Files, os: NodeJS.Pl
   return { files: chosen.filter(file => skipReason(file, os) === null), skipped: chosen.filter(file => skipReason(file, os) !== null) };
 }
 
+/**
+ * Linux test time that a default run may add up to. Tests take several times longer on Windows,
+ * so a run stays within the five-minute limit there too.
+ */
+export const budgetMs = (os: NodeJS.Platform) => os === "win32" ? 90_000 : 300_000;
+
+/** Keep changed tests, then the quickest others that fit the budget. A file without a recorded time counts as 5 seconds. */
+export function withinBudget(selected: readonly string[], changed: readonly string[], timings: Readonly<Record<string, number>>, budget: number) {
+  const cost = (file: string) => timings[file] ?? 5_000;
+  const own = new Set(changed.map(slashes));
+  const kept = selected.filter(file => own.has(file));
+  let total = kept.reduce((sum, file) => sum + cost(file), 0);
+  const left: string[] = [];
+  for (const file of selected.filter(file => !own.has(file)).sort((a, b) => cost(a) - cost(b) || (a < b ? -1 : 1))) {
+    if (kept.length > 0 && total + cost(file) > budget) { left.push(file); continue; }
+    kept.push(file);
+    total += cost(file);
+  }
+  return { files: kept.sort(), left: left.sort() };
+}
+
 /** Relative imports of each TypeScript file, static and dynamic, without type-only imports. */
 export function importGraph(root: string, files: Files): Map<string, string[]> {
   const transpiler = new Bun.Transpiler({ loader: "ts" });

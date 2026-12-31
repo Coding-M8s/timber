@@ -96,7 +96,7 @@ test.each([
     expect(created.branch).toBe(expected.tracker === "github" ? `GH-${expected.key}-synthetic-issue` : `${expected.key}-synthetic-issue`);
     expect(rows.find(row => row.path.endsWith("primary repo"))!.issue).toEqual({ kind: "none" });
   });
-}, 30_000);
+});
 
 test("new from a branch name or sentence reports no issue, and ls never contacts a tracker", async () => {
   await withRepository(async (primary, directory) => {
@@ -114,7 +114,7 @@ test("new from a branch name or sentence reports no issue, and ls never contacts
     expect(output.join("")).not.toContain("warning");
     expect(await snapshot(primary)).toEqual(before);
   });
-}, 30_000);
+});
 
 test("open --issue attaches a link, keeps a matching link, and refuses a conflict without changing anything", async () => {
   await withRepository(async (primary, directory) => {
@@ -154,7 +154,7 @@ test("open --issue attaches a link, keeps a matching link, and refuses a conflic
     const { rows } = await listed(primary);
     expect(rows.find(row => row.path === path)!.issue).toEqual({ kind: "linked", tracker: "github", key: "9", url: githubUrl(9) });
   });
-}, 30_000);
+});
 
 test("open --issue on a branch links the created worktree; failed lookups and the primary worktree change nothing", async () => {
   await withRepository(async (primary, directory) => {
@@ -174,7 +174,7 @@ test("open --issue on a branch links the created worktree; failed lookups and th
       .rejects.toThrow("Invalid issue selector");
     expect(await snapshot(primary)).toEqual(before);
   });
-}, 30_000);
+});
 
 test("damaged links are reported as invalid with a reason without failing the list or changing files", async () => {
   await withRepository(async (primary, directory) => {
@@ -225,7 +225,7 @@ test("damaged links are reported as invalid with a reason without failing the li
     // Base metadata beside the link is unaffected.
     expect(await readBaseAssociation(repository, await tree(primary, paths.healthy!))).toEqual({ kind: "unassigned" });
   });
-}, 30_000);
+});
 
 test("done removes the link with the worktree, and a reopened branch starts unlinked", async () => {
   await withRepository(async (primary, directory) => {
@@ -244,7 +244,7 @@ test("done removes the link with the worktree, and a reopened branch starts unli
     expect(await readIssueLink(repository, await tree(primary, reopened))).toEqual({ kind: "none" });
     await rm(reopened, { recursive: true, force: true });
   });
-}, 30_000);
+});
 
 test("writeIssueLink validates links before saving anything", async () => {
   await withRepository(async (primary, directory) => {
@@ -267,7 +267,7 @@ test("writeIssueLink validates links before saving anything", async () => {
     await expect(writeIssueLink(repository, await tree(primary, primary), { tracker: "github", key: "1", url: githubUrl(1) }))
       .rejects.toThrow("primary worktree");
   });
-}, 30_000);
+});
 
 test("new retains the worktree and skips setup when saving the link fails", async () => {
   await withRepository(async (primary, directory) => {
@@ -281,7 +281,7 @@ test("new retains the worktree and skips setup when saving the link fails", asyn
     expect((await tree(primary, created)).branch).toBe("GH-8-synthetic-issue");
     expect(await readIssueLink(await discoverRepository(primary), await tree(primary, created))).toEqual({ kind: "none" });
   });
-}, 30_000);
+});
 
 test("relocateIssueLink rewrites a moved worktree's link and refuses another worktree's record", async () => {
   await withRepository(async (primary, directory) => {

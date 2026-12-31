@@ -146,5 +146,5 @@ for (const shell of ["bash", "zsh", "fish"] as const) {
       expect((await execa(shell, ["-c", `${init}; timber open odd-path; note script ${status}`], { cwd: primary, env })).stdout).toContain(odd.slice(-2));
       expect(await readFile(join(home, "notes"), "utf8")).toBe(`script|0|${await realpath(primary)}|unset|0\n`);
     });
-  }, 30_000);
+  });
 }

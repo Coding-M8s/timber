@@ -40,6 +40,10 @@ through other modules are not run either: CI finds those. `bun test --changed` i
 not used, because it selects about 170 of 250 files for a typical change and none for
 `src/index.ts`.
 
+Changed tests always run. The others are added quickest first until the recorded Linux
+times in `tests/timings.json` reach a budget (90 seconds of test time on Windows, 300
+elsewhere). The runner lists the files it leaves to CI, so you can name one that matters.
+
 ## Which tests run on which OS
 
 `tests/platforms.ts` is the one list, read by local runs and by every workflow. A
