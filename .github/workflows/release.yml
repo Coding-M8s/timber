@@ -33,7 +33,7 @@ jobs:
       - run: bun run typecheck
       - name: Lint the installer
         run: shellcheck --shell=sh install.sh
-      - run: bun run test
+      - run: bun run test --all
       - run: bun run build
       - run: bun dist/index.js --help
       - name: Build exact tagged source
@@ -76,7 +76,7 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - run: bun test --timeout 120000 tests/platform-windows.test.ts tests/windows.integration.test.ts tests/update-windows.test.ts tests/release.test.ts
+      - run: bun run test --limit 10 tests/platform-windows.test.ts tests/windows.integration.test.ts tests/update-windows.test.ts tests/release.test.ts
       - run: bun run build
       - name: Build exact tagged Windows source
         env:
@@ -120,7 +120,7 @@ jobs:
       - run: bun run typecheck
       - name: Verify source lifecycle, preservation and runner
         run: >-
-          bun test --timeout 60000 tests/repository.test.ts tests/worktrees.test.ts
+          bun run test --limit 10 tests/repository.test.ts tests/worktrees.test.ts
           tests/new.integration.test.ts tests/open.integration.test.ts
           tests/done-*.integration.test.ts tests/rebase-*.integration.test.ts
           tests/process-identity.test.ts tests/editor-terminal-runner.test.ts
