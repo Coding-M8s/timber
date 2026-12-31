@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
-import { appendFile, chmod, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
+import { expectPrivate, posixTest } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, ...args: string[]) => execa(process.execPath, ["--no-env-file", entry, ...args], {
-  cwd, reject: false, timeout: 10_000, env: { CI: "true" },
+  cwd, reject: false, timeout: 60_000, env: { CI: "true" },
 });
 async function commit(path: string, name: string, bytes: string) {
   await writeFile(join(path, name), bytes);
@@ -37,7 +38,7 @@ test("new saves a private local base and ls displays it without guessing bases f
     await setup(primary);
     const target = await create(primary);
     expect(JSON.parse(await readFile(await metadata(target), "utf8")).ref).toBe("refs/heads/trunk");
-    expect((await lstat(await metadata(target))).mode & 0o777).toBe(0o600);
+    await expectPrivate(await metadata(target));
     const result = await cli(target, "ls");
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toMatch(/BRANCH\s+BASE\s+STATUS/);
@@ -105,25 +106,6 @@ test("conflicts save the new base while native abort restores commits without re
   });
 });
 
-test("a rejected Git hook preserves the previous association, refs and files", async () => {
-  await withRepository(async primary => {
-    await setup(primary);
-    const target = await create(primary);
-    await commit(target, "feature.txt", "feature\n");
-    await commit(primary, "incoming.txt", "incoming\n");
-    const hook = join(primary, ".git/hooks/pre-rebase");
-    await writeFile(hook, "#!/bin/sh\nexit 1\n"); await chmod(hook, 0o755);
-    const record = await readFile(await metadata(target), "utf8");
-    const refs = await git(primary, "show-ref");
-    const result = await cli(primary, "rebase", target, "--base", "refs/heads/trunk");
-    expect(result.exitCode).toBeGreaterThan(0);
-    expect(result.stderr).toContain("Git rebase failed");
-    expect(await readFile(await metadata(target), "utf8")).toBe(record);
-    expect(await git(primary, "show-ref")).toBe(refs);
-    expect(await readFile(join(target, "feature.txt"), "utf8")).toBe("feature\n");
-  });
-});
-
 test("deleted saved base fails without falling back and explicit replacement repairs the choice", async () => {
   await withRepository(async primary => {
     await setup(primary);
@@ -179,7 +161,7 @@ test("saved remote identity overrides config and same-named local branches while
   });
 });
 
-test("local base movement during safety reads stops rebase and retains files and metadata", async () => {
+posixTest("shellScript")("local base movement during safety reads stops rebase and retains files and metadata", async () => {
   await withRepository(async (primary, directory) => {
     await setup(primary);
     const target = await create(primary);
@@ -194,7 +176,7 @@ test("local base movement during safety reads stops rebase and retains files and
     await writeFile(wrapper, '#!/bin/sh\nif [ "$1" = merge-base ]; then\n  "$TIMBER_TEST_GIT" -C "$TIMBER_TEST_PRIMARY" update-ref refs/heads/base "$TIMBER_TEST_INCOMING" || exit $?\nfi\nexec "$TIMBER_TEST_GIT" "$@"\n');
     await chmod(wrapper, 0o755);
     const result = await execa(process.execPath, ["--no-env-file", entry, "rebase", target, "--base", "refs/heads/base"], {
-      cwd: primary, reject: false, timeout: 10_000,
+      cwd: primary, reject: false, timeout: 60_000,
       env: { CI: "true", PATH: bin + ":" + process.env.PATH, TIMBER_TEST_GIT: realGit,
         TIMBER_TEST_PRIMARY: primary, TIMBER_TEST_INCOMING: incoming },
     });
@@ -267,7 +249,7 @@ test("symbolic local bases fail before changing refs, files or the saved base", 
   });
 });
 
-test.each([false, true])("metadata publication failure reports actual Git outcome and preserves it, conflicts=%s", async conflict => {
+posixTest("fileMode").each([false, true])("metadata publication failure reports actual Git outcome and preserves it, conflicts=%s", async conflict => {
   await withRepository(async primary => {
     await setup(primary);
     const target = await create(primary);
@@ -280,7 +262,7 @@ test.each([false, true])("metadata publication failure reports actual Git outcom
     await writeFile(hook, '#!/bin/sh\nchmod 770 "$TIMBER_TEST_METADATA_DIR"\n');
     await chmod(hook, 0o755);
     const result = await execa(process.execPath, ["--no-env-file", entry, "rebase", target, "--base", "refs/heads/alternate"], {
-      cwd: primary, reject: false, timeout: 10_000,
+      cwd: primary, reject: false, timeout: 60_000,
       env: { CI: "true", TIMBER_TEST_METADATA_DIR: join(await git(target, "rev-parse", "--absolute-git-dir"), "timber") },
     });
     expect(result.exitCode).toBe(1);

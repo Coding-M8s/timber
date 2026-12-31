@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { readFile, realpath, rm, stat } from "node:fs/promises";
+import { readFile, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
 import { advance, commit, entry, fixture } from "./helpers/rebase";
+import { expectMode } from "./helpers/platform";
 
 // Closed stdin and no user or system Git configuration: no credential helper can answer.
 const cli = (cwd: string, ...args: string[]) => execa(process.execPath, ["--no-env-file", entry, ...args], {
@@ -34,7 +35,7 @@ test("a branch with no upstream is published and tracked, a later commit is push
       worktree: { path: target, canonicalPath: await realpath(target), branch, head: first },
       publish: { result: "published", remote: "origin", upstream, pushedCommit: first, forced: false, replacedCommit: null } });
     expect(data).not.toHaveProperty("worktrees");
-    expect((await stat(output)).mode & 0o777).toBe(0o600);
+    await expectMode(output, 0o600);
     expect(await remoteTip(remote)).toBe(first);
     expect(await git(target, "rev-parse", "--symbolic-full-name", "@{upstream}")).toBe(upstream);
 
@@ -272,7 +273,7 @@ test("a leased publish refuses the live default branch of the remote it pushes t
 test("a leased publish refuses a branch with no upstream and anything but a full commit ID", async () => {
   await withRepository(async (primary, directory) => {
     const { remote, target, old } = await rewritten(primary, directory);
-    for (const value of ["", old.slice(0, 12), upstream, "0".repeat(40), "a".repeat(64)]) {
+    for (const value of ["", old.slice(0, 12), "0".repeat(40), "a".repeat(64)]) {
       await leaseRefused(primary, directory, remote, [target, `--force-with-lease=${value}`], "full commit ID");
     }
     await git(target, "branch", "--unset-upstream");

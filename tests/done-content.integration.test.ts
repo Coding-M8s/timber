@@ -4,18 +4,19 @@ import { join } from "node:path";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
 import { absent, cli, commit, entry, removed, retained, snapshot, target, upstream } from "./helpers/done";
+import { posixRows, posixTest } from "./helpers/platform";
 
-test.each(["deleted-upstream", "base-advanced"])("done removes a content-integrated branch and ignored files with no flags: %s", async scenario => {
+// A deleted upstream is covered in done-saved-base.integration.test.ts.
+test("done removes a content-integrated branch and ignored files with no flags after the base advanced", async () => {
   await withRepository(async (primary, directory) => {
     const path = await target(primary, directory);
     const oid = await commit(path);
     const remote = await upstream(primary, directory, path);
     await git(primary, "merge", "--squash", "feature/one");
     await git(primary, "-c", "user.name=Timber Test", "-c", "user.email=test@example.invalid", "commit", "-m", "squash integration");
-    if (scenario === "base-advanced") await commit(primary, "later.txt", "later unrelated base change");
+    await commit(primary, "later.txt", "later unrelated base change");
     const ancestor = await execa("git", ["merge-base", "--is-ancestor", oid, "trunk"], { cwd: primary, reject: false });
     expect(ancestor.exitCode).toBe(1);
-    if (scenario === "deleted-upstream") await git(remote, "update-ref", "-d", "refs/heads/feature/one");
     const remoteRefs = await git(remote, "for-each-ref", "--format=%(refname)%00%(objectname)");
     await writeFile(join(path, ".env"), "synthetic ignored bytes\n");
     const result = await cli(primary, path);
@@ -26,11 +27,11 @@ test.each(["deleted-upstream", "base-advanced"])("done removes a content-integra
     await removed(primary, path, "feature/one", true);
     expect(await git(remote, "for-each-ref", "--format=%(refname)%00%(objectname)")).toBe(remoteRefs);
     expect(await readFile(join(primary, "feature.txt"), "utf8")).toBe("feature bytes\n");
-    if (scenario === "base-advanced") expect(await readFile(join(primary, "later.txt"), "utf8")).toBe("feature bytes\n");
+    expect(await readFile(join(primary, "later.txt"), "utf8")).toBe("feature bytes\n");
   });
 });
 
-test.each(["integrated", "reverted", "unrelated-history", "history-failure", "history-malformed"])("done checks historical squash integration after a base rewrite: %s", async scenario => {
+test.each(["integrated", "reverted", "unrelated-history", ...posixRows("shellScript", ["history-failure", "history-malformed"])])("done checks historical squash integration after a base rewrite: %s", async scenario => {
   await withRepository(async (primary, directory) => {
     const path = await target(primary, directory);
     const originalBase = await git(primary, "rev-parse", "trunk");
@@ -81,7 +82,7 @@ test.each(["integrated", "reverted", "unrelated-history", "history-failure", "hi
   });
 });
 
-test.each(["extra-commit", "conflict", "unsupported-git", "unreadable-merge-config"])("done preserves work that cannot be proven integrated: %s", async scenario => {
+test.each(["extra-commit", "conflict", ...posixRows("shellScript", ["unsupported-git", "unreadable-merge-config"])])("done preserves work that cannot be proven integrated: %s", async scenario => {
   await withRepository(async (primary, directory) => {
     const path = await target(primary, directory);
     await commit(path);
@@ -141,7 +142,7 @@ test("done refuses a custom merge driver that hides unmerged changes", async () 
   });
 });
 
-test.each([2, 3])("done rechecks content integration at proof %i and retains the branch on failure", async failAt => {
+posixTest("shellScript").each([2, 3])("done rechecks content integration at proof %i and retains the branch on failure", async failAt => {
   await withRepository(async (primary, directory) => {
     const path = await target(primary, directory);
     const oid = await commit(path);

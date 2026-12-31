@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { credentialIdentity, readCredentialStore, loadSavedCredentials, withCredentialSave } from "../src/jira/credentials";
+import { expectPrivate, posixTest, windows } from "./helpers/platform";
 
 const site = { siteUrl: "https://example.atlassian.net" };
 const pair = { email: "person@example.invalid", token: "SYNTHETIC_TOKEN" };
@@ -20,8 +21,8 @@ test("private XDG credentials isolate site and token mode and normalize origins/
     store.set(site, pair);
     await withCredentialSave(store, async () => {});
     expect(store.path).toBe(join(env.XDG_CONFIG_HOME!, "timber/credentials/jira.json"));
-    expect((await lstat(store.path)).mode & 0o777).toBe(0o600);
-    expect((await lstat(join(env.XDG_CONFIG_HOME!, "timber/credentials"))).mode & 0o777).toBe(0o700);
+    await expectPrivate(store.path);
+    await expectPrivate(join(env.XDG_CONFIG_HOME!, "timber/credentials"));
     expect(await loadSavedCredentials({ siteUrl: "https://EXAMPLE.atlassian.net/" }, env)).toEqual(pair);
     expect(await loadSavedCredentials({ siteUrl: "https://other.atlassian.net" }, env)).toBeNull();
     expect(await loadSavedCredentials({ ...site, cloudId: "00000000-0000-4000-8000-000000000000" }, env)).toBeNull();
@@ -104,13 +105,15 @@ test("failed new-store save removes owned publication; concurrent edits and stal
   });
 });
 
-test("unsafe modes, malformed stores, links, and repository locations fail closed without contents in errors", async () => {
+posixTest("symlink")("unsafe modes, malformed stores, links, and repository locations fail closed without contents in errors", async () => {
   await fixture(async (env, root) => {
     const store = await readCredentialStore(env); store.set(site, pair);
     await withCredentialSave(store, async () => {});
-    await chmod(store.path, 0o644);
-    await expect(loadSavedCredentials(site, env)).rejects.toThrow(/permissions/i);
-    await chmod(store.path, 0o600);
+    if (!windows) {
+      await chmod(store.path, 0o644);
+      await expect(loadSavedCredentials(site, env)).rejects.toThrow(/permissions/i);
+      await chmod(store.path, 0o600);
+    }
     await writeFile(store.path, "SYNTHETIC_PRIVATE_BODY");
     const failure = await loadSavedCredentials(site, env).then(() => new Error("Unexpected success"), error => error as Error);
     expect(failure.message).toMatch(/credential store/i);
@@ -131,9 +134,11 @@ test("private-directory permissions, store locks, duplicate records, and bare Gi
     const store = await readCredentialStore(env); store.set(site, pair); await withCredentialSave(store, async () => {});
     const original = await readFile(store.path);
     const directory = join(env.XDG_CONFIG_HOME!, "timber/credentials");
-    await chmod(directory, 0o755);
-    await expect(loadSavedCredentials(site, env)).rejects.toThrow(/permissions/i);
-    await chmod(directory, 0o700);
+    if (!windows) {
+      await chmod(directory, 0o755);
+      await expect(loadSavedCredentials(site, env)).rejects.toThrow(/permissions/i);
+      await chmod(directory, 0o700);
+    }
     const locked = await readCredentialStore(env); locked.set(site, { ...pair, token: "REPLACEMENT_SYNTHETIC" });
     await writeFile(join(directory, ".jira.lock"), "", { mode: 0o600 });
     await expect(withCredentialSave(locked, async () => {})).rejects.toThrow(/locked/);

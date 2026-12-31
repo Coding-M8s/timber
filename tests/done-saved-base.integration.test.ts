@@ -37,7 +37,8 @@ test("done explicit base overrides the saved choice without rewriting it", async
   });
 });
 
-test.each(["self", "malformed", "stale", "missing-commit", "broken"])("done refuses a %s saved base even with published work", async scenario => {
+// A missing saved commit is covered in commit-base.integration.test.ts.
+test.each(["self", "malformed", "stale", "broken"])("done refuses a %s saved base even with published work", async scenario => {
   await withRepository(async (primary, directory) => {
     const path = await target(primary, directory);
     await upstream(primary, directory, path);
@@ -47,8 +48,7 @@ test.each(["self", "malformed", "stale", "missing-commit", "broken"])("done refu
     else if (scenario !== "self") {
       const { ref, ...identity } = JSON.parse(await readFile(file, "utf8"));
       await writeFile(file, JSON.stringify(scenario === "stale" ? { ...identity, ref, worktreePath: primary }
-        : scenario === "missing-commit" ? { ...identity, commit: "1".repeat(40) }
-          : { ...identity, ref: "refs/heads/broken" }));
+        : { ...identity, ref: "refs/heads/broken" }));
     }
     const broken = join(primary, ".git", "refs", "heads", "broken");
     if (scenario === "broken") await writeFile(broken, `${"1".repeat(40)}\n`);
@@ -68,12 +68,11 @@ test.each(["self", "malformed", "stale", "missing-commit", "broken"])("done refu
 
 // A shadow is a local branch named like the missing ref; it lacks the work, so substituting it would refuse.
 test.each([
-  ["plain", "refs/heads/release"], ["keep-branch", "refs/heads/release"],
   ["local-shadow", "refs/heads/release"], ["remote-shadow", "refs/remotes/backup/release"],
-])("done removes merged work whose saved base branch is gone: %s", async (scenario, ref) => {
+])("done removes merged work whose saved base branch is gone: %s", async (_scenario, ref) => {
   await withRepository(async (primary, directory) => {
     const path = await target(primary, directory);
-    if (scenario.endsWith("shadow")) await git(primary, "branch", ref);
+    await git(primary, "branch", ref);
     await commit(path);
     await git(primary, "merge", "--ff-only", "feature/one");
     await saveBase(primary, path, ref);
@@ -81,10 +80,10 @@ test.each([
     const explicit = await cli(primary, path, "--base", ref === "refs/heads/release" ? "refs/heads/absent" : "refs/remotes/backup/absent");
     expect(explicit.exitCode).toBe(1);
     await retained(primary, path, before);
-    const result = await cli(primary, path, ...(scenario === "keep-branch" ? ["--keep-branch"] : []));
+    const result = await cli(primary, path);
     expect(result.stderr).toBe("");
     expect(result.exitCode).toBe(0);
-    await removed(primary, path, "feature/one", scenario !== "keep-branch");
+    await removed(primary, path, "feature/one", true);
   });
 });
 

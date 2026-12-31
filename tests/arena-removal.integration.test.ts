@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { withArena } from "./helpers/arena";
 import { git } from "./helpers/git";
 import { inspectArenaRemoval } from "../src/arena/summary";
+import { posixTest } from "./helpers/platform";
 
 test("removal check reports a registered attempt with its directory as present", async () => {
   await withArena(async f => {
@@ -56,7 +57,7 @@ test("removal check keeps the worktree unknown when Git cannot list worktrees", 
   });
 });
 
-test("removal check keeps the worktree unknown when the attempt path cannot be read", async () => {
+posixTest("notDirectory")("removal check keeps the worktree unknown when the attempt path cannot be read", async () => {
   await withArena(async f => {
     const a = f.manifest.attempts[0]!;
     // A file in the middle of the path gives ENOTDIR, which is not proof of absence.

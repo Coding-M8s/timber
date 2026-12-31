@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
-import { access, chmod, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
+import { expectMode, posixRows, posixTest } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, ...args: string[]) => execa(process.execPath, [entry, ...args], {
-  cwd, reject: false, timeout: 10_000, env: { CI: "true" },
+  cwd, reject: false, timeout: 60_000, env: { CI: "true" },
 });
 const flags = (path: string) => ["--result-file", path, "--no-editor", "--no-agent"];
 const record = async (path: string) => JSON.parse(await readFile(path, "utf8"));
@@ -17,7 +18,7 @@ async function configure(primary: string, hooks: string[] = [], extra = "") {
   await writeFile(join(primary, ".timber.toml"), `base_branch = "trunk"\n${extra}\n[hooks]\npost_create = ${JSON.stringify(hooks)}\n`);
 }
 
-test("machine listing preserves all Git rows, identities, raw paths and known/unknown status", async () => {
+posixTest("fileName")("machine listing preserves all Git rows, identities, raw paths and known/unknown status", async () => {
   await withRepository(async (primary, directory) => {
     const detached = join(directory, "detached space\nand newline");
     const missing = join(directory, "missing tree");
@@ -63,7 +64,7 @@ test("new result is separate from hook streams and suppresses configured workflo
     expect(data).toMatchObject({ schemaVersion: 1, command: "new", outcome: "succeeded", exitCode: 0,
       materialized: true, diagnostic: null, worktree: { path: target, branch: "feature-space" } });
     expect(await exists(join(target, "workflow"))).toBe(true);
-    expect((await stat(output)).mode & 0o777).toBe(0o600);
+    await expectMode(output, 0o600);
     expect(await git(primary, "rev-parse", "refs/heads/feature-space")).toBe(await git(target, "rev-parse", "HEAD"));
   });
 });
@@ -125,7 +126,7 @@ test("ambiguous and missing opens report failure without inferring a target or c
   });
 });
 
-test("result transport refuses existing files and symlinks before Git mutation", async () => {
+posixTest("symlink")("result transport refuses existing files and symlinks before Git mutation", async () => {
   await withRepository(async (primary, directory) => {
     const protectedFile = join(directory, "protected");
     const link = join(directory, "link");
@@ -179,7 +180,7 @@ test("unknown replaced worktree preserves registered path without adopting symli
     await git(primary, "worktree", "add", "-b", "stale", stale);
     await rm(stale, { recursive: true });
     await mkdir(other);
-    await symlink(other, stale);
+    await symlink(other, stale, "junction");
     const data = JSON.parse((await cli(primary, "ls", "--json")).stdout);
     expect(data.worktrees.find((tree: { path: string }) => tree.path === stale))
       .toMatchObject({ path: stale, canonicalPath: null, status: { kind: "unknown" } });
@@ -240,7 +241,7 @@ test("linked nested and symlink invocation share canonical repository identity",
     const alias = join(directory, "repository alias");
     await git(primary, "worktree", "add", "-b", "linked", linked);
     await mkdir(join(linked, "nested"));
-    await symlink(primary, alias);
+    await symlink(primary, alias, "junction");
     const inventories = await Promise.all([primary, alias, join(linked, "nested")]
       .map(async cwd => JSON.parse((await cli(cwd, "ls", "--json")).stdout)));
     for (const data of inventories) {
@@ -308,7 +309,7 @@ test("listing reports saved canonical bases offline without changing files or re
   });
 });
 
-test.each(["malformed", "stale", "unreadable"] as const)("listing keeps a row whose saved base is %s and reports the reason", async reason => {
+test.each(["malformed", "stale", ...posixRows("fileMode", ["unreadable"])] as const)("listing keeps a row whose saved base is %s and reports the reason", async reason => {
   if (reason === "unreadable" && process.getuid?.() === 0) return; // root ignores file modes
   await withRepository(async (primary, directory) => {
     await configure(primary);

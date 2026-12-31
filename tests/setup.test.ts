@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { expect, test } from "bun:test";
 import { editSetupSection, questionnaire } from "../src/setup/questions";
 import { renderConfig } from "../src/setup/render";
@@ -227,7 +228,7 @@ for (const section of ["base_branch", "remote", "worktree_dir"] as const) {
     expect(file).not.toHaveProperty(section);
     const config = resolveConfig({ ...destination.scopes, local: { ...destination.file, values: file } }, "/repo");
     expect(config[({ base_branch: "baseBranch", remote: "remote", worktree_dir: "worktreeDir" } as const)[section]])
-      .toBe(section === "worktree_dir" ? "/repo/machine-value" : "machine-value");
+      .toBe(section === "worktree_dir" ? resolve("/repo/machine-value") : "machine-value");
   });
 }
 

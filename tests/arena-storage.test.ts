@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { lstat, readFile, writeFile, symlink } from "node:fs/promises";
+import { readFile, writeFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { withRepository, git } from "./helpers/git";
 import { discoverRepository } from "../src/git/repository";
@@ -7,6 +7,7 @@ import { resolveBase } from "../src/git/branches";
 import { createWorktree } from "../src/git/create-worktree";
 import { resolveArenaParticipants } from "../src/arena/participants";
 import type { RepositoryConfig } from "../src/types";
+import { expectPrivate, posixTest } from "./helpers/platform";
 const config: RepositoryConfig = {
   baseBranch: null,
   remote: null,
@@ -31,11 +32,8 @@ test("private arena snapshot is immutable, digest checked, exclusive, and readab
     const task = Buffer.from("private task\n' $(never run)\n");
     const session = await reserveArena(repo, plan, task);
     try {
-      expect((await lstat(session.taskPath)).mode & 0o777).toBe(0o600);
-      expect(
-        (await lstat(join(repo.commonGitDir, "timber/arenas/demo"))).mode &
-          0o777,
-      ).toBe(0o700);
+      await expectPrivate(session.taskPath);
+      await expectPrivate(join(repo.commonGitDir, "timber/arenas/demo"));
       expect(await readFile(session.taskPath)).toEqual(task);
       expect(
         await readFile(
@@ -109,7 +107,7 @@ test("reciprocal attempt marker rejects deleted/recreated worktrees even at same
   });
 });
 
-test("symlink metadata cannot redirect task or record writes", async () => {
+posixTest("symlink")("symlink metadata cannot redirect task or record writes", async () => {
   const { planArena } = await import("../src/arena/plan");
   const { reserveArena } = await import("../src/arena/storage");
   await withRepository(async (primary, directory) => {

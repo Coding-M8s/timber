@@ -3,6 +3,7 @@ import { existsSync, constants, type PathLike, type StatOptions, type Stats, typ
 import { readFile, writeFile, unlink, symlink } from "node:fs/promises";
 import { withArena } from "./helpers/arena";
 import * as storage from "../src/arena/storage";
+import { posixTest } from "./helpers/platform";
 
 for (const version of [1, 2] as const) test(`resume opens v${version} exclusively and updates without replacing identities or task`, async () => {
   await withArena(async f => {
@@ -47,7 +48,7 @@ test("resume rejects changed records and task, releasing only its new lock", asy
   });
 });
 
-test("resume refuses stale/symlink locks and cannot save or close after losing ownership", async () => {
+posixTest("symlink")("resume refuses stale/symlink locks and cannot save or close after losing ownership", async () => {
   await withArena(async f => {
     await symlink(f.taskPath, f.lockPath);
     await expect(storage.openArenaForResume(f.repository, "demo", f.manifest)).rejects.toThrow(/lock|active/i);

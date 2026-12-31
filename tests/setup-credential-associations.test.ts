@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createLinearSetupSession } from "../src/setup/linear";
 import { createJiraSetupSession } from "../src/setup/jira";
 import { loadSavedLinearKey, readLinearCredentialStore, withLinearCredentialSave } from "../src/linear/credentials";
@@ -9,8 +9,8 @@ import { loadSavedCredentials, readCredentialStore, withCredentialSave } from ".
 import type { ChoiceOption } from "../src/selection";
 import type { SetupPrompt } from "../src/setup/types";
 
-const repoA = "/synthetic/repo-a/.git";
-const repoB = "/synthetic/repo-b/.git";
+const repoA = resolve("/synthetic/repo-a/.git");
+const repoB = resolve("/synthetic/repo-b/.git");
 
 function prompt(answers: (string | boolean | null)[], menus: string[][] = []): SetupPrompt {
   const next = async () => { if (!answers.length) throw new Error("Unexpected question"); return answers.shift()!; };

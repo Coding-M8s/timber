@@ -5,6 +5,7 @@ import { discoverRepository } from "../src/git/repository";
 import { resolveOpenTarget } from "../src/git/open-target";
 import type { OpenTarget, RepositoryConfig } from "../src/types";
 import { git, withRepository } from "./helpers/git";
+import { portableName } from "./helpers/platform";
 
 const config: RepositoryConfig = {
   baseBranch: null, remote: null, worktreeDir: null, editor: null, agent: null,
@@ -377,7 +378,7 @@ test("an absolute symlink path does not alias a registered worktree path", async
     const linked = join(directory, "registered worktree");
     const alias = join(directory, "worktree alias");
     await git(primary, "worktree", "add", "-b", "registered", linked);
-    await symlink(linked, alias);
+    await symlink(linked, alias, "junction");
     const repository = await discoverRepository(primary);
 
     expect(await resolveOpenTarget(repository, alias, config)).toEqual({ kind: "not-found" });
@@ -456,7 +457,7 @@ for (const replacement of ["unrelated repository", "symlink", "copied sibling gi
         await git(selected, "init", "-b", "unrelated");
         await writeFile(selectedSentinel, "selected sentinel\n");
       } else if (replacement === "symlink") {
-        await symlink(sibling, selected);
+        await symlink(sibling, selected, "junction");
         await writeFile(selectedSentinel, "selected sentinel through alias\n");
       } else {
         await mkdir(selected);
@@ -483,7 +484,7 @@ test("offline exact, path, prefix, and upstream reuse preserve a locked dirty wo
   await withRepository(async (primary, directory) => {
     await addOfflineRemote(primary, directory, "upstream", "ENG-834-one");
     const remoteUrl = join(directory, "upstream unavailable.git");
-    const linked = join(directory, "locked\nwith\tcontrols");
+    const linked = join(directory, portableName("locked\nwith\tcontrols"));
     await preparePreservedWorktree(primary, linked, "ENG-834-one");
     await git(primary, "config", "branch.ENG-834-one.remote", "upstream");
     await git(primary, "config", "branch.ENG-834-one.merge", "refs/heads/ENG-834-one");

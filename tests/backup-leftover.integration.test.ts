@@ -1,14 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs/promises";
-import { delimiter, join } from "node:path";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
 import { execa } from "execa";
-import { ownerFile, writeOwner } from "../src/backup/leftover";
+import { inspectLeftover, ownerFile, writeOwner } from "../src/backup/leftover";
 import type { BackupListRecord } from "../src/backup/lifecycle";
 import { runAppBackup } from "../src/commands/app-backup";
 import {
   admin, backup, cli, entries, feature, pausedRebase, prompt, review, root, secret, spawnCli, storageSnapshot, timberRefs,
 } from "./helpers/backup";
 import { git, withRepository } from "./helpers/git";
+import { makePrivate } from "./helpers/platform";
 
 /* Forced stops use a Git wrapper script, which Windows cannot run. */
 const posix = process.platform !== "win32";
@@ -49,7 +51,11 @@ async function interrupted(primary: string, directory: string, script: string, a
 async function unmarked(primary: string, id = fixtureId, files: Record<string, string> = { "000001": secret }) {
   const leftover = leftoverAt(primary, id);
   await fs.mkdir(leftover.directory, { recursive: true, mode: 0o700 });
-  for (const [name, content] of Object.entries(files)) await fs.writeFile(join(leftover.directory, name), content, { mode: 0o600 });
+  await makePrivate(dirname(root(primary)), root(primary), leftover.directory);
+  for (const [name, content] of Object.entries(files)) {
+    await fs.writeFile(join(leftover.directory, name), content, { mode: 0o600 });
+    await makePrivate(join(leftover.directory, name));
+  }
   return leftover;
 }
 
@@ -229,10 +235,11 @@ test.skipIf(!posix).each([
   ["names a process group", (owner: Owner) => ({ ...owner, pid: -1 }), "unknown"],
   ["has an unexpected key", (owner: Owner, gone: number) => ({ ...owner, pid: gone, extra: true }), "unknown"],
 ] as const)("an owner file that %s is judged %s", async (_name, change, expected) => {
-  await withRepository(async (primary, directory) => {
-    await feature(primary, directory);
-    await backup(primary, "feature/lifecycle");
-    const { name, directory: left } = await unmarked(primary);
+  const parent = await fs.mkdtemp(join(tmpdir(), "timber leftover "));
+  try {
+    const left = join(parent, `.incomplete-${fixtureId}`);
+    await fs.mkdir(left, { mode: 0o700 });
+    await fs.writeFile(join(left, "000001"), secret, { mode: 0o600 });
     await writeOwner(left);
     const path = join(left, ownerFile);
     const child = execa("true");
@@ -240,11 +247,13 @@ test.skipIf(!posix).each([
     const written = JSON.parse(await fs.readFile(path, "utf8")) as Owner;
     await fs.writeFile(path, JSON.stringify(change(written, child.pid!)));
 
-    const fresh = expected === "running" ? runningReason : expected === "unknown" ? recentReason : removableReason;
-    expect(await judged(primary, name)).toEqual({ name, reason: fresh, removable: expected === "removable" });
+    // A reason keeps the leftover; contents mean it may be removed.
+    const removable = expect.objectContaining({ files: expect.arrayContaining(["000001"]) });
+    expect(await inspectLeftover(left, fixtureId))
+      .toEqual(expected === "running" ? runningReason : expected === "unknown" ? recentReason : removable);
     await age(left);
-    expect((await judged(primary, name))?.removable).toBe(expected !== "running");
-  });
+    expect(await inspectLeftover(left, fixtureId)).toEqual(expected === "running" ? runningReason : removable);
+  } finally { await fs.rm(parent, { recursive: true, force: true }); }
 });
 
 interface Kept {

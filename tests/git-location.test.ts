@@ -13,7 +13,7 @@ test("gitLocation classifies worktree, Git directory, symlinked and outside path
     await git(repo, "init", "-b", "trunk");
     const outside = join(root, "outside");
     await mkdir(outside);
-    await symlink(repo, join(root, "shortcut"));
+    await symlink(repo, join(root, "shortcut"), "junction");
     expect(await gitLocation(join(repo, "file"))).toBe("inside");
     expect(await gitLocation(join(repo, ".git/timber/missing/deeper"))).toBe("inside");
     expect(await gitLocation(join(root, "shortcut/file"))).toBe("inside");

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BitbucketAccountRefused, readBitbucketAccount } from "../src/bitbucket/account";
@@ -11,6 +11,7 @@ import { findOpenBitbucketPullRequest } from "../src/bitbucket/pulls";
 import { parseBitbucketRemoteUrl } from "../src/bitbucket/repository";
 import { pullRequestRepositoryOfRemote } from "../src/github/repository";
 import { repositoryFixture } from "./helpers/services";
+import { expectPrivate } from "./helpers/platform";
 
 test("bitbucket.org clone URLs are recognised and every other form is refused", () => {
   const widgets = { owner: "acme", name: "widgets" };
@@ -70,8 +71,8 @@ test("the Bitbucket login is saved privately beside other providers and can be r
     expect(store.changes()).toEqual([{ action: "save" }]);
     await withBitbucketCredentialSave(store, async () => {});
     expect(store.path).toBe(join(env.XDG_CONFIG_HOME, "timber/credentials/bitbucket.json"));
-    expect((await lstat(store.path)).mode & 0o777).toBe(0o600);
-    expect((await lstat(dirname(store.path))).mode & 0o777).toBe(0o700);
+    await expectPrivate(store.path);
+    await expectPrivate(dirname(store.path));
     expect(JSON.parse(await readFile(store.path, "utf8"))).toEqual({ version: 1, email: "dev@example.com", token: "SYNTHETIC_TOKEN" });
     const linear = join(dirname(store.path), "linear.json");
     await writeFile(linear, "OTHER_PROVIDER_BYTES", { mode: 0o600 });

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { execa } from "execa";
 import { worktreeFixture } from "./helpers/services";
 import { launchAgent, resolveAgentCommand } from "../src/agent";
 import type { RepositoryConfig } from "../src/types";
+import { posixTest, quoted } from "./helpers/platform";
 
 const stub = fileURLToPath(new URL("./fixtures/agent-stub.ts", import.meta.url));
 const parent = fileURLToPath(new URL("./fixtures/agent-launch-parent.ts", import.meta.url));
@@ -16,7 +17,7 @@ const config = (enabled = false): RepositoryConfig => ({
 });
 
 async function temporary(run: (path: string) => Promise<void>) {
-  const path = await mkdtemp(join(tmpdir(), "timber agent "));
+  const path = await realpath(await mkdtemp(join(tmpdir(), "timber agent ")));
   try { await run(path); } finally { await rm(path, { recursive: true, force: true }); }
 }
 
@@ -73,7 +74,7 @@ test.each([0, 23])("agent propagates exit code %s", async exitCode => {
   });
 });
 
-test.each([["SIGINT", 130], ["SIGTERM", 143]] as const)(
+posixTest("signal").each([["SIGINT", 130], ["SIGTERM", 143]] as const)(
   "agent normalizes child %s to %s", async (signal, exitCode) => {
       await temporary(async path => {
       expect(await launchAgent(worktreeFixture({ path }), {
@@ -102,13 +103,13 @@ test("startup failures preserve workspace, hide arguments, and provide a quoted 
       expect(result.message).toMatch(/workspace|worktree/i);
       expect(result.message).not.toContain("secret-test-sentinel");
       expect(result.retryCommand).toContain("timber open --agent --no-editor -- ");
-      if (cwd === path) expect(result.retryCommand).toContain("'\\''");
+      if (cwd === path) expect(result.retryCommand).toContain(quoted(path));
     }
     expect(await readFile(join(path, ".env"), "utf8")).toBe("test-only-value");
   });
 });
 
-test.each([["SIGINT", 130], ["SIGTERM", 143]] as const)(
+posixTest("signal").each([["SIGINT", 130], ["SIGTERM", 143]] as const)(
   "wrapper forwards %s and waits until owned child exits", async (signal, exitCode) => {
     await temporary(async path => {
       const capture = join(path, "capture");
@@ -147,7 +148,7 @@ test("repeated success and spawn failure restore parent signal listeners", async
 
 const ptyRunner = fileURLToPath(new URL("./helpers/pty-runner.py", import.meta.url));
 
-test.each([false, true])("foreground terminal inheritance and Ctrl-C=%s", async interrupt => {
+posixTest("terminal").each([false, true])("foreground terminal inheritance and Ctrl-C=%s", async interrupt => {
   await temporary(async path => {
     const capture = join(path, "capture"), report = join(path, "report");
     const payload = join(path, "payload"), ptyPayload = join(path, "pty.json");
@@ -171,7 +172,7 @@ test.each([false, true])("foreground terminal inheritance and Ctrl-C=%s", async 
   });
 });
 
-test("one terminal Ctrl-C reaches a handling agent once and preserves its eventual exit status", async () => {
+posixTest("terminal")("one terminal Ctrl-C reaches a handling agent once and preserves its eventual exit status", async () => {
   await temporary(async path => {
     const capture = join(path, "capture"), report = join(path, "report");
     const payload = join(path, "payload"), ptyPayload = join(path, "pty.json");
@@ -191,7 +192,8 @@ test("one terminal Ctrl-C reaches a handling agent once and preserves its eventu
   });
 });
 
-test("PTY runner drains buffered diagnostics after observing child exit", async () => {
+// macOS discards what a closed terminal has not delivered yet.
+test.skipIf(process.platform !== "linux")("PTY runner drains buffered diagnostics after observing child exit", async () => {
   await temporary(async path => {
     const payload = join(path, "pty.json");
     await writeFile(payload, JSON.stringify({

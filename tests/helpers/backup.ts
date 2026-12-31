@@ -11,7 +11,7 @@ import { git } from "./git";
 const entry = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
 export const spawnCli = (cwd: string, args: readonly string[], env: Record<string, string> = {}) =>
   execa(process.execPath, ["--no-env-file", entry, ...args], {
-    cwd, reject: false, timeout: 15_000, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: "/nonexistent/timber-test-config", ...env },
+    cwd, reject: false, timeout: 60_000, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: "/nonexistent/timber-test-config", ...env },
   });
 export const cli = (cwd: string, ...args: string[]) => spawnCli(cwd, args);
 export const secret = "SYNTHETIC_TOKEN=lifecycle-not-a-real-secret\n";

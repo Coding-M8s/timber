@@ -7,7 +7,6 @@ import { execa } from "execa";
 import { resolveAppHandoff } from "../src/app-handoff";
 import { protectNewStorage } from "../src/platform/private-storage";
 
-const windows = test.skipIf(process.platform !== "win32");
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const icacls = (...args: string[]) => execa("icacls.exe", args, { stdin: "ignore" });
 
@@ -42,7 +41,7 @@ async function refused(root: string, folder: string, reason: string) {
   expect(result.stdout).toBe("");
 }
 
-windows("crew ask works in a folder that inherits its private parent's access list", async () => {
+test("crew ask works in a folder that inherits its private parent's access list", async () => {
   await withSession(async ({ root, folder }) => {
     const running = ask(root, folder);
     let name: string | undefined;
@@ -61,7 +60,7 @@ windows("crew ask works in a folder that inherits its private parent's access li
   });
 }, 60_000);
 
-windows("crew ask refuses a folder another account can read or write, and leaves nothing there", async () => {
+test("crew ask refuses a folder another account can read or write, and leaves nothing there", async () => {
   for (const right of ["R", "W"]) {
     await withSession(async ({ root, folder }) => {
       await icacls(folder, "/grant", `*S-1-1-0:${right}`);
@@ -71,7 +70,7 @@ windows("crew ask refuses a folder another account can read or write, and leaves
   }
 }, 60_000);
 
-windows("crew ask refuses a folder that inherits another account's access", async () => {
+test("crew ask refuses a folder that inherits another account's access", async () => {
   await withSession(async ({ root, crew, folder }) => {
     await icacls(crew, "/grant", "*S-1-1-0:(OI)(CI)R");
     await refused(root, folder, "another account has access to it");
@@ -79,7 +78,7 @@ windows("crew ask refuses a folder that inherits another account's access", asyn
   });
 }, 60_000);
 
-windows("crew ask refuses a folder of another owner and a junction to a private one", async () => {
+test("crew ask refuses a folder of another owner and a junction to a private one", async () => {
   await withSession(async ({ root, folder }) => {
     await refused(root, process.env.SystemRoot ?? "C:\\Windows", "it has another owner");
     const junction = join(root, "junction");
@@ -91,7 +90,7 @@ windows("crew ask refuses a folder of another owner and a junction to a private 
   });
 }, 60_000);
 
-windows("the handoff folder is not held to the crew folder's access rule", async () => {
+test("the handoff folder is not held to the crew folder's access rule", async () => {
   await withSession(async ({ folder }) => {
     // The app makes it in the temporary folder, where other accounts such as an agent's sandbox users may have access.
     await icacls(folder, "/grant", "*S-1-1-0:R");

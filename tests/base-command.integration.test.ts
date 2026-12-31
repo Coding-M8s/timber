@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import { readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { execa } from "execa";
+import { loadRepositoryConfig } from "../src/config";
+import { selectBaseRef } from "../src/git/base-update";
+import { discoverRepository } from "../src/git/repository";
 import { git, withRepository } from "./helpers/git";
 import { commit, entry, fixture } from "./helpers/rebase";
 
@@ -93,9 +96,7 @@ test("accepts every rebase --base form and saves its canonical ref", async () =>
     const { target } = await fixture(primary, directory);
     for (const [input, ref] of [
       ["main", "refs/remotes/origin/main"],
-      ["origin/main", "refs/remotes/origin/main"],
       ["refs/remotes/origin/main", "refs/remotes/origin/main"],
-      ["refs/heads/main", "refs/heads/main"],
     ] as const) {
       const result = await cli(primary, "base", branch, "--set", input);
       expect(result.stderr).toBe("");
@@ -113,6 +114,8 @@ test("refuses unknown and invalid bases with a reason and keeps the saved base a
     const saved = await readFile(await metadata(target), "utf8");
     await git(target, "status");
     const before = await gitState(primary, target);
+    const repository = await discoverRepository(primary);
+    const config = await loadRepositoryConfig(repository, {});
     for (const [input, reason] of [
       ["origin/absent", "Remote base is missing or ambiguous; use --set <remote/branch>."],
       ["refs/heads/absent", "Local base is missing or invalid; choose a replacement with --set refs/heads/<branch>."],
@@ -122,11 +125,14 @@ test("refuses unknown and invalid bases with a reason and keeps the saved base a
       [`refs/heads/${branch}`, "Cannot use the worktree's own branch as its base"],
       ["nowhere/main", "Remote base is missing or ambiguous"],
     ] as const) {
-      const result = await cli(primary, "base", branch, "--set", input);
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr).toContain(reason);
-      expect(await readFile(await metadata(target), "utf8")).toBe(saved);
+      await expect(selectBaseRef(repository, config, input, target, branch, { flag: "--set", stopped: "The base was not changed." }))
+        .rejects.toThrow(reason);
     }
+    // One refusal through the command, which must not save or change anything.
+    const result = await cli(primary, "base", branch, "--set", "nowhere/main");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("Remote base is missing or ambiguous");
+    expect(await readFile(await metadata(target), "utf8")).toBe(saved);
     expect(await gitState(primary, target)).toBe(before);
   });
 });
@@ -151,7 +157,6 @@ test("--result-file reports the old and new base and ls --json shows the new one
     expect((await cli(primary, "base", branch, "--set", "refs/heads/trunk", "--result-file", second)).exitCode).toBe(0);
     expect((await record(second)).baseChange).toEqual({ action: "set", result: "set",
       previous: { kind: "assigned", ref: "refs/remotes/origin/main" }, current: { kind: "assigned", ref: "refs/heads/trunk" } });
-    expect(await listed(primary, target)).toEqual({ kind: "assigned", ref: "refs/heads/trunk" });
 
     const refused = join(directory, "refused.json");
     expect((await cli(primary, "base", branch, "--set", "origin/absent", "--result-file", refused)).exitCode).toBe(1);

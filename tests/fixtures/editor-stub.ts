@@ -29,6 +29,5 @@ if (mode === "linger") {
     }
   }
   await writeFile(heartbeatPath, heartbeat);
-  await Bun.sleep(750);
   await writeFile(`${heartbeatPath}.finished`, "finished");
 }

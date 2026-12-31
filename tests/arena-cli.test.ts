@@ -8,6 +8,7 @@ import { candidates } from "./helpers/completion";
 import { withRepository, git } from "./helpers/git";
 import { discoverRepository } from "../src/git/repository";
 import { readArena } from "../src/arena/storage";
+import { posixTest } from "./helpers/platform";
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const terminal = fileURLToPath(
   new URL("./helpers/pty-runner.py", import.meta.url),
@@ -134,7 +135,7 @@ test("real noninteractive arena creation prepares manual workspaces and never in
 });
 
 for (const mode of ["success", "interrupt"] as const)
-  test(`real terminal wrapper task handoff and ${mode} preserve foreground contract`, async () => {
+  posixTest("terminal")(`real terminal wrapper task handoff and ${mode} preserve foreground contract`, async () => {
     await withRepository(async (primary, directory) => {
       const taskFile = join(directory, "task.txt"),
         capture = join(directory, "capture.jsonl");
@@ -237,7 +238,7 @@ test("pasted task, participant, count and final confirmation survive Git preflig
   });
 });
 
-test.each(["codex"])("native %s model passes literally through real foreground terminal", async (tool) => {
+posixTest("terminal").each(["codex"])("native %s model passes literally through real foreground terminal", async (tool) => {
   const { chmod, mkdir } = await import("node:fs/promises");
   await withRepository(async (primary, directory) => {
     const bin = join(directory, "bin");
@@ -333,7 +334,7 @@ test("unattended ambiguous tool selection preserves Git refs and every source fi
 });
 
 for (const colored of [true])
-test(`Arena confirmation ${colored ? "shows terminal colors" : "honors NO_COLOR"} before any creation`, async () => {
+posixTest("terminal")(`Arena confirmation ${colored ? "shows terminal colors" : "honors NO_COLOR"} before any creation`, async () => {
   await withRepository(async primary => {
     const before = await git(primary, "worktree", "list", "--porcelain");
     let output = "", sent = false;

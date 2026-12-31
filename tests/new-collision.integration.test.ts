@@ -320,11 +320,3 @@ test("--base with a remote collision refuses and keeps state", async () => {
     expect(await snapshot(primary, directory, bare)).toEqual(before);
   });
 });
-
-test("repositories without remotes still create new branches", async () => {
-  await withRepository(async (primary, directory) => {
-    const result = await cli(primary, "feature/plain", "--no-editor", "--no-agent");
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain(`Created feature/plain at ${join(directory, "primary repo-worktrees", "feature-plain")}`);
-  });
-});

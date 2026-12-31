@@ -11,6 +11,7 @@ import { notifyUpdate, skipsUpdateCheck, type NoticeDeps } from "../src/update/n
 import { compareVersions, isNewerStable, isReleaseTag } from "../src/update/tag";
 import { createUpdateCheckHandler, createUpdateHandler, type UpdateDeps } from "../src/commands/update";
 import { realUpdateDeps, spawnCheck } from "../src/update/runtime";
+import { nativePath } from "./helpers/platform";
 
 const posix = process.platform !== "win32";
 const day = checkInterval;
@@ -41,9 +42,9 @@ describe("tags", () => {
 
 describe("cache", () => {
   test("cache path honors XDG_CACHE_HOME only when absolute", () => {
-    expect(updateCheckCachePath({ XDG_CACHE_HOME: "/x/cache", HOME: "/h" })).toBe("/x/cache/timber/update-check.json");
-    expect(updateCheckCachePath({ XDG_CACHE_HOME: "relative", HOME: "/h" })).toBe("/h/.cache/timber/update-check.json");
-    expect(updateCheckCachePath({ HOME: "/h" })).toBe("/h/.cache/timber/update-check.json");
+    expect(updateCheckCachePath({ XDG_CACHE_HOME: "/x/cache", HOME: "/h" })).toBe(nativePath("/x/cache/timber/update-check.json"));
+    expect(updateCheckCachePath({ XDG_CACHE_HOME: "relative", HOME: "/h" })).toBe(nativePath("/h/.cache/timber/update-check.json"));
+    expect(updateCheckCachePath({ HOME: "/h" })).toBe(nativePath("/h/.cache/timber/update-check.json"));
   });
 
   test("atomic private write round trips and leaves no temp file", async () => {

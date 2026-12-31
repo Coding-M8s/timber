@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { execa } from "execa";
 import { parseDarwinProcessInfo, processIdentity, supportsEditorTerminals } from "../src/editor-terminals/process-identity";
+import { posixTest } from "./helpers/platform";
 
 function darwinInfo(pid = 42, seconds = 1_800_000_000n, microseconds = 123456) {
   const data = Buffer.alloc(136);
@@ -33,7 +34,7 @@ test("editor terminal platform eligibility includes both Mac architectures and k
   ] as const) expect(supportsEditorTerminals(platform, arch)).toBe(expected);
 });
 
-test("native process identity is stable while alive and absent after the child exits", async () => {
+posixTest("editorTerminal")("native process identity is stable while alive and absent after the child exits", async () => {
   const child = execa(process.execPath, ["--no-env-file", "-e", "setInterval(() => {}, 1000)"], { reject: false });
   try {
     const first = await processIdentity(child.pid!);

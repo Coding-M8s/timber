@@ -5,6 +5,7 @@ import type { CommandContext, CommandServices, OpenOptions } from "../src/servic
 import type { TerminalChooser } from "../src/selection";
 import type { CreateWorktreeRequest, EditorResult, OpenTarget, RepositoryConfig, RepositoryContext, Worktree } from "../src/types";
 import { createServiceDouble as createBaseServiceDouble, repositoryFixture, worktreeFixture } from "./helpers/services";
+import { windows } from "./helpers/platform";
 
 /** A resolvable default base, so creating a worktree here saves one without a warning. */
 const createServiceDouble = (overrides: Partial<CommandServices> = {}): CommandServices => createBaseServiceDouble({
@@ -413,7 +414,7 @@ test("editor failure message and retry text are escaped for display", async () =
   expect(result.exitCode).toBe(0);
   expect(result.stdout).toContain('"/repo/linked-\\u001b[2J\\nROW\\u007f\\u009b\\u2028\\u2029"');
   expect(result.stderr).toContain("Could not start editor for /repo/linked-\\u001b[2J\\nROW\\u007f\\u009b\\u2028\\u2029");
-  expect(result.stderr).toContain("Retry with: timber open --editor -- $'/repo/linked-\\033[2J\\nROW\\177\\302\\233\\342\\200\\250\\342\\200\\251'");
+  if (!windows) expect(result.stderr).toContain("Retry with: timber open --editor -- $'/repo/linked-\\033[2J\\nROW\\177\\302\\233\\342\\200\\250\\342\\200\\251'");
   expect(result.stdout.slice(0, -1)).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u);
   expect(result.stderr.slice(0, -1)).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u);
 });
@@ -476,12 +477,14 @@ test.each([
 test("editor startup failure reports retry once, retains path output, and returns success", async () => {
   const tree = worktreeFixture({ path: "/repo/worktrees/linked tree", isPrimary: false });
   const message = "Could not start editor. Retry with: timber open -- '/repo/worktrees/linked tree'";
+  // On Windows Timber writes the command again for PowerShell, with the editor option.
+  const shown = windows ? message.replace("open --", "open --editor --") : message;
   const result = await invoke(createServiceDouble({
     discoverRepository: async () => repositoryFixture(),
     loadConfig: async () => config(),
     resolveOpenTarget: async () => ({ kind: "found", value: { kind: "worktree", worktree: tree } }),
     launchEditor: async () => ({ kind: "failed", message, retryCommand: "timber open -- '/repo/worktrees/linked tree'" }),
   }));
-  expect(result).toEqual({ exitCode: 0, stdout: "Opened existing worktree at /repo/worktrees/linked tree\n", stderr: `error: ${message}\n` });
+  expect(result).toEqual({ exitCode: 0, stdout: "Opened existing worktree at /repo/worktrees/linked tree\n", stderr: `error: ${shown}\n` });
   expect(result.stderr.match(/timber open/g)).toHaveLength(1);
 });

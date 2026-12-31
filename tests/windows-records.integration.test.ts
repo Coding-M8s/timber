@@ -13,7 +13,6 @@ import { assertPrivateStorage } from "../src/platform/private-storage";
 import type { RepositoryConfig } from "../src/types";
 import { git, withRepository } from "./helpers/git";
 
-const windows = test.skipIf(process.platform !== "win32");
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const config: RepositoryConfig = { baseBranch: null, remote: null, worktreeDir: null, editor: null, agent: null };
 const refused = /^Cannot establish private Windows storage\. Use an NTFS directory owned by your account with access limited to you, SYSTEM and Administrators; inspect its ACL privately before retrying\. /u;
@@ -32,7 +31,7 @@ async function linkedWorktree(primary: string) {
 
 const icacls = (...args: string[]) => execa("icacls.exe", args, { stdin: "ignore" });
 
-windows("ls --json reads saved records without starting PowerShell", async () => {
+test("ls --json reads saved records without starting PowerShell", async () => {
   await withRepository(async primary => {
     await linkedWorktree(primary);
     // With SystemRoot pointing at an empty folder, any powershell.exe start fails and the
@@ -48,7 +47,7 @@ windows("ls --json reads saved records without starting PowerShell", async () =>
   });
 }, 60_000);
 
-windows("a record directory readable by others is refused with the private storage message", async () => {
+test("a record directory readable by others is refused with the private storage message", async () => {
   await withRepository(async primary => {
     const { repository, tree, directory } = await linkedWorktree(primary);
     await icacls(directory, "/grant", "*S-1-1-0:R");
@@ -58,7 +57,7 @@ windows("a record directory readable by others is refused with the private stora
   });
 }, 60_000);
 
-windows("a record file readable by others is refused while the directory stays private", async () => {
+test("a record file readable by others is refused while the directory stays private", async () => {
   await withRepository(async primary => {
     const { repository, tree, directory, base } = await linkedWorktree(primary);
     await icacls(base, "/grant", "*S-1-1-0:R");
@@ -70,7 +69,7 @@ windows("a record file readable by others is refused while the directory stays p
   });
 }, 60_000);
 
-windows("a grant inherited from the record directory is refused on the file", async () => {
+test("a grant inherited from the record directory is refused on the file", async () => {
   await withRepository(async primary => {
     const { directory, base } = await linkedWorktree(primary);
     await icacls(directory, "/grant", "*S-1-1-0:(OI)(CI)R");
@@ -82,7 +81,7 @@ windows("a grant inherited from the record directory is refused on the file", as
   });
 }, 60_000);
 
-windows("storage owned by another account is refused", async () => {
+test("storage owned by another account is refused", async () => {
   const system = process.env.SystemRoot ?? "C:\\Windows";
   await expect(assertPrivateStorage(system, await lstat(system), true)).rejects.toThrow(/ Unexpected owner$/u);
 });

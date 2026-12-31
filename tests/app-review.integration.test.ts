@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { branch, capture, examplePath, offline, services, withReviewRepositories } from "./helpers/review";
+import { branch, capture, exampleFile, offline, services, withReviewRepositories } from "./helpers/review";
 import { readAppReview } from "../src/commands/app-review";
 import type { AppReviewServices } from "../src/commands/app-review";
 import { runReviewPublish } from "../src/commands/review";
@@ -28,7 +28,8 @@ function normalize(record: unknown, directory: string): unknown {
   const commit = (record as { commit: string | null }).commit;
   // The commit's ID depends on the time it was written.
   const stable = commit === null ? record : { ...(record as object), commit: "0".repeat(40) };
-  return JSON.parse(JSON.stringify(stable).replaceAll(directory, "/home/me/code")
+  return JSON.parse(JSON.stringify(stable).replaceAll(JSON.stringify(directory).slice(1, -1), "/home/me/code")
+    .replace(/\/home\/me\/code[^"]*/gu, path => path.replaceAll("\\\\", "/"))
     .replace(/"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z"/gu, "\"2026-03-01T12:00:00.000Z\""));
 }
 
@@ -46,7 +47,7 @@ test("read, decide and sync answer with the documented records", async () => {
 
     const shot = join(directory, "sync-output.png");
     await writeFile(shot, new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
-    expect(await runReviewPublish({ file: examplePath.pathname, shot: [shot] }, capture(a).context, services())).toBe(0);
+    expect(await runReviewPublish({ file: exampleFile, shot: [shot] }, capture(a).context, services())).toBe(0);
 
     const decided = await readAppReview(b, "decide", b, { finding: "push-moves-ref", pick: "retry", note: "Cheaper for now." }, appServices("bob"));
     await matchesFixture("app-review-decide.json", decided, directory);

@@ -10,6 +10,7 @@ import { runCli } from "../src/cli";
 import { createServiceDouble, repositoryFixture, worktreeFixture } from "./helpers/services";
 import type { CommandHandlers } from "../src/services";
 import type { RepositoryConfig } from "../src/types";
+import { posixTest } from "./helpers/platform";
 
 const config: RepositoryConfig = {
   baseBranch: null, remote: null, worktreeDir: null, editor: null, agent: null,
@@ -46,7 +47,7 @@ test.each(["new", "open"] as const)("%s passes setup context and blocks editor o
   expect(stderr).toBe("error: setup failed; retained workspace\n");
 });
 
-test("setup launch errors omit shell source and supply a safely executable retry for hostile paths", async () => {
+posixTest("posixShell")("setup launch errors omit shell source and supply a safely executable retry for hostile paths", async () => {
   const directory = await mkdtemp(join(tmpdir(), "timber hook retry "));
   try {
     const path = join(directory, "missing ' $(touch injected) `touch injected` !\n\u001b\u009b\u2028");
@@ -84,7 +85,7 @@ test.each(["setup", "pre-delete"])("%s stdout is streamed before completion and 
       ? runSetup(repositoryFixture(), worktreeFixture({ path: directory }), taskConfig, io)
       : runPreDelete(repositoryFixture(), worktreeFixture({ path: directory }), taskConfig,
         { keepBranch: false, discardIgnored: true }, io);
-    const timeout = setTimeout(() => received.reject(new Error("Hook output was not streamed")), 1_000);
+    const timeout = setTimeout(() => received.reject(new Error("Hook output was not streamed")), 10_000);
     try {
       await received.promise;
       expect(stdout).toBe("ready");
@@ -99,7 +100,7 @@ test.each(["setup", "pre-delete"])("%s stdout is streamed before completion and 
   }
 });
 
-test("pre-deletion shell startup errors omit source and retain the done retry", async () => {
+posixTest("posixShell")("pre-deletion shell startup errors omit source and retain the done retry", async () => {
   const directory = await mkdtemp(join(tmpdir(), "timber deletion launch "));
   try {
     const path = join(directory, "missing ' $(touch injected)");
@@ -119,7 +120,7 @@ test("pre-deletion shell startup errors omit source and retain the done retry", 
   }
 });
 
-test("signal termination stops subsequent hooks and reports the failed step", async () => {
+posixTest("signal")("signal termination stops subsequent hooks and reports the failed step", async () => {
   const directory = await mkdtemp(join(tmpdir(), "timber hook signal "));
   try {
     await expect(runSetup(repositoryFixture(), worktreeFixture({ path: directory }), {

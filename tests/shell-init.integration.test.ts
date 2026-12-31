@@ -98,8 +98,8 @@ test.skipIf(!posix)("a worktree handed to the Timber app keeps the terminal in p
       const handed = await pty(primary, directory, args, { TIMBER_APP_HANDOFF: folder, [variable]: file });
       expect(handed.output).toContain("in the Timber app");
       expect(await readFile(file, "utf8")).toBe("");
-      expect((await pty(primary, directory, ["open", "missing"], { TIMBER_APP_HANDOFF: folder })).output).not.toContain("shell-init");
     }
+    expect((await pty(primary, directory, ["open", "missing"], { TIMBER_APP_HANDOFF: folder })).output).not.toContain("shell-init");
     expect(await readdir(folder)).toHaveLength(2);
     const file = await emptyFile(directory);
     expect((await pty(primary, directory, ["open", "feature"], { TIMBER_APP_HANDOFF: folder, [variable]: file })).exitCode).toBe(0);

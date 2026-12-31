@@ -8,6 +8,7 @@ import { listWorktrees } from "../src/git/worktrees";
 import type { CleanupOptions, RepositoryConfig, Worktree } from "../src/types";
 import type { CommandServices } from "../src/services";
 import { git, withRepository } from "./helpers/git";
+import { portableName } from "./helpers/platform";
 
 const config = (baseBranch: string | null = "trunk"): RepositoryConfig => ({
   baseBranch, remote: null, worktreeDir: null, editor: null, agent: null,
@@ -79,7 +80,7 @@ async function cleanup(primary: string, path: string, options: CleanupOptions = 
 
 test("default cleanup removes only a merged linked worktree and local branch", async () => {
   await withRepository(async (primary, directory) => {
-    const path = join(directory, "manual linked\nwith spaces");
+    const path = join(directory, portableName("manual linked\nwith spaces"));
     const unrelatedPath = join(directory, "unrelated linked");
     await addTarget(primary, path, "feature/remove-me");
     await addTarget(primary, unrelatedPath, "feature/leave-me");
@@ -143,7 +144,7 @@ test("staged and unstaged changes, renames, deletions, and untracked files are p
       } else if (scenario === "deleted") {
         await rm(join(path, "tracked.txt"));
       } else if (scenario === "untracked") {
-        await writeFile(join(path, "new\nfile.txt"), "keep newline name\n");
+        await writeFile(join(path, portableName("new\nfile.txt")), "keep newline name\n");
       } else {
         await mkdir(join(path, "untracked directory"));
         await writeFile(join(path, "untracked directory", "nested.txt"), "keep nested\n");
@@ -153,7 +154,7 @@ test("staged and unstaged changes, renames, deletions, and untracked files are p
       const snapshot = scenario === "rename"
         ? [await readFile(join(path, "renamed name.txt"), "utf8")]
         : scenario === "deleted" ? []
-          : scenario === "untracked" ? [await readFile(join(path, "new\nfile.txt"), "utf8")]
+          : scenario === "untracked" ? [await readFile(join(path, portableName("new\nfile.txt")), "utf8")]
             : scenario === "untracked-directory" ? [await readFile(join(path, "untracked directory", "nested.txt"), "utf8")]
               : [await readFile(join(path, "tracked.txt"), "utf8")];
 
@@ -163,7 +164,7 @@ test("staged and unstaged changes, renames, deletions, and untracked files are p
       await assertRetained(primary, path, branch, oid, refsBefore);
       if (scenario === "rename") expect(await isAbsent(join(path, "renamed name.txt"))).toBe(false);
       else if (scenario === "deleted") expect(await isAbsent(join(path, "tracked.txt"))).toBe(true);
-      else if (scenario === "untracked") expect(await readFile(join(path, "new\nfile.txt"), "utf8")).toBe(snapshot[0]!);
+      else if (scenario === "untracked") expect(await readFile(join(path, portableName("new\nfile.txt")), "utf8")).toBe(snapshot[0]!);
       else if (scenario === "untracked-directory") expect(await readFile(join(path, "untracked directory", "nested.txt"), "utf8")).toBe(snapshot[0]!);
       else expect(await readFile(join(path, "tracked.txt"), "utf8")).toBe(snapshot[0]!);
     }

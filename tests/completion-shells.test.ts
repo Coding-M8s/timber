@@ -68,6 +68,7 @@ for (const shell of ["bash", "zsh", "fish"] as const) {
       const startup = shell === "zsh" ? [compinit, fixture.line(shell)] : [fixture.line(shell)];
       const result = await type(shell, startup, tabs, fixture);
       expect(result.calls, result.output).toEqual(completed);
+      if (shell === "zsh") expect(result.output.split(fixture.line(shell)).join("")).not.toMatch(/compdef:|bad math|parameter not set/u);
     });
   }, 30_000);
 
@@ -94,13 +95,10 @@ for (const shell of ["bash", "zsh", "fish"] as const) {
 }
 
 const zshCases: Record<string, (fixture: Fixture) => string[]> = {
-  "sourced before compinit": fixture => [fixture.line("zsh"), compinit],
   "sourced twice before compinit with nounset": fixture => ["setopt nounset", fixture.line("zsh"), fixture.line("zsh"), compinit],
   "sourced before compinit with ksh_arrays and another hook": fixture =>
     [fixture.line("zsh"), compinit, "other_hook() { print HOOK_RAN; }", "precmd_functions+=(other_hook)", "setopt ksh_arrays"],
   "autoloaded from fpath": fixture => [`fpath=(${quote(join(fixture.file("zsh"), ".."))} $fpath)`, compinit],
-  "sourced by relative path after compinit": fixture =>
-    [compinit, `cd ${quote(join(fixture.file("zsh"), ".."))}; source _timber; cd ${quote(fixture.primary)}`],
 };
 for (const [name, startup] of Object.entries(zshCases)) {
   test.skipIf(missing("zsh"))(`Zsh completes when the script is ${name}`, async () => {

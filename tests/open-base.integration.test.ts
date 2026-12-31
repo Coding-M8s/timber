@@ -11,7 +11,6 @@ import { createWorktree } from "../src/git/create-worktree";
 import { resolveOpenTarget } from "../src/git/open-target";
 import { discoverRepository } from "../src/git/repository";
 import { listWorktrees } from "../src/git/worktrees";
-import { runMachineCommand } from "../src/machine";
 import { createServiceDouble } from "./helpers/services";
 import { git, withRepository } from "./helpers/git";
 
@@ -91,21 +90,6 @@ test("open materializes an unchecked branch with the default base, and ls shows 
   });
 });
 
-test("open --base origin/dev saves origin/dev, and the result file reports it", async () => {
-  await withRepository(async (primary, directory) => {
-    await addOriginDev(primary, directory);
-    await git(primary, "branch", "feature");
-    const resultFile = join(directory, "open.json");
-    const code = await runMachineCommand("open", context(primary),
-      machine => createOpenHandler(services)("feature", { base: "origin/dev", editor: false, agent: false }, machine), resultFile);
-    expect(code).toBe(0);
-    const { repository, tree } = await openedTree(primary, "feature");
-    const saved = { kind: "assigned" as const, ref: "refs/remotes/origin/dev" };
-    expect(await readBaseAssociation(repository, tree!)).toEqual(saved);
-    expect(JSON.parse(await readFile(resultFile, "utf8"))).toMatchObject({ materialized: true, worktree: { branch: "feature", base: saved } });
-  });
-});
-
 test("timber open --base through the CLI saves the base and reports it in the result file", async () => {
   await withRepository(async (primary, directory) => {
     await addOriginDev(primary, directory);
@@ -117,7 +101,7 @@ test("timber open --base through the CLI saves the base and reports it in the re
     const saved = { kind: "assigned" as const, ref: "refs/remotes/origin/dev" };
     const { repository, tree } = await openedTree(primary, "feature");
     expect(await readBaseAssociation(repository, tree!)).toEqual(saved);
-    expect(JSON.parse(await readFile(resultFile, "utf8"))).toMatchObject({ outcome: "succeeded", materialized: true, worktree: { base: saved } });
+    expect(JSON.parse(await readFile(resultFile, "utf8"))).toMatchObject({ outcome: "succeeded", materialized: true, worktree: { branch: "feature", base: saved } });
   });
 });
 

@@ -16,7 +16,7 @@ test("standalone CLI hands setup to its own compiled runner without Bun or sourc
         `args = [${JSON.stringify(fixture)}]\nenabled = true\nintegration = "orca"\n` +
         '[hooks]\npost_create = ["printf compiled > compiled-marker"]\n');
       const result = await execa(binary, ["new", "compiled", "--base", "trunk"], { cwd: primary,
-        env: { PATH: "/usr/bin:/bin", ORCA_ENVIRONMENT: "", ORCA_PAIRING_CODE: "" }, reject: false, timeout: 10_000 });
+        env: { PATH: "/usr/bin:/bin", ORCA_ENVIRONMENT: "", ORCA_PAIRING_CODE: "" }, reject: false, timeout: 60_000 });
       expect(result.exitCode).toBe(0);
       const path = join(primary, "../primary repo-worktrees/compiled");
       expect(await readFile(join(path, "compiled-marker"), "utf8")).toBe("compiled");

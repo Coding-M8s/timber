@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { git, withRepository } from "./helpers/git";
 import { addOrigin, githubDouble, issueServices, secrets, writeBot, type GithubIssue, type Sent } from "./helpers/bot-trackers";
 import { runAppBot, type BotTakeServices } from "../src/commands/app-bot";
@@ -314,7 +315,7 @@ test("claim: none takes without a claim write, and notify bots and bad keys take
 test("the CLI passes take's options through and keeps stdout to the record", async () => {
   await withFixture([], FIXER, async ({ primary }) => {
     const { execa } = await import("execa");
-    const entry = new URL("../src/index.ts", import.meta.url).pathname;
+    const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
     const result = await execa(process.execPath, [entry, "__app-bot", "take", "fixer", "10", "--digest", "0".repeat(64),
       "--workflow-digest", "0".repeat(64)], { cwd: primary, reject: false, stdin: "ignore" });
     expect(JSON.parse(result.stdout)).toMatchObject({ outcome: "stale-digest" });

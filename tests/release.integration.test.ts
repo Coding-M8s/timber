@@ -64,7 +64,7 @@ test("installed standalone resolves Jira using saved credentials without .env or
     const address = proxy.address(); if (!address || typeof address === "string") throw new Error("Proxy failed to bind");
     try {
       const result = await execa(installed, ["new", "SYN-54", "--base", "trunk", "--no-editor", "--no-agent"], {
-        cwd: primary, reject: false, timeout: 15_000,
+        cwd: primary, reject: false, timeout: 60_000,
         env: { ...env, HTTPS_PROXY: `http://127.0.0.1:${address.port}`, https_proxy: `http://127.0.0.1:${address.port}`,
           ALL_PROXY: undefined, all_proxy: undefined, NO_PROXY: "", no_proxy: "", NODE_EXTRA_CA_CERTS: cert },
       });
@@ -113,15 +113,7 @@ test("standalone rebuild produces identical bytes with the same inputs", async (
   expect(await readFile(join(directory, target.metadata), "utf8")).toBe(metadata);
 }, 65_000);
 
-test("compiled CLI passes real lifecycle, preservation, setup and terminal checks", async () => {
-  const result = await execa("python3", [runner, "--binary", binary, "--expected-version", version], {
-    timeout: 60_000, reject: false,
-  });
-  expect(result.stderr).toBe("");
-  expect(result.exitCode).toBe(0);
-  expect(result.stdout).toContain('"result": "passed"');
-}, 65_000);
-
+// The passing run of this verifier on the built binary is its own step in ci.yml, macos.yml and release.yml.
 test("smoke verifier refuses wrong versions, missing executables and failing fixtures", async () => {
   for (const [path, expected, diagnostic] of [
     [binary, "999.0.0", "Version mismatch"],

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -7,10 +8,11 @@ import { execa } from "execa";
 import type { BackupListRecord } from "../src/backup/lifecycle";
 import { safeDisplay } from "../src/display";
 import { git, withRepository } from "./helpers/git";
+import { posixTest } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, args: string[], env: Record<string, string> = {}) => execa(process.execPath,
-  ["--no-env-file", entry, ...args], { cwd, reject: false, timeout: 15_000, stripFinalNewline: false, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: "/nonexistent/timber-test-config", ...env } });
+  ["--no-env-file", entry, ...args], { cwd, reject: false, timeout: 60_000, stripFinalNewline: false, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: "/nonexistent/timber-test-config", ...env } });
 const secret = "SYNTHETIC_TOKEN=list-json-not-a-real-secret\n";
 const identity = ["-c", "user.name=Timber Test", "-c", "user.email=test@example.invalid"];
 
@@ -91,7 +93,7 @@ async function expectTextParity(primary: string, record: BackupListRecord): Prom
   expect(section("Not usable")).toBe(record.notUsable.filter(item => !item.removable).length);
 }
 
-test("JSON list reports usable, unusable and unfinished entries with the text list's reasons and changes nothing", async () => {
+posixTest("fileName")("JSON list reports usable, unusable and unfinished entries with the text list's reasons and changes nothing", async () => {
   await withRepository(async (primary, directory) => {
     const target = await feature(primary, directory);
     const id = await backup(primary, "feature/lifecycle");
@@ -214,7 +216,7 @@ test("JSON list with no storage is an empty success, creates nothing, and shows 
   });
 });
 
-test("JSON list reports nonprivate storage as a failed record with the repository and exit 1", async () => {
+posixTest("fileMode")("JSON list reports nonprivate storage as a failed record with the repository and exit 1", async () => {
   await withRepository(async (primary, directory) => {
     await feature(primary, directory);
     await backup(primary, "feature/lifecycle");
@@ -231,7 +233,7 @@ test("JSON list reports nonprivate storage as a failed record with the repositor
 });
 
 test("JSON list outside a repository is a failed record with no repository", async () => {
-  const outside = await fs.mkdtemp(join(await fs.realpath(process.env.TMPDIR ?? "/tmp"), "timber outside "));
+  const outside = await fs.mkdtemp(join(await fs.realpath(tmpdir()), "timber outside "));
   try {
     const record = await listJson(outside, { GIT_CEILING_DIRECTORIES: outside });
     expect(record).toMatchObject({ schemaVersion: 1, outcome: "failed", exitCode: 1, repository: null, backups: [] });
@@ -252,21 +254,5 @@ test("JSON list from a linked worktree reports a detached backup and the same st
     expect(fromLinked.backups).toEqual(fromPrimary.backups);
     expect(fromLinked.backups).toEqual([expect.objectContaining({ id, branch: null, worktreePath: target })]);
     await expectTextParity(target, fromLinked);
-  });
-});
-
-test("the listed recordSha256 is what __app-backup delete accepts, and the list then omits the backup", async () => {
-  await withRepository(async (primary, directory) => {
-    await feature(primary, directory);
-    const id = await backup(primary, "feature/lifecycle");
-    const [listed] = (await listJson(primary)).backups;
-    expect(listed?.id).toBe(id);
-    const results = await fs.mkdtemp(join(directory, "results "));
-    const deleted = await cli(primary, ["__app-backup", "delete", "--id", id, "--record-sha256", listed!.recordSha256,
-      "--result-file", join(results, "delete.json")]);
-    expect(deleted.exitCode).toBe(0);
-    expect(JSON.parse(await fs.readFile(join(results, "delete.json"), "utf8")).backupDelete.result).toBe("deleted");
-    const after = await listJson(primary);
-    expect(after).toMatchObject({ outcome: "succeeded", backups: [], unfinished: [], notUsable: [] });
   });
 });

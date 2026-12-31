@@ -132,7 +132,7 @@ test("preserves an absolute worktree_dir", async () => {
   const root = await mkdtemp(join(tmpdir(), "timber config "));
   const absolute = join(root, "chosen worktrees");
   try {
-    await writeFile(join(root, ".timber.toml"), `worktree_dir = "${absolute}"\n`);
+    await writeFile(join(root, ".timber.toml"), `worktree_dir = ${JSON.stringify(absolute)}\n`);
     const config = await loadRepositoryConfig(repositoryFixture({ primaryWorktreeRoot: root }));
     expect(config.worktreeDir).toBe(absolute);
   } finally {

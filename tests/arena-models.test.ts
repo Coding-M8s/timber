@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { parseCursorModels, parseCodexModels, applyArenaEffort } from "../src/arena/models";
+import { posixTest } from "./helpers/platform";
 
 test("Cursor models keep native IDs and expose only variants actually listed", () => {
   const models = parseCursorModels("Available models\nauto - Auto (current, default)\nsonnet-high - Sonnet High\nsonnet-medium - Sonnet Medium\nsonnet-high-fast - Sonnet High Fast\nsonnet-ultra - Sonnet Ultra\nTip: use --model <id>\n");
@@ -29,7 +30,7 @@ test("Claude effort arguments require model-specific capabilities", () => {
   expect(applyArenaEffort("claude", "sonnet", "medium", [{ value: "sonnet", label: "Sonnet", efforts: ["low", "medium"] }]).args).toEqual(["--effort", "medium"]);
 });
 
-test("Claude CLI help does not establish effort support for model aliases", async () => {
+posixTest("shellScript")("Claude CLI help does not establish effort support for model aliases", async () => {
   const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -56,7 +57,7 @@ test("Claude CLI help does not establish effort support for model aliases", asyn
   }
 });
 
-test("Antigravity discovery runs only agy models and reads its stdout", async () => {
+posixTest("shellScript")("Antigravity discovery runs only agy models and reads its stdout", async () => {
   const { mkdtemp, writeFile, readFile, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");

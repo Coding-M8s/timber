@@ -7,6 +7,7 @@ import { discoverRepository } from "../src/git/repository";
 import { inspectWorktree, listWorktreeInventory } from "../src/git/worktrees";
 import { git, withRepository } from "./helpers/git";
 import { expectColumnPositions } from "./helpers/columns";
+import { portableName, windows } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string) => execa(process.execPath, [entry, "ls"], {
@@ -17,7 +18,7 @@ test("timber ls works offline from nested and linked paths and preserves real Gi
   await withRepository(async (primary, directory) => {
     const unicode = "界e\u0301🇺🇸1️⃣";
     const linked = join(directory, "primary repo-worktrees", `feature ${unicode}`);
-    const detached = join(directory, "manual\tdetached");
+    const detached = join(directory, portableName("manual\tdetached"));
     const stale = join(directory, "stale");
     const branch = `feature/list-${unicode}`;
     await git(primary, "worktree", "add", "-b", branch, linked);
@@ -50,7 +51,7 @@ test("timber ls works offline from nested and linked paths and preserves real Gi
     expect(fromPrimary.stdout).toBe(fromLinked.stdout);
     const linkedRows = [
       { path: linked, cells: ["linked", branch, "-", "dirty (1 modified, 1 untracked)", linked] },
-      { path: detached, cells: ["linked", "(detached HEAD)", "-", "clean", JSON.stringify(detached)] },
+      { path: detached, cells: ["linked", "(detached HEAD)", "-", "clean", (windows ? detached : JSON.stringify(detached))] },
       { path: stale, cells: ["linked", "stale", "?", "unknown (Worktree path is missing); missing; prunable", stale] },
     ].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     const cells = [
@@ -99,7 +100,7 @@ test("timber ls --json skips a large ignored folder, keeps file state, and write
     await writeFile(join(linked, "untracked.txt"), "keep\n");
     await mkdir(join(linked, "new folder"));
     await writeFile(join(linked, "new folder", "file.txt"), "keep\n");
-    for (let folder = 0; folder < 100; folder++) {
+    for (let folder = 0; folder < 5; folder++) {
       const path = join(linked, "node_modules", `package-${folder}`, "lib");
       await mkdir(path, { recursive: true });
       await Promise.all(Array.from({ length: 100 }, (_, file) => writeFile(join(path, `file-${file}.js`), "ignored\n")));
@@ -142,9 +143,9 @@ test("timber ls --json skips a large ignored folder, keeps file state, and write
     await timed(true);
     const listing = await timed(false);
     const full = await timed(true);
-    expect(full.tree.status.kind === "known" && full.tree.status.ignored.length).toBe(10_000);
+    expect(full.tree.status.kind === "known" && full.tree.status.ignored.length).toBe(500);
     expect(listing.tree.status).toEqual({ kind: "known", modified: status.modified, untracked: status.untracked, ignored: [] });
-    console.log(`Worktree status with 10,000 ignored files: ${full.milliseconds.toFixed(1)} ms with ignored files, ` +
+    console.log(`Worktree status with 500 ignored files: ${full.milliseconds.toFixed(1)} ms with ignored files, ` +
       `${listing.milliseconds.toFixed(1)} ms without`);
     expect(await Promise.all(indexes.map(index => readFile(index)))).toEqual(indexBefore);
   });

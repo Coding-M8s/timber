@@ -6,10 +6,11 @@ import { parseConfigSource } from "../src/config";
 import { git, withRepository } from "./helpers/git";
 import { loadSavedLinearKey } from "../src/linear/credentials";
 import { loadSavedCredentials } from "../src/jira/credentials";
+import { posixTest } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 
-test("real setup saves a pasted token outside Git without echoing it", async () => {
+posixTest("terminal")("real setup saves a pasted token outside Git without echoing it", async () => {
   await withRepository(async (primary, directory) => {
     // Hub → default tracker (4) → Jira (3) → site → unscoped → replace credentials (2) → email
     const result = await terminal(primary, directory, [],
@@ -86,7 +87,7 @@ async function terminal(cwd: string, directory: string, args: string[], input: s
   finally { child.kill(); child.terminal?.close(); }
 }
 
-test("real terminal setup accepts defaults, saves excluded local TOML, and preserves Git refs/index", async () => {
+posixTest("terminal")("real terminal setup accepts defaults, saves excluded local TOML, and preserves Git refs/index", async () => {
   await withRepository(async (primary, directory) => {
     const refs = await git(primary, "show-ref");
     const index = await readFile(join(primary, ".git/index"));
@@ -168,19 +169,6 @@ test("pre-done scripts can be saved in a real terminal without running them", as
   });
 });
 
-test("review edits only the selected section and saves the revised draft in a real terminal", async () => {
-  await withRepository(async (primary, directory) => {
-    // Hub → default tracker → Jira → site → unscoped → keep credentials (1) → save (1)
-    const result = await terminal(primary, directory, [], "43https://example.atlassian.net\r\r11");
-    expect(result.code).toBe(0);
-    expect(result.output).toContain("Saved repository settings");
-    expect(parseConfigSource(await readFile(join(primary, ".timber.toml"), "utf8"), "test"))
-      .toEqual({ default_tracker: "jira", jira: { site_url: "https://example.atlassian.net" } });
-    expect(result.output).not.toContain("Which editor should open");
-    expect(await git(primary, "status", "--porcelain=v1")).toBe("");
-  });
-});
-
 test("changing the Jira site in a real terminal keeps the issue list board and project", async () => {
   await withRepository(async (primary, directory) => {
     await writeFile(join(primary, ".timber.toml"), '[jira]\nsite_url = "https://old.atlassian.net"\nboard = 2\nproject = "ENG"\n'
@@ -194,7 +182,7 @@ test("changing the Jira site in a real terminal keeps the issue list board and p
   });
 });
 
-test("invalid Jira URL stays on the URL field with feedback before token scopes", async () => {
+posixTest("terminal")("invalid Jira URL stays on the URL field with feedback before token scopes", async () => {
   await withRepository(async (primary, directory) => {
     const result = await terminal(primary, directory, [],
       "43http://example.atlassian.net\rhttps://example.atlassian.net\r\r11");
@@ -208,8 +196,12 @@ test("invalid Jira URL stays on the URL field with feedback before token scopes"
     expect(retry).toContain("! ERROR: Invalid Jira URL");
     expect(retry).toContain("\u001b[1;37;41m");
     expect(result.output).not.toContain("Enter to continue");
-    expect(parseConfigSource(await readFile(join(primary, ".timber.toml"), "utf8"), "test").jira)
-      .toEqual({ site_url: "https://example.atlassian.net" });
+    expect(result.output).toContain("Saved repository settings");
+    // Editing one section asks nothing about the others and saves only it.
+    expect(result.output).not.toContain("Which editor should open");
+    expect(parseConfigSource(await readFile(join(primary, ".timber.toml"), "utf8"), "test"))
+      .toEqual({ default_tracker: "jira", jira: { site_url: "https://example.atlassian.net" } });
+    expect(await git(primary, "status", "--porcelain=v1")).toBe("");
   });
 });
 

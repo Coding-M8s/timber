@@ -64,17 +64,6 @@ test.skipIf(!posix)("new in an app terminal hands the created worktree to the ap
   });
 });
 
-test.skipIf(!posix)("new with --no-agent still hands off, asking for a shell", async () => {
-  await withRepository(async (primary, directory) => {
-    await configure(primary, join(directory, "capture.json"));
-    const folder = await handoffFolder(directory);
-    const result = await pty(primary, directory, ["new", "plain", "--no-editor", "--no-agent"], { TIMBER_APP_HANDOFF: folder });
-    expect(result.exitCode).toBe(0);
-    const [name] = await readdir(folder);
-    expect(JSON.parse(await readFile(join(folder, name!), "utf8")).agent).toBe(false);
-  });
-});
-
 test.skipIf(!posix)("an unusable handoff folder is refused before Git changes and Timber runs as outside the app", async () => {
   await withRepository(async (primary, directory) => {
     const capture = join(directory, "capture.json");

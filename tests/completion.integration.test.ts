@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { candidates } from "./helpers/completion";
 import { git, withRepository } from "./helpers/git";
 import { waitForProcessExit } from "./helpers/process";
+import { posixTest } from "./helpers/platform";
 
 test("completion reads fresh Git targets from primary, nested and linked checkouts", async () => {
   await withRepository(async (primary, directory) => {
@@ -122,7 +123,7 @@ test("local names that resemble explicit remotes use resolvable selectors", asyn
   });
 });
 
-test("CLI completion cannot launch tools, contact remotes, inspect status, or write first-use state", async () => {
+posixTest("shellScript")("CLI completion cannot launch tools, contact remotes, inspect status, or write first-use state", async () => {
   await withRepository(async (primary, directory) => {
     const linked = join(directory, "linked");
     await git(primary, "worktree", "add", "-b", "linked", linked);
@@ -183,7 +184,7 @@ test("CLI completion cannot launch tools, contact remotes, inspect status, or wr
   });
 });
 
-test("a stalled Git read ends quietly within the completion deadline", async () => {
+posixTest("shellScript")("a stalled Git read ends quietly within the completion deadline", async () => {
   await withRepository(async (primary, directory) => {
     const bin = join(directory, "stall bin");
     const pidFile = join(directory, "stalled pid");

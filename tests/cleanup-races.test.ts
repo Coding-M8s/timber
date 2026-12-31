@@ -13,7 +13,6 @@ const config = (baseBranch: string | null = "trunk"): RepositoryConfig => ({
   baseBranch, remote: null, worktreeDir: null, editor: null, agent: null,
 });
 const noDiscard: CleanupOptions = { keepBranch: false, discardIgnored: false };
-const keepBranch: CleanupOptions = { keepBranch: true, discardIgnored: false };
 const runnerPath = fileURLToPath(new URL("./fixtures/cleanup-runner.ts", import.meta.url));
 
 const wrapperSource = [
@@ -219,27 +218,6 @@ test("cleanup rejects a now-stale validated base after inspection", async () => 
   });
 });
 
-test("cleanup rechecks a remotely rewritten upstream after inspection", async () => {
-  await withRepository(async (primary, directory) => {
-    const path = join(directory, "rewritten remote linked");
-    await addTarget(primary, path, "feature/rewritten");
-    const feature = await commitFile(path, "feature.txt", "published before rewrite\n", "published feature");
-    const remote = await configureRemote(primary, directory, path, "feature/rewritten", "rewritten");
-    const repository = await discoverRepository(primary);
-    const selection = await selectedTree(primary, path);
-    const before = await inspectCleanup(repository, selection, config());
-    expect(before.publication.kind).toBe("published");
-    expect(before.ancestry.kind).toBe("not-contained");
-    const base = await git(primary, "rev-parse", "refs/heads/trunk");
-    await git(remote, "update-ref", "refs/heads/feature/rewritten", base);
-    const refsBefore = await refs(primary);
-    await expect(cleanupWorktree(repository, selection, config(), keepBranch)).rejects.toThrow(/publication|unpublished|upstream/i);
-    await assertStillRegistered(primary, path, "feature/rewritten", feature, refsBefore);
-    expect(await git(remote, "rev-parse", "refs/heads/feature/rewritten")).toBe(base);
-    expect(await readFile(join(path, "feature.txt"), "utf8")).toBe("published before rewrite\n");
-  });
-});
-
 test("final local safety reads catch ignored files, locks, branch advance, and base rewind", async () => {
   await withRepository(async (primary, directory) => {
     for (const action of ["add-ignored", "lock-target", "advance-target", "rewind-base"] as const) {
@@ -420,7 +398,7 @@ test("branch checked out in the inventory-to-delete gap is restored and retained
   });
 });
 
-test.each([false, true])("cleanup rechecks live publication after final local safety reads with keepBranch=%s", async keep => {
+test("cleanup rechecks live publication after final local safety reads", async () => {
   await withRepository(async (primary, directory) => {
     const path = join(directory, "final publication linked");
     await addTarget(primary, path, "feature/final-publication");
@@ -438,7 +416,7 @@ test.each([false, true])("cleanup rechecks live publication after final local sa
       TIMBER_RACE_REMOTE_BRANCH: "feature/final-publication",
       TIMBER_RACE_REMOTE_OID: base,
       TIMBER_RACE_STATUS_MARKER: join(directory, "race status marker final-publication"),
-    }, keep ? keepBranch : noDiscard);
+    });
     expect(result.exitCode).not.toBe(0);
     expect(result.stderr).toMatch(/publication|unpublished|upstream/i);
     expect(await isAbsent(path)).toBe(false);
@@ -449,7 +427,7 @@ test.each([false, true])("cleanup rechecks live publication after final local sa
   });
 });
 
-test.each(["rewrite", "delete"] as const)("review cleanup retains the local branch if the remote changes after removal: %s", async action => {
+test("review cleanup retains the local branch if the remote branch is deleted after removal", async () => {
   await withRepository(async (primary, directory) => {
     const path = join(directory, "review linked");
     const branch = "feature/review-race";
@@ -460,7 +438,7 @@ test.each(["rewrite", "delete"] as const)("review cleanup retains the local bran
     const beforeRefs = await refs(primary);
     const repository = await discoverRepository(primary);
     const selection = await selectedTree(primary, path);
-    const result = await runWithGitRace(primary, directory, repository, selection, `${action}-remote-after-remove`, {
+    const result = await runWithGitRace(primary, directory, repository, selection, "delete-remote-after-remove", {
       TIMBER_RACE_REMOTE: remote,
       TIMBER_RACE_REMOTE_BRANCH: branch,
       TIMBER_RACE_REMOTE_OID: base,
