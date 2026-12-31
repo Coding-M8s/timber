@@ -54,7 +54,7 @@ for (const provider of ["github", "linear", "jira"] as const) {
         expect(hooks).toBe(2);
       }
     });
-  }, 30_000);
+  });
 }
 
 test("missing fallback refuses an occupied destination without creating refs or running scripts", async () => {

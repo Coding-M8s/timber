@@ -103,4 +103,4 @@ test("repository setup from a linked worktree selects the key for the whole repo
     expect(await loadSavedLinearKey(env, undefined, await repositoryCredentialKey((await discoverRepository(primary)).commonGitDir))).toBe("SYNTHETIC_ACME");
     expect(await readFile(join(primary, ".timber.toml"), "utf8").catch(() => "")).not.toMatch(/SYNTHETIC|acme/u);
   });
-}, 30_000);
+});

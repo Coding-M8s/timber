@@ -81,7 +81,7 @@ test("installed standalone resolves Jira using saved credentials without .env or
       await https.stop(true);
     }
   });
-}, 30_000);
+});
 
 test("release output identifies source and passes checksum validation", async () => {
   const info = JSON.parse(await readFile(join(directory, target.metadata), "utf8"));

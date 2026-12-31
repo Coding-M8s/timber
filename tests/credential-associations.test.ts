@@ -44,7 +44,7 @@ test("linked worktrees share the primary checkout's repository identity; separat
     expect(keys[0]).toBe(keys[1]!);
     expect(keys[2]).not.toBe(keys[0]!);
   });
-}, 30_000);
+});
 
 test("Linear keeps the single-key format until a second entry or association exists", async () => {
   await withConfig(async env => {

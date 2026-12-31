@@ -4,7 +4,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { parseArgs } from "node:util";
-import { filesForOs, namedFiles, relatedFiles, repositoryRoot as root, skipReason } from "./test-selection";
+import timings from "../tests/timings.json";
+import { budgetMs, filesForOs, namedFiles, relatedFiles, repositoryRoot as root, skipReason, withinBudget } from "./test-selection";
 
 const usage = `Usage: bun run test [options] [test files]
 
@@ -98,8 +99,11 @@ async function main(): Promise<number> {
   }
   else {
     const base = values.base ?? "origin/main";
-    const selection = relatedFiles(root, changedFiles(base), tracked, process.platform);
-    files = selection.files;
+    const changed = changedFiles(base);
+    const selection = relatedFiles(root, changed, tracked, process.platform);
+    const chosen = withinBudget(selection.files, changed, timings.files, budgetMs(process.platform));
+    files = chosen.files;
+    if (chosen.left.length > 0) console.log(`Left to CI, to keep this run short (name a file to run it):\n  ${chosen.left.join("\n  ")}`);
     for (const { file, tests } of selection.shared) console.log(`${file} is used by ${tests} test files; only the smoke tests run here, CI runs the rest.`);
     for (const file of selection.untested) console.log(`No test is close to ${file}.`);
     if (files.length === 0) { console.log(`No test for ${process.platform} is related to the changes since ${base}. Nothing to run.`); return 0; }

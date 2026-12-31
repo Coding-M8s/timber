@@ -29,7 +29,7 @@ test("Linear real creation uses pinned base, saved metadata and offline ticket m
     expect(opened.kind).toBe("found");
     expect(taskEnvironment({ cwd: primary, repositoryRoot: primary, branch: "ENG-123-fix-login" }).TIMBER_TASK_ID).toBe("ENG-123");
   });
-}, 30_000);
+});
 
 test("Linear lookup refusals preserve real refs, dirty files and worktree registrations", async () => {
   await withRepository(async primary => {
@@ -55,4 +55,4 @@ test("Linear lookup refusals preserve real refs, dirty files and worktree regist
       expect(await readFile(join(primary, "untracked.txt"), "utf8")).toBe("preserve\n");
     }
   });
-}, 30_000);
+});

@@ -35,7 +35,7 @@ test.each(["open", "closed"])("GitHub real worktree creation uses upstream issue
     expect(opened.kind).toBe("found");
     expect(taskEnvironment({ cwd: primary, repositoryRoot: primary, branch: "GH-123-fix-login" }).TIMBER_TASK_ID).toBe("GH-123");
   });
-}, 30_000);
+});
 
 test("GitHub lookup refusals preserve real refs, dirty files and worktree registrations", async () => {
   await withRepository(async primary => {
@@ -60,4 +60,4 @@ test("GitHub lookup refusals preserve real refs, dirty files and worktree regist
       expect(await readFile(join(primary, "untracked.txt"), "utf8")).toBe("preserve\n");
     }
   });
-}, 30_000);
+});

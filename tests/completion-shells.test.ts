@@ -70,7 +70,7 @@ for (const shell of ["bash", "zsh", "fish"] as const) {
       expect(result.calls, result.output).toEqual(completed);
       if (shell === "zsh") expect(result.output.split(fixture.line(shell)).join("")).not.toMatch(/compdef:|bad math|parameter not set/u);
     });
-  }, 30_000);
+  });
 
   test.skipIf(missing(shell))(`Tab in a new ${shell} lists the commands and the branches`, async () => {
     await withShells(async fixture => {
@@ -91,7 +91,7 @@ for (const shell of ["bash", "zsh", "fish"] as const) {
       expect(result.calls, result.output).toEqual(["ran"]);
       expect(result.output).not.toMatch(/no such file|not found/iu);
     });
-  }, 30_000);
+  });
 }
 
 const zshCases: Record<string, (fixture: Fixture) => string[]> = {
@@ -108,7 +108,7 @@ for (const [name, startup] of Object.entries(zshCases)) {
       if (name.includes("another hook")) expect(result.output.split("HOOK_RAN").length).toBeGreaterThan(3);
       expect(result.output).not.toMatch(/compdef|_timber|bad math|parameter not set/u);
     });
-  }, 30_000);
+  });
 }
 
 test.skipIf(missing("zsh"))("the Zsh script is silent and succeeds without compinit", async () => {

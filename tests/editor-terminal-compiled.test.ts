@@ -24,4 +24,4 @@ test("standalone CLI hands setup to its own compiled runner without Bun or sourc
       expect(await readFile(join(path, "editor-output"), "utf8")).not.toContain("installation");
     });
   } finally { await rm(directory, { recursive: true, force: true }); }
-}, 30_000);
+});

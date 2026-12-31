@@ -116,7 +116,7 @@ test.each([
     const created = (await listed(primary)).find(row => row.branch === name);
     expect(created?.issue).toEqual({ kind: "linked", ...link });
   });
-}, 30_000);
+});
 
 test.each([
   ["jira:ENG-42", "ENG-42-short"],
@@ -133,7 +133,7 @@ test.each([
     expect(await git(primary, "rev-parse", "--verify", `refs/heads/${name}`)).toBe(await git(primary, "rev-parse", "trunk"));
     expect((await listed(primary)).find(row => row.branch === name)?.issue).toMatchObject({ kind: "linked" });
   });
-}, 30_000);
+});
 
 test("a default tracker input takes --branch, and the limit for generated names does not apply", async () => {
   await withRepository(async (primary, directory) => {
@@ -151,7 +151,7 @@ test("a default tracker input takes --branch, and the limit for generated names 
     expect((await listed(primary)).find(row => row.branch === name)?.issue)
       .toEqual({ kind: "linked", tracker: "jira", key: "ENG-42", url: jiraUrl("ENG-42") });
   });
-}, 30_000);
+});
 
 test("--branch works with --base and -c", async () => {
   await withRepository(async (primary, directory) => {
@@ -160,7 +160,7 @@ test("--branch works with --base and -c", async () => {
     expect(result.code).toBe(0);
     expect(await git(primary, "rev-parse", "refs/heads/GH-7-from-trunk")).toBe(await git(primary, "rev-parse", "trunk"));
   });
-}, 30_000);
+});
 
 test("--branch accepts the issue ID and separator alone, as the prompt does", async () => {
   await withRepository(async (primary, directory) => {
@@ -168,7 +168,7 @@ test("--branch accepts the issue ID and separator alone, as the prompt does", as
       .toBe(0);
     expect(await git(primary, "branch", "--list", "ENG-42-")).toContain("ENG-42-");
   });
-}, 30_000);
+});
 
 test.each([
   ["jira:ENG-42", "", "Branch name must not be blank."],
@@ -196,7 +196,7 @@ test.each([
     expect(after.trees).toBe(before.trees);
     expect(after.entries).toEqual([...before.entries, "refused.json"].sort());
   });
-}, 30_000);
+});
 
 test("the prefix is the canonical key the tracker returns, not the typed key", async () => {
   await withRepository(async (primary, directory) => {
@@ -211,7 +211,7 @@ test("the prefix is the canonical key the tracker returns, not the typed key", a
     expect((await listed(primary)).find(row => row.branch === "NEW-9-x")?.issue)
       .toEqual({ kind: "linked", tracker: "linear", key: "NEW-9", url: linearUrl("NEW-9") });
   });
-}, 30_000);
+});
 
 test("an existing local branch with the --branch name is refused and kept", async () => {
   await withRepository(async (primary, directory) => {
@@ -222,7 +222,7 @@ test("an existing local branch with the --branch name is refused and kept", asyn
     expect(result.stderr).toContain("ENG-42-taken");
     expect(await snapshot(primary, directory)).toEqual(before);
   });
-}, 30_000);
+});
 
 async function pushedOnly(primary: string, directory: string, name: string) {
   const bare = join(directory, "origin.git");
@@ -245,7 +245,7 @@ test("a --branch name that exists only on a remote is refused without a terminal
     expect(result.stderr).toContain("Branch ENG-42-remote already exists on origin. Did you mean timber open?");
     expect({ ...await snapshot(primary, directory), remote: await git(bare, "show-ref") }).toEqual(before);
   });
-}, 30_000);
+});
 
 test("opening a remote --branch name from the prompt keeps the issue link", async () => {
   await withRepository(async (primary, directory) => {
@@ -256,7 +256,7 @@ test("opening a remote --branch name from the prompt keeps the issue link", asyn
     expect((await listed(primary)).find(row => row.branch === "ENG-42-remote")?.issue)
       .toEqual({ kind: "linked", tracker: "jira", key: "ENG-42", url: jiraUrl("ENG-42") });
   });
-}, 30_000);
+});
 
 test.each([
   ["a branch name", ["plain-branch"], {}],
@@ -272,7 +272,7 @@ test.each([
     expect(trackers.lookups).toEqual([]);
     expect(await snapshot(primary, directory)).toEqual(before);
   });
-}, 30_000);
+});
 
 test.each([
   ["7", { defaultTracker: "github" as const }, "GH-7-x", "GitHub issue was not found."],
@@ -288,4 +288,4 @@ test.each([
     expect(result.stdout).not.toContain("Creating literal branch");
     expect(await snapshot(primary, directory)).toEqual(before);
   });
-}, 30_000);
+});

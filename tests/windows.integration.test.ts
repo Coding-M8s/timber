@@ -83,7 +83,7 @@ test("new Windows private directories have an account-owned private ACL", async 
     await privateDirectory(path);
     await assertPrivateStorage(path, await lstat(path), true);
   });
-}, 30_000);
+});
 
 test("private storage gives access to the account, SYSTEM and Administrators only, as Windows reports it", async () => {
   await withRepository(async (_primary, directory) => {
@@ -104,7 +104,7 @@ foreach ($path in $env:TIMBER_TEST_FOLDER, (Join-Path $env:TIMBER_TEST_FOLDER 'i
     const access = "me FullControl Allow, S-1-5-18 FullControl Allow, S-1-5-32-544 FullControl Allow";
     expect(report.stdout.split(/\r?\n/u)).toEqual([`True True ${access}`, expect.stringMatching(/ False me .+ S-1-5-32-544 FullControl Allow$/u), `True True ${access}`]);
   });
-}, 30_000);
+});
 
 test("broadened Windows ACLs are refused without deleting stored files", async () => {
   await withRepository(async (_primary, directory) => {
@@ -116,7 +116,7 @@ test("broadened Windows ACLs are refused without deleting stored files", async (
     await expect(assertPrivateStorage(path, await lstat(path), true)).rejects.toThrow();
     expect(await readFile(sentinel, "utf8")).toBe("preserve");
   });
-}, 30_000);
+});
 
 test("Windows saved credentials use a private ACL and retain the synthetic pair on reread", async () => {
   await withRepository(async (_primary, directory) => {
