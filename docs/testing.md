@@ -7,20 +7,61 @@ PowerShell completion and `shell-init` tests run where `pwsh` is installed, and 
 Windows PowerShell 5.1 and PowerShell 7 in Windows CI.
 
 ```bash
-bun run test                             # all files, isolated workers
-bun run test tests/done-*.test.ts        # a subset
-bun run test:serial                      # one process, for debugging
-bun test --changed=origin/main           # only files affected by your branch
+bun run test                             # the tests close to your change, for this OS
+bun run test tests/done-*.test.ts        # the files you name
+bun run test --base HEAD~1               # compare with another commit
+bun run test --list                      # print the choice, run nothing
+bun run test:serial tests/done.test.ts   # one file at a time, for debugging
 ```
 
-`bun run test` is `bun test --parallel --timeout=30000`. Bun starts one isolated
+Run only related tests locally, people and agents alike, and leave the rest to CI,
+which runs every test meant for each OS. `--all` runs every test for this OS: it is
+for CI, and slow on Windows.
+
+Plain `bun test` stops at once, because Bun would start every file. A name that
+matches no test file is an error, never a full run. A run stops after 5 minutes
+(20 with `--all`; change it with `--limit <minutes>`) and names the files that were
+running.
+
+## What "related" means
+
+`scripts/test-selection.ts` compares your branch and uncommitted files with the
+merge base of `origin/main` and picks:
+
+- changed test files;
+- tests that import a changed file, or name a changed script or fixture;
+- tests that reach a changed file through the CLI, listed under `coverage` in
+  `tests/platforms.ts`, since an import cannot show that;
+- for code that no test touches directly, the tests of its nearest importers.
+
+A file that more than 25 test files use directly, such as `tests/helpers/git.ts`,
+selects only a few smoke tests, and the run says so. Tests that only reach a change
+through other modules are not run either: CI finds those. `bun test --changed` is
+not used, because it selects about 170 of 250 files for a typical change and none for
+`src/index.ts`.
+
+## Which tests run on which OS
+
+`tests/platforms.ts` is the one list, read by local runs and by every workflow. A
+file that is not in it runs on every OS. When only some tests in a file cannot run
+on Windows, use `posixTest("<reason>")` from `tests/helpers/platform.ts` for those.
+Write tests that work on Windows where you can:
+
+- Use the `git()` helper, which returns paths in the system's own form (Git prints
+  `C:/dir`, Timber `C:\dir`).
+- A fake `git` that is a `#!/bin/sh` script cannot start on Windows.
+- Windows allows no newline, tab or other control character in a file name.
+
+## How a run works
+
+The runner starts `bun test --parallel`. Bun starts one isolated
 worker per CPU core; each file gets a fresh global, module registry, environment,
 and preload. Tests within a file stay sequential. Do not add `--concurrent` or
 `--no-isolate`: tests change environment variables and mocks.
 
-The 30-second per-test timeout exists because spawn-heavy tests can exceed Bun's
+The 30-second per-test timeout (120 on Windows and macOS, where starting a process or the CI machine is slower) exists because spawn-heavy tests can exceed Bun's
 5-second default on a loaded machine. Bun 1.4.5 ignores a `timeout` key in
-`bunfig.toml`, so the flag lives in `package.json`. Subprocess hang guards in
+`bunfig.toml`, so the flag lives in `scripts/test.ts`. Subprocess hang guards in
 tests use 30 seconds for the same reason; keep short limits only where a test
 checks a deadline itself.
 
@@ -77,7 +118,11 @@ are recorded with their results.
 
 ## CI
 
-CI runs one `check` job on every push and pull request: typecheck, `bun run test`
-once, then the build and standalone release checks. Windows CI runs its
-focused source tests on every pull request that changes more than docs. The slower
-standalone `.exe` acceptance runs on `main`, on demand, and for releases.
+Every pull request runs all tests meant for Linux, Windows, and macOS, so a failure on
+an OS you do not have shows there. Linux and Windows split them into parts that run
+side by side, and also check types and the build. The slower standalone `.exe`
+acceptance runs on `main`, on demand, and for releases.
+
+When a change affects an OS you cannot test, open the pull request as a draft, record
+in it what is still to be checked or changed on which OS, and mark it ready only once
+that is done.

@@ -16,7 +16,7 @@ and Bash completion tests.
 ```bash
 bun install --frozen-lockfile
 bun run typecheck
-bun run test
+bun run test --all
 bun run build
 bun dist/index.js --help
 bun run build:release
@@ -70,7 +70,7 @@ Use the version printed by the build in these commands:
 ```bash
 TIMBER_VERSION=0.1.0
 TIMBER_COMPLETION_EXECUTABLE="$PWD/dist/release/timber-v$TIMBER_VERSION-linux-x64" \
-  bun test tests/completion-bash.test.ts
+  bun run test tests/completion-bash.test.ts
 
 docker build -f tests/release/Dockerfile -t timber-release-smoke .
 docker run --rm --network none \
