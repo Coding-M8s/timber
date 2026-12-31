@@ -16,17 +16,12 @@ if (mode === "late-failure") {
 }
 
 if (mode === "linger") {
-  await Bun.sleep(750);
-  const parentPidArgument = args.find((argument) => argument.startsWith("--parent-pid="));
-  let heartbeat = "alive";
-  if (parentPidArgument) {
-    const parentPid = Number(parentPidArgument.slice("--parent-pid=".length));
-    try {
-      process.kill(parentPid, 0);
-      heartbeat = "parent-alive";
-    } catch {
-      heartbeat = "parent-exited";
-    }
+  const parentPid = Number(args.find((argument) => argument.startsWith("--parent-pid="))?.slice("--parent-pid=".length) ?? 0);
+  let heartbeat = parentPid === 0 ? "alive" : "parent-alive";
+  // A parent that waits for its editor never exits, so it is still alive at the deadline.
+  for (const deadline = Date.now() + 8_000; heartbeat === "parent-alive" && Date.now() < deadline;) {
+    try { process.kill(parentPid, 0); await Bun.sleep(20); }
+    catch { heartbeat = "parent-exited"; }
   }
   await writeFile(heartbeatPath, heartbeat);
   await writeFile(`${heartbeatPath}.finished`, "finished");
