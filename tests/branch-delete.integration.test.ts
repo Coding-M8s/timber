@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { createBranchDeleteHandler } from "../src/commands/branch-delete";
 import { loadRepositoryConfig } from "../src/config";
-import { deleteInspectedBranch, inspectBranchDeletion } from "../src/git/branch-delete";
+import { deleteInspectedBranch, inspectBranchDeletion, restoreCommand } from "../src/git/branch-delete";
 import { listBranches } from "../src/git/branches";
 import { discoverRepository } from "../src/git/repository";
 import { runNativeBranchDelete } from "../src/machine-branch-delete";
@@ -78,7 +78,7 @@ async function deleted(cwd: string, tip: string, result: Run, name = branch): Pr
   expect(result.prompts).toBe(0);
   expect(await tipOf(cwd, name)).toBe("");
   expect(result.stdout).toContain(`Deleted local branch ${name} (was ${tip.slice(0, 12)} `);
-  expect(result.stdout).toContain(`git branch -- '${name}' ${tip}\n`);
+  expect(result.stdout).toContain(`${restoreCommand({ branch: name, commit: tip })}\n`);
 }
 
 /** Refused without a terminal, listing the commit, with every ref intact. */
@@ -100,6 +100,24 @@ test("a merged branch is deleted without asking, and the printed command restore
     const restore = /with: (git branch .*)\n/u.exec(result.stdout)![1]!;
     await execa(restore, { cwd: primary, shell: true });
     expect(await tipOf(primary)).toBe(tip);
+  });
+});
+
+// Each shell a person may paste the command into, by name: `shell: true` is only the default one.
+const shells: [string, (command: string) => [string, string[]]][] = process.platform === "win32"
+  ? [["cmd", command => ["cmd.exe", ["/d", "/s", "/c", `"${command}"`]]],
+    ["PowerShell", command => ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command]]]]
+  : [["sh", command => ["sh", ["-c", command]]]];
+test.each(shells)("the restore command works in %s", async (shell, command) => {
+  await withRepository(async primary => {
+    const tip = await git(primary, "rev-parse", "HEAD");
+    const names = ["feature/one", "it's", "fix/a&b", "a,b;(c)", "@x", ...shell === "cmd" ? [] : ["a$HOME", "a`b", "50%PATH%"]];
+    for (const name of names) {
+      const [file, args] = command(restoreCommand({ branch: name, commit: tip }));
+      await execa(file, args, { cwd: primary, windowsVerbatimArguments: shell === "cmd" });
+      expect(await tipOf(primary, name)).toBe(tip);
+    }
+    expect((await refs(primary)).split("\n")).toHaveLength(names.length + 1);
   });
 });
 
@@ -389,7 +407,7 @@ test("the app previews the unpreserved commits and applies only that preview", a
     expect((await native(primary, "apply", { approvalFile, resultFile })).code).toBe(0);
     expect(await tipOf(primary)).toBe("");
     expect(JSON.parse(await readFile(resultFile, "utf8"))).toMatchObject({ command: "branch-delete", outcome: "succeeded",
-      branchDelete: { branch, commit: moved, preservation: "none", restore: `git branch -- '${branch}' ${moved}` } });
+      branchDelete: { branch, commit: moved, preservation: "none", restore: restoreCommand({ branch, commit: moved }) } });
   });
 });
 
@@ -487,6 +505,6 @@ printf '%s\\n' ${tip} > "$(git rev-parse --git-common-dir)/refs/heads/feature"
     await chmod(hook, 0o755);
     const result = await run(primary);
     expect(result.error?.message).toContain("could not be restored");
-    expect(result.error?.message).toContain(`git branch -- '${branch}' ${tip}`);
+    expect(result.error?.message).toContain(restoreCommand({ branch, commit: tip }));
   });
 });

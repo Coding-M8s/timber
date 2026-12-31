@@ -86,7 +86,8 @@ deleted only while it still holds the inspected commit, and restored if a
 worktree checked it out meanwhile.
 
 On success it prints the deleted commit and `git branch -- <branch> <commit>`,
-which restores it until Git prunes the commit. Local review refs and the remote
+which restores it until Git prunes the commit. On Windows the command works in
+`cmd` and PowerShell; a branch name with `$`, a backtick or `%` needs PowerShell. Local review refs and the remote
 review are handled as `done` handles them
 ([review refs and done](#review-refs-and-done-285)). The remote branch and
 `branch.<name>.*` configuration are left alone, and pre-deletion hooks do not run:
