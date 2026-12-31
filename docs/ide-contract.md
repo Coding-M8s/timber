@@ -2462,7 +2462,7 @@ type ListedIssue = Issue & {   // Issue as in __app-issue
   assignedToMe: boolean | null; // assigned to the signed-in account; false when unassigned; null when unknown
   branch: string | null;       // the branch timber new would generate for it; null when it cannot say
   labels: string[] | null;     // the tracker's label names; [] when it has none; null when they could not be read
-  projectStatus: string | null; // GitHub: the Status option of the issue's [github].project item, on lists read from the project; else null
+  projectStatus: string | null; // GitHub: the Status option of the issue's [github].project item; null when none, unreadable or without a project
   personFields: Record<string, PersonField | null>; // one entry per --person-field name; {} without the option
   blockedBy: Blocker[] | null; // open issues the tracker links as blocking it; [] when none; null when the links could not be read
   blocked: boolean | null;     // an open blocker or a "blocked" label; null when that cannot be told
@@ -2601,6 +2601,18 @@ when that query fails or runs out of time. A GitHub login that cannot read
 Projects (no `read:project` scope) gets `null` priorities while
 `pullRequests` and `blockedBy` are still read, at the cost of one more query
 per batch of issues. `priority` is `null` too when the value is unreadable.
+
+`projectStatus` has the meaning it has in [Issue details](#issue-details): on
+GitHub the `Status` option of the issue's item on `[github].project`, on every
+list that holds issues. It is `null` without a project, off the project, without
+a Status, on a project with no single select field named `Status`, and always
+on Jira and Linear, where `status.name` is the column. A milestone `sprint` is
+read only without `[github].project`, so its `projectStatus` is always `null`.
+GitHub lists read it where they read `priority`, so it costs no request of its
+own, and the rules above for `priority` apply: `null` when the `pullRequests`
+query fails or runs out of time, and for a login that cannot read Projects. An
+older Timber fills it only on lists read from the project (`sprint` with an
+iteration, `open --status`), so `null` does not prove an issue has no Status.
 
 Each list reads:
 
@@ -2841,11 +2853,8 @@ nothing.
 When no open issue is in the status, the outcome is `none`, with the same
 `truncated` exception as for `--label`. On GitHub, each issue's
 `projectStatus` holds the option as the project spells it, which can differ in
-case from the name asked for. `projectStatus` is also set on a GitHub `sprint`
-read from a project iteration, from the same project's `Status` field (`null`
-for an item with no Status). Every other GitHub list reads the repository, not
-the project, so its `projectStatus` is `null`; it is always `null` on Jira and
-Linear, where `status.name` is the column.
+case from the name asked for. Other GitHub lists set `projectStatus` too; see
+[Issue lists](#issue-lists-for-app-consumers-experimental-v1).
 
 A Timber older than this option rejects `--status` as an unknown option, as
 for `--label`.

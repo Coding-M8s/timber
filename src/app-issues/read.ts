@@ -12,7 +12,7 @@ import { listJira } from "./jira";
 import { listLinear } from "./linear";
 import { jiraFilterIdPattern, NotConfigured } from "./lists";
 import type { AppliedFilter, Blocker, BlockerLinks, BoardFilter, IssueList, IssueMilestone, IssuePriority, IssueQuery, LinkedPullRequest, ListContext, ListedSummary, Milestone,
-  MilestoneFilter, Person, PersonFields, PriorityLinks, PullRequestLinks, SavedFilter, SprintInfo } from "./lists";
+  MilestoneFilter, Person, PersonFields, ProjectFieldLinks, PullRequestLinks, SavedFilter, SprintInfo } from "./lists";
 
 export type IssueListReason = IssueReadReason | "not-configured";
 
@@ -32,8 +32,8 @@ export interface ListedIssue extends IssueSummary {
   /** The tracker's label names on this issue; empty when it has none, null when they could not be read. */
   labels: string[] | null;
   /**
-   * On GitHub, the Status option of this issue's item on `[github].project`, for lists read from
-   * the project; null otherwise, and always null on Jira and Linear, whose `status.name` is the column.
+   * On GitHub, the Status option of this issue's item on `[github].project`; null without a project, off it,
+   * with no Status or when unreadable, and always null on Jira and Linear, whose `status.name` is the column.
    */
   projectStatus: string | null;
   /** Each `--person-field` by name; null when the tracker does not know the field on this issue's project. */
@@ -274,8 +274,8 @@ function blockState(issue: ListedSummary, blockers: BlockerLinks): Pick<ListedIs
  * links already read and leaves the rest null; reading links never fails the list.
  */
 async function readLinks(list: IssueList, deadline: Promise<never>, pullRequests: PullRequestLinks, blockers: BlockerLinks,
-  priorities: PriorityLinks): Promise<void> {
-  const reads = [list.pullRequests?.(list.issues, pullRequests, blockers, priorities), list.blockers?.(list.issues, blockers)];
+  fields: ProjectFieldLinks): Promise<void> {
+  const reads = [list.pullRequests?.(list.issues, pullRequests, blockers, fields), list.blockers?.(list.issues, blockers)];
   await Promise.all(reads.map(read => read && Promise.race([read, deadline]).catch(() => {})));
 }
 
@@ -375,7 +375,7 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
   let result: IssueList | null;
   const pullRequests: PullRequestLinks = new Map();
   const blockers: BlockerLinks = new Map();
-  const priorities: PriorityLinks = new Map();
+  const fields: ProjectFieldLinks = new Map();
   try {
     try {
       result = await Promise.race([list(input.query, context), deadline]);
@@ -385,7 +385,7 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
       if (controller.signal.aborted) return fail("offline", late(), "");
       return fail("failed", new Error("Issue list failed."), "");
     }
-    if (result !== null && result.issues.length > 0) await readLinks(result, deadline, pullRequests, blockers, priorities);
+    if (result !== null && result.issues.length > 0) await readLinks(result, deadline, pullRequests, blockers, fields);
   } finally {
     clearTimeout(timer);
     controller.abort();
@@ -414,10 +414,12 @@ export async function readAppIssues(cwd: string, query: string, text: string | u
   const unknownFields = (): PersonFields => Object.fromEntries(input.personFields.map(name => [name, null]));
   const issues = result.issues.map((issue): ListedIssue => {
     const identity = issueIdentity(issue);
+    // A list that read no priority read no Status either; the link query read both.
+    const item = issue.priority !== undefined ? issue : fields.get(issue.url);
     return { ...issue, worktree: identity === null ? null : linked.get(identity) ?? null,
       pullRequests: pullRequests.get(issue.url) ?? null, assignedToMe: result.assignedToMe?.(issue) ?? null,
-      branch: branch(issue, identity), projectStatus: issue.projectStatus ?? null, personFields: issue.personFields ?? unknownFields(),
-      priority: issue.priority !== undefined ? issue.priority : priorities.get(issue.url) ?? null, ...blockState(issue, blockers) };
+      branch: branch(issue, identity), projectStatus: item?.projectStatus ?? null,
+      personFields: issue.personFields ?? unknownFields(), priority: item?.priority ?? null, ...blockState(issue, blockers) };
   });
   return Object.assign(record, { outcome: "found", ...listFields(result), ...unblockedOnly(issues, input.unblocked) });
 }
