@@ -111,6 +111,8 @@ export async function createPrivateDirectory(path: string): Promise<void> {
 export async function writePrivateFile(path: string, content: string): Promise<void> {
   const handle = await open(path, "wx", 0o600);
   try {
+    // An elevated Windows process creates files owned by Administrators, which reading back refuses.
+    await protectNewStorage(path);
     await handle.writeFile(content);
     await handle.sync();
   } finally { await handle.close(); }
