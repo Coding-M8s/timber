@@ -1,0 +1,3 @@
+# The guard also has to hold when Bun is started inside this folder.
+[test]
+preload = ["./helpers/environment.ts"]
