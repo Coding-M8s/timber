@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, toNamespacedPath } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { archiveArenaAttempt } from "../src/arena/archive";
 import { summarizeArenaAttempt } from "../src/arena/summary";
@@ -16,7 +16,7 @@ import { createWorktree } from "../src/git/create-worktree";
 import { resolveBase } from "../src/git/branches";
 import { discoverRepository } from "../src/git/repository";
 import { readBaseAssociation, writeBaseAssociation } from "../src/git/base-metadata";
-import { privateDirectory, assertPrivateStorage } from "../src/platform/private-storage";
+import { privateDirectory, assertPrivateStorage, protectNewStorage } from "../src/platform/private-storage";
 import { samePath } from "../src/platform/paths";
 import { lstat } from "node:fs/promises";
 import { launchAgent } from "../src/agent";
@@ -26,11 +26,10 @@ import type { RepositoryConfig } from "../src/types";
 import { withArena } from "./helpers/arena";
 import { git, withRepository } from "./helpers/git";
 
-const windows = test.skipIf(process.platform !== "win32");
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const config: RepositoryConfig = { baseBranch: null, remote: null, worktreeDir: null, editor: null, agent: null };
 
-windows("native paths with spaces and Unicode preserve saved identity across separators", async () => {
+test("native paths with spaces and Unicode preserve saved identity across separators", async () => {
   await withRepository(async (primary, directory) => {
     const repository = await discoverRepository(primary);
     const base = await resolveBase(repository, config, "trunk");
@@ -43,7 +42,7 @@ windows("native paths with spaces and Unicode preserve saved identity across sep
   });
 });
 
-windows("case-only branch collisions and reserved paths preserve refs and files", async () => {
+test("case-only branch collisions and reserved paths preserve refs and files", async () => {
   await withRepository(async (primary, directory) => {
     await git(primary, "branch", "Topic");
     const repository = await discoverRepository(primary);
@@ -61,7 +60,7 @@ windows("case-only branch collisions and reserved paths preserve refs and files"
   });
 });
 
-windows("native hook failure and cleanup refusal retain files, refs and registration", async () => {
+test("native hook failure and cleanup refusal retain files, refs and registration", async () => {
   await withRepository(async (primary, directory) => {
     const env = { CI: "true", XDG_CONFIG_HOME: join(directory, "config"), XDG_STATE_HOME: join(directory, "state") };
     const cli = (...args: string[]) => execa(process.execPath, ["--no-env-file", entry, ...args], { cwd: primary, env, reject: false, timeout: 30_000 });
@@ -78,7 +77,7 @@ windows("native hook failure and cleanup refusal retain files, refs and registra
   });
 }, 60_000);
 
-windows("new Windows private directories have an account-owned private ACL", async () => {
+test("new Windows private directories have an account-owned private ACL", async () => {
   await withRepository(async (_primary, directory) => {
     const path = join(directory, "private Équipe");
     await privateDirectory(path);
@@ -86,30 +85,28 @@ windows("new Windows private directories have an account-owned private ACL", asy
   });
 }, 30_000);
 
-windows("private storage ignores incompatible inherited PowerShell modules", async () => {
+test("private storage gives access to the account, SYSTEM and Administrators only, as Windows reports it", async () => {
   await withRepository(async (_primary, directory) => {
-    const modules = join(directory, "foreign modules");
-    const security = join(modules, "Microsoft.PowerShell.Security");
-    await mkdir(security, { recursive: true });
-    // Model the PowerShell 7 module found by Windows PowerShell in hosted CI.
-    await writeFile(join(security, "Microsoft.PowerShell.Security.psd1"),
-      "@{ ModuleVersion = '7.0'; RootModule = 'foreign.dll'; CmdletsToExport = @('Get-Acl', 'Set-Acl') }");
-    await writeFile(join(security, "foreign.dll"), "Incompatible inherited module");
-    const fixture = join(directory, "private-storage.ts");
-    const source = pathToFileURL(fileURLToPath(new URL("../src/platform/private-storage.ts", import.meta.url))).href;
-    const path = join(directory, "private metadata");
-    await writeFile(fixture, `import { privateDirectory } from ${JSON.stringify(source)};\nawait privateDirectory(${JSON.stringify(path)});\n`);
-    const result = await execa(process.execPath, ["--no-env-file", fixture], {
-      env: { PSModulePath: `${modules};${join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "Modules")}` }, reject: false,
-    });
-    expect(result.exitCode).toBe(0);
-    await writeFile(join(path, "retained.txt"), "preserve");
-    await assertPrivateStorage(path, await lstat(path), true);
-    expect(await readFile(join(path, "retained.txt"), "utf8")).toBe("preserve");
+    const folder = join(directory, "private Équipe"), file = join(folder, "record.json");
+    await privateDirectory(folder);
+    await writeFile(join(folder, "inherits.txt"), "");
+    await writeFile(file, "");
+    await protectNewStorage(file);
+    // Get-Acl reads the lists, so that Timber's own reader does not check itself.
+    const report = await execa("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$sid = [Security.Principal.SecurityIdentifier]
+foreach ($path in $env:TIMBER_TEST_FOLDER, (Join-Path $env:TIMBER_TEST_FOLDER 'inherits.txt'), (Join-Path $env:TIMBER_TEST_FOLDER 'record.json')) {
+  $acl = Get-Acl -LiteralPath $path
+  $rules = $acl.GetAccessRules($true, $true, $sid) | ForEach-Object { "$($_.IdentityReference.Value.Replace($me, 'me')) $($_.FileSystemRights) $($_.AccessControlType)" } | Sort-Object
+  "$($acl.GetOwner($sid).Value -eq $me) $($acl.AreAccessRulesProtected) $($rules -join ', ')"
+}`], { env: { TIMBER_TEST_FOLDER: folder, PSModulePath: "" }, stdin: "ignore" });
+    const access = "me FullControl Allow, S-1-5-18 FullControl Allow, S-1-5-32-544 FullControl Allow";
+    expect(report.stdout.split(/\r?\n/u)).toEqual([`True True ${access}`, expect.stringMatching(/ False me .+ S-1-5-32-544 FullControl Allow$/u), `True True ${access}`]);
   });
 }, 30_000);
 
-windows("broadened Windows ACLs are refused without deleting stored files", async () => {
+test("broadened Windows ACLs are refused without deleting stored files", async () => {
   await withRepository(async (_primary, directory) => {
     const path = join(directory, "private metadata");
     await privateDirectory(path);
@@ -121,7 +118,7 @@ windows("broadened Windows ACLs are refused without deleting stored files", asyn
   });
 }, 30_000);
 
-windows("Windows saved credentials use a private ACL and retain the synthetic pair on reread", async () => {
+test("Windows saved credentials use a private ACL and retain the synthetic pair on reread", async () => {
   await withRepository(async (_primary, directory) => {
     const env = { XDG_CONFIG_HOME: join(directory, "user-config") };
     const store = await readCredentialStore(env);
@@ -134,7 +131,7 @@ windows("Windows saved credentials use a private ACL and retain the synthetic pa
   });
 }, 120_000);
 
-windows("native PowerShell agent argv stays literal and startup failures preserve its worktree", async () => {
+test("native PowerShell agent argv stays literal and startup failures preserve its worktree", async () => {
   await withRepository(async (primary, directory) => {
     const repository = await discoverRepository(primary);
     const base = await resolveBase(repository, config, "trunk");
@@ -195,7 +192,7 @@ async function longUntrackedTree(primary: string, path: string, content: string)
   return { repository, tree, file };
 }
 
-windows("done removes a worktree holding ignored paths over 260 characters, and --keep-ignored still sees them", async () => {
+test("done removes a worktree holding ignored paths over 260 characters, and --keep-ignored still sees them", async () => {
   await withShortPathGit(async (primary, directory) => {
     const env = { CI: "true", XDG_CONFIG_HOME: join(directory, "config"), XDG_STATE_HOME: join(directory, "state") };
     const cli = (...args: string[]) => execa(process.execPath, ["--no-env-file", entry, ...args], { cwd: primary, env, reject: false, timeout: 60_000 });
@@ -225,7 +222,7 @@ windows("done removes a worktree holding ignored paths over 260 characters, and 
   });
 }, 120_000);
 
-windows("cleanup reports long untracked files and binds discard permission to their contents", async () => {
+test("cleanup reports long untracked files and binds discard permission to their contents", async () => {
   await withShortPathGit(async (primary, directory) => {
     const { tree, file } = await longUntrackedTree(primary, join(directory, "long-topic"), "before");
     expect(tree.status).toMatchObject({ kind: "known", untracked: [longRelative] });
@@ -235,7 +232,7 @@ windows("cleanup reports long untracked files and binds discard permission to th
   });
 }, 60_000);
 
-windows("arena archives keep untracked files over 260 characters", async () => {
+test("arena archives keep untracked files over 260 characters", async () => {
   await withShortPathGit(async (primary, directory) => {
     const { repository, tree } = await longUntrackedTree(primary, join(directory, "long-topic"), "unsaved work");
     const archive = await archiveArenaAttempt(repository, tree, "long-arena", "a");
@@ -290,7 +287,7 @@ async function backUp(primary: string, target: string, pausedRebaseBranch?: stri
   return report.id!;
 }
 
-windows("backup create and restore keep every file over 260 characters", async () => {
+test("backup create and restore keep every file over 260 characters", async () => {
   await withShortPathGit(async (primary, directory) => {
     const target = await longTrackedTree(primary, directory);
     await writeLongFile(target, "modified\n");
@@ -318,7 +315,7 @@ async function pauseOnConflict(primary: string, target: string): Promise<void> {
   expect(rebase.exitCode).not.toBe(0);
 }
 
-windows("a paused-rebase backup keeps files over 260 characters, and the removal command it prints works", async () => {
+test("a paused-rebase backup keeps files over 260 characters, and the removal command it prints works", async () => {
   await withShortPathGit(async (primary, directory) => {
     const target = await longTrackedTree(primary, directory);
     await pauseOnConflict(primary, target);
@@ -360,7 +357,7 @@ windows("a paused-rebase backup keeps files over 260 characters, and the removal
   });
 }, 120_000);
 
-windows("rebase --resolve starts, backs up and continues a conflict in a file over 260 characters", async () => {
+test("rebase --resolve starts, backs up and continues a conflict in a file over 260 characters", async () => {
   await withShortPathGit(async (primary, directory) => {
     const target = await longTrackedTree(primary, directory);
     await git(primary, "config", "user.name", "Timber Test");
@@ -396,7 +393,7 @@ windows("rebase --resolve starts, backs up and continues a conflict in a file ov
   });
 }, 120_000);
 
-windows("merge brings in a base change to a file over 260 characters", async () => {
+test("merge brings in a base change to a file over 260 characters", async () => {
   await withShortPathGit(async (primary, directory) => {
     const target = await longTrackedTree(primary, directory);
     await git(primary, "config", "user.name", "Timber Test");
@@ -415,7 +412,7 @@ windows("merge brings in a base change to a file over 260 characters", async () 
   });
 }, 120_000);
 
-windows("arena summaries count files over 260 characters as they are", async () => {
+test("arena summaries count files over 260 characters as they are", async () => {
   await withArena(async f => {
     await git(f.primary, "config", "core.longpaths", "false");
     const attempt = f.manifest.attempts[0]!;
