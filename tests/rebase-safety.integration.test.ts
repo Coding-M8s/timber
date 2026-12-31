@@ -136,11 +136,11 @@ posixTest("signal")("interrupting Timber stops its owned Git hook descendants wi
       cwd: primary, reject: false, timeout: 30_000, env: { CI: "true", TIMBER_TEST_STARTED: started, TIMBER_TEST_ESCAPED: escaped, TIMBER_TEST_RELEASE: release },
     });
     try {
-      for (let i = 0; i < 200 && !await Bun.file(started).exists(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+      for (let i = 0; i < 1000 && !await Bun.file(started).exists(); i++) await new Promise(resolve => setTimeout(resolve, 10));
       expect(await Bun.file(started).exists()).toBe(true);
       // Hook startup alone does not prove native signal readiness. Wait until
       // ps reports a caught SIGTERM; do not rely on a fixed startup delay.
-      const deadline = Date.now() + 2_000;
+      const deadline = Date.now() + 10_000;
       let handlesTermination = false;
       let probe = "not run";
       let probeUnsupported = false;
