@@ -4,6 +4,7 @@ import { win32 } from "node:path";
 const trustedServiceSids = ["S-1-5-18", "S-1-5-32-544"];
 
 export interface WindowsAce { type: number; flags: number; sid: string | null }
+export type WindowsPrivacyProblem = "Unexpected owner" | "Nonprivate ACL" | "Unsupported ACL entry";
 export interface WindowsSecurity { owner: string | null; dacl: WindowsAce[] | null }
 
 const accessAllowed = 0x00;
@@ -64,7 +65,7 @@ export function parseSecurityDescriptor(bytes: Uint8Array): WindowsSecurity {
  * or not, names the person, SYSTEM or Administrators. Stricter where the script was silent:
  * a missing DACL and allow entries of other layouts are refused.
  */
-export function privateAclProblem(security: WindowsSecurity, user: string): string | null {
+export function privateAclProblem(security: WindowsSecurity, user: string): WindowsPrivacyProblem | null {
   if (security.owner !== user) return "Unexpected owner";
   if (security.dacl === null) return "Nonprivate ACL";
   for (const ace of security.dacl) {
@@ -130,8 +131,8 @@ async function loadNative(): Promise<Native> {
   };
 }
 
-/** Check one path in this process; throws a short reason when it is not private. */
-export async function assertWindowsPrivateAcl(path: string): Promise<void> {
+/** Why one path is not private, checked in this process, or null; throws a short reason when that cannot be read. */
+export async function windowsPrivacyProblem(path: string): Promise<WindowsPrivacyProblem | null> {
   native ??= loadNative();
   let api: Native;
   try { api = await native; }
@@ -147,6 +148,11 @@ export async function assertWindowsPrivateAcl(path: string): Promise<void> {
     buffer = new Uint8Array(needed[0]!);
     if (!api.security(name, buffer, needed)) throw new Error("Cannot read private storage ACL");
   }
-  const problem = privateAclProblem(parseSecurityDescriptor(buffer), api.user);
+  return privateAclProblem(parseSecurityDescriptor(buffer), api.user);
+}
+
+/** Check one path in this process; throws a short reason when it is not private. */
+export async function assertWindowsPrivateAcl(path: string): Promise<void> {
+  const problem = await windowsPrivacyProblem(path);
   if (problem !== null) throw new Error(problem);
 }

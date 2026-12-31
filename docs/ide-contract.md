@@ -444,13 +444,30 @@ remove a worktree or answer a permission prompt.
 ### The session folder
 
 The app sets `TIMBER_APP_CREW` in its own terminal sessions only, never passing
-on one it inherited. It names a folder made for that one session, with
-`mkdtemp` under `/tmp`, owned by the user with mode 0700. It must be under
-`/tmp`: Codex's sandbox mounts `$XDG_RUNTIME_DIR` read-only and Antigravity
-hides it, so the app cannot put it beside the handoff folder. Only Linux has
-been tested. When the app starts Codex it also passes
-`-c shell_environment_policy.set.TIMBER_APP_CREW="<folder>"`, so a user policy
-that trims the environment does not hide the app.
+on one it inherited. It names a folder made for that one session with
+`mkdtemp`:
+
+- Except on Windows, under `/tmp`, owned by the user with mode 0700. It must be
+  under `/tmp`: Codex's sandbox mounts `$XDG_RUNTIME_DIR` read-only and Antigravity
+  hides it, so the app cannot put it beside the handoff folder.
+- On Windows, `%LOCALAPPDATA%\timber-app\crew\timber-app-crew-<random>`. The
+  app removes inheritance from the `crew` folder and grants full control, passed
+  on to everything in it, only to the user, SYSTEM and Administrators. The
+  session folder inherits that and must be owned by the user. An elevated
+  process gives new folders to Administrators, so an app that runs elevated
+  sets the owner itself. It cannot be under `%TEMP%`, where other accounts, such
+  as an agent's sandbox users, can have access.
+
+On Windows Timber reads the session folder's owner and access list and refuses
+the folder unless the user owns it and every entry that allows access, inherited
+or not, names the user, SYSTEM or Administrators. It does not check the
+location. File modes such as 0600 below have no effect on Windows: the files
+inherit the folder's access list. This check applies to the crew folder only,
+not to the handoff folder.
+
+The agents' sandboxes have been tested on Linux only. When the app starts Codex
+it also passes `-c shell_environment_policy.set.TIMBER_APP_CREW="<folder>"`, so
+a user policy that trims the environment does not hide the app.
 
 The app keeps a file named `app` there, written atomically:
 
