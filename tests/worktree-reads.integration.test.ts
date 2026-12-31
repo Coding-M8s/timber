@@ -1,26 +1,11 @@
 import { expect, test } from "bun:test";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { execa } from "execa";
 import { discoverRepository } from "../src/git/repository";
 import { listWorktreeInventory, uninspectedWorktree } from "../src/git/worktrees";
 import { writeBaseAssociation } from "../src/git/base-metadata";
 import { git, withRepository } from "./helpers/git";
-
-const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
-type Event = { event: string; sid: string; argv?: string[]; worktree?: string };
-
-async function traced(cwd: string, directory: string, args: string[]) {
-  const trace = join(directory, "trace.jsonl");
-  await writeFile(trace, "");
-  const result = await execa(process.execPath, ["--no-env-file", entry, ...args], {
-    cwd, reject: false, env: { CI: "true", GIT_TRACE2_EVENT: trace }, timeout: 20_000,
-  });
-  const events: Event[] = (await readFile(trace, "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
-  const statuses = new Set(events.filter(event => event.event === "start" && event.argv?.includes("status")).map(event => event.sid));
-  return { result, events, statusPaths: events.filter(event => event.event === "def_repo" && statuses.has(event.sid)).map(event => event.worktree) };
-}
+import { traced } from "./helpers/trace";
 
 for (const command of ["open", "new", "done", "rebase", "native done preview"] as const) {
   test(`${command} scans only its selected worktree and preserves unrelated files and refs`, async () => {

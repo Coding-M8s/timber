@@ -2,7 +2,7 @@ import { WorktreeReadPhase } from "./worktree-read-phase";
 import { samePath } from "../platform/paths";
 import { isAbsolute, resolve } from "node:path";
 import { execa } from "execa";
-import { gitOperation } from "./operations";
+import { operationIn } from "./operations";
 import { resolveBase } from "./branches";
 import { readBaseAssociation } from "./base-metadata";
 import { refExists } from "./worktree-plan";
@@ -225,27 +225,72 @@ async function publication(
   }
 }
 
+/** The worktree's HEAD commit and branch, each proven to match the listed registration. */
+async function verifiedHead(
+  repository: RepositoryContext, tree: WorktreeInventory,
+): Promise<{ headFromWorktree: string; branchRef: string | null }> {
+  // Independent reads, judged in this order. The branch read counts only once HEAD proves its name.
+  const [headRead, symbolicRead, branchRead] = await Promise.allSettled([
+    runGit(tree.path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
+    runGit(tree.path, ["symbolic-ref", "--quiet", "HEAD"]),
+    tree.branch === null ? Promise.resolve(null)
+      : verifiedCommit(repository.primaryWorktreeRoot, `refs/heads/${tree.branch}`),
+  ]);
+
+  if (headRead.status === "rejected" || headRead.value.exitCode !== 0 || !validOid(headRead.value.stdout)) {
+    throw new Error(`Could not verify the current commit at ${tree.path}; refresh repository state and retry cleanup.`);
+  }
+  const headFromWorktree = headRead.value.stdout;
+  if (headFromWorktree !== tree.head) {
+    throw new Error(`Worktree HEAD changed at ${tree.path}; refresh the worktree list and retry cleanup.`);
+  }
+
+  const symbolic = symbolicRead.status === "fulfilled" ? symbolicRead.value : null;
+  const onBranch = symbolic?.exitCode === 0 && symbolic.stdout.startsWith("refs/heads/");
+  if (!onBranch && symbolic?.exitCode !== 1) {
+    throw new Error(`Could not verify the branch identity at ${tree.path}; refresh the worktree list and retry cleanup.`);
+  }
+  const branchRef = onBranch ? symbolic.stdout : null;
+  const expectedBranch = branchRef === null ? null : branchRef.slice("refs/heads/".length);
+  if (expectedBranch !== tree.branch) {
+    throw new Error(`Worktree branch changed at ${tree.path}; refresh the worktree list and retry cleanup.`);
+  }
+
+  if (branchRef !== null) {
+    const branchCommit = branchRead.status === "fulfilled" ? branchRead.value : null;
+    if (!branchCommit || branchCommit !== headFromWorktree) {
+      throw new Error(`Local branch changed at ${tree.path}; refresh the worktree list and retry cleanup.`);
+    }
+  }
+  return { headFromWorktree, branchRef };
+}
+
 /** Read fresh cleanup evidence. The selected Worktree is a lookup key, never authority. */
 async function readCleanupEvidenceImpl(
   repository: RepositoryContext, selected: Worktree, config: RepositoryConfig,
-  includePublication: boolean, explicitBase?: string, goneBase?: string,
+  includePublication: boolean, explicitBase?: string, goneBase?: string, listed?: readonly WorktreeInventory[],
 ): Promise<CleanupEvidence> {
   if (!isAbsolute(selected.path)) throw new Error("Cleanup requires an absolute registered worktree path.");
 
-  let freshRepository: RepositoryContext;
-  try {
-    freshRepository = await discoverRepository(repository.primaryWorktreeRoot);
-  } catch {
-    throw new Error("Cannot verify the primary repository identity for cleanup; repair it and retry.");
-  }
-  if (!samePath(freshRepository.primaryWorktreeRoot, repository.primaryWorktreeRoot) ||
-      !samePath(freshRepository.commonGitDir, repository.commonGitDir)) {
-    throw new Error("Repository identity changed since selection; rediscover the repository and retry cleanup.");
+  // A repository just discovered from its primary worktree, with the list read there, is current.
+  // From a linked worktree, discovering again from the primary is what verifies its identity.
+  const current = listed !== undefined && samePath(repository.currentWorktreeRoot, repository.primaryWorktreeRoot);
+  let freshRepository = repository;
+  if (!current) {
+    try {
+      freshRepository = await discoverRepository(repository.primaryWorktreeRoot);
+    } catch {
+      throw new Error("Cannot verify the primary repository identity for cleanup; repair it and retry.");
+    }
+    if (!samePath(freshRepository.primaryWorktreeRoot, repository.primaryWorktreeRoot) ||
+        !samePath(freshRepository.commonGitDir, repository.commonGitDir)) {
+      throw new Error("Repository identity changed since selection; rediscover the repository and retry cleanup.");
+    }
   }
 
   let inventory: readonly WorktreeInventory[];
   try {
-    inventory = await listWorktreeInventory(freshRepository);
+    inventory = current ? listed : await listWorktreeInventory(freshRepository);
   } catch {
     throw new Error("Cannot read the current Git worktree inventory; refresh the worktree list and retry cleanup.");
   }
@@ -262,56 +307,19 @@ async function readCleanupEvidenceImpl(
   if (tree.branch !== selected.branch || tree.head !== selected.head) {
     throw new Error(`Worktree selection changed at ${tree.path}; refresh the worktree list and retry cleanup.`);
   }
+  let gitDirectory: string;
   try {
-    await phase.gitDirectory(tree);
+    gitDirectory = await phase.gitDirectory(tree);
   } catch {
     throw new Error(`Worktree identity at ${tree.path} could not be verified; restore its original metadata before cleanup.`);
   }
-  const operation = await gitOperation(tree.path);
+  const operation = await operationIn(gitDirectory);
   if (operation !== null) throw new Error(`Cannot clean up a worktree with an in-progress ${operation}; finish or abort it explicitly first.`);
   if (tree.head === null) {
     throw new Error(`Worktree at ${tree.path} has an unborn or unproven HEAD; create a commit before cleanup.`);
   }
 
-  let headFromWorktree: string;
-  try {
-    const currentHead = await runGit(tree.path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-    if (currentHead.exitCode !== 0 || !validOid(currentHead.stdout)) {
-      throw new Error("Could not verify the worktree HEAD.");
-    }
-    headFromWorktree = currentHead.stdout;
-  } catch {
-    throw new Error(`Could not verify the current commit at ${tree.path}; refresh repository state and retry cleanup.`);
-  }
-  if (headFromWorktree !== tree.head) {
-    throw new Error(`Worktree HEAD changed at ${tree.path}; refresh the worktree list and retry cleanup.`);
-  }
-
-  let branchRef: string | null = null;
-  try {
-    const symbolic = await runGit(tree.path, ["symbolic-ref", "--quiet", "HEAD"]);
-    if (symbolic.exitCode === 0) {
-      if (!symbolic.stdout.startsWith("refs/heads/")) {
-        throw new Error("Worktree HEAD is not a local branch.");
-      }
-      branchRef = symbolic.stdout;
-    } else if (symbolic.exitCode !== 1) {
-      throw new Error("Could not read worktree branch.");
-    }
-  } catch {
-    throw new Error(`Could not verify the branch identity at ${tree.path}; refresh the worktree list and retry cleanup.`);
-  }
-  const expectedBranch = branchRef === null ? null : branchRef.slice("refs/heads/".length);
-  if (expectedBranch !== tree.branch) {
-    throw new Error(`Worktree branch changed at ${tree.path}; refresh the worktree list and retry cleanup.`);
-  }
-
-  if (branchRef !== null) {
-    const branchCommit = await verifiedCommit(freshRepository.primaryWorktreeRoot, branchRef);
-    if (!branchCommit || branchCommit !== headFromWorktree) {
-      throw new Error(`Local branch changed at ${tree.path}; refresh the worktree list and retry cleanup.`);
-    }
-  }
+  const { headFromWorktree, branchRef } = await verifiedHead(freshRepository, tree);
 
   const association = await readBaseAssociation(freshRepository, tree, phase);
   if (association.kind === "invalid" && (association.reason !== "stale" || explicitBase === undefined)) {
@@ -373,8 +381,22 @@ export async function readCleanupEvidence(
 /** Re-read local worktree, status, ref, and base facts without another slow remote query. */
 export async function readCleanupTarget(
   repository: RepositoryContext, selected: Worktree, config: RepositoryConfig, explicitBase?: string, goneBase?: string,
+  /** The worktree list of a repository the caller discovered just now; see the reuse rule above. */
+  listed?: readonly WorktreeInventory[],
 ): Promise<CleanupEvidence> {
-  return readCleanupEvidenceImpl(repository, selected, config, false, explicitBase, goneBase);
+  return readCleanupEvidenceImpl(repository, selected, config, false, explicitBase, goneBase, listed);
+}
+
+/** Add live publication to local evidence the caller has just read from this repository. */
+export async function addCleanupPublication(
+  repository: RepositoryContext, evidence: CleanupEvidence, config: RepositoryConfig,
+): Promise<CleanupEvidence> {
+  const { state, upstreamCommit, upstreamIdentity } = await publication(repository.primaryWorktreeRoot, repository,
+    evidence.branchRef, evidence.headCommit, (config.hooks?.preDelete?.length ?? 0) > 0);
+  return {
+    ...evidence, upstreamCommit, ...(upstreamIdentity === undefined ? {} : { upstreamIdentity }),
+    inspection: { ...evidence.inspection, publication: state },
+  };
 }
 
 /** Recheck live upstream publication after final local safety reads, before removal. */
