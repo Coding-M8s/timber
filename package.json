@@ -9,8 +9,8 @@
   "engines": { "bun": ">=1.4.5" },
   "scripts": {
     "dev": "bun src/index.ts",
-    "test": "bun test --parallel --timeout=30000 --timings tests/timings.json",
-    "test:serial": "bun test --timeout=30000",
+    "test": "bun --no-env-file scripts/test.ts",
+    "test:serial": "bun --no-env-file scripts/test.ts --serial",
     "typecheck": "tsc --noEmit && tsc --noEmit -p vscode-extension",
     "check:attribution": "bun --no-env-file scripts/check-commit-attribution.ts",
     "build": "bun build src/index.ts --target=bun --outdir dist",
