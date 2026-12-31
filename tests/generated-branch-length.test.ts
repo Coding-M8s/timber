@@ -30,10 +30,12 @@ function handler(env: NodeJS.ProcessEnv, title = "Fix café login now", key = "E
   }));
 }
 
-async function configure(primary: string, directory: string, maximum?: number) {
+async function configure(primary: string, directory: string, maximum?: number, shortFolder = false) {
   const env = { HOME: directory, XDG_CONFIG_HOME: join(directory, "config") };
   await writeFile(join(primary, ".timber.toml"), 'base_branch = "trunk"\n'
-    + (maximum === undefined ? "" : `${setting} = ${maximum}\n`));
+    + (maximum === undefined ? "" : `${setting} = ${maximum}\n`)
+    // A short folder keeps the longest names below the 260 characters that Windows allows.
+    + (shortFolder ? 'worktree_dir = "../w"\n' : ""));
   return env;
 }
 
@@ -155,7 +157,7 @@ test("explicit names and existing open targets ignore configured generation leng
 
 test("unset generation length preserves uncapped sentences and 120-character issue names", async () => {
   await withRepository(async (primary, directory) => {
-    const env = await configure(primary, directory);
+    const env = await configure(primary, directory, undefined, true);
     const sentence = `Long ${"a".repeat(130)}`;
     await handler(env)(sentence, {}, { cwd: primary, io });
     expect(await git(primary, "show-ref", "--verify", `refs/heads/long-${"a".repeat(130)}`)).toContain("refs/heads/long-");

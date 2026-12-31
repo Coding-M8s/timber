@@ -31,8 +31,7 @@ async function setup(primary: string, directory: string, deleted: boolean, hook?
 }
 
 async function retained(primary: string, path: string) {
-  // Git lists Windows paths with forward slashes.
-  expect(await git(primary, "worktree", "list", "--porcelain")).toContain(path.replaceAll("\\", "/"));
+  expect(await git(primary, "worktree", "list", "--porcelain")).toContain(path);
   expect(await git(primary, "branch", "--list", "feature")).toContain("feature");
 }
 

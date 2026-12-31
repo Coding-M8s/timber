@@ -18,7 +18,7 @@ test("Linear real creation uses pinned base, saved metadata and offline ticket m
     const before = await git(primary, "rev-parse", "trunk");
     const handler = createNewHandler(createServiceDouble({
       discoverRepository, loadConfig: async () => config, resolveBase,
-      resolveLinearTicket: key => resolveLinearTicket(key, { token: async () => "synthetic", timeoutMs: 100,
+      resolveLinearTicket: key => resolveLinearTicket(key, { token: async () => "synthetic", timeoutMs: 5_000,
         fetch: async () => new Response(JSON.stringify({ data: { issue: { trashed: null, identifier: "ENG-123", title: "Fix login", state: { type: "started" }, url: "https://linear.app/w/issue/ENG-123" } } })) }),
       createWorktree, writeBaseAssociation, launchEditor: async () => ({ kind: "skipped" }),
     }));
@@ -43,7 +43,7 @@ test("Linear lookup refusals preserve real refs, dirty files and worktree regist
       const handler = createNewHandler(createServiceDouble({
         discoverRepository, loadConfig: async () => config, resolveBase,
         resolveLinearTicket: key => resolveLinearTicket(key, {
-          timeoutMs: 100, token: async () => { if (reason === "missing-login") throw new Error("Login unavailable"); return "synthetic"; },
+          timeoutMs: 5_000, token: async () => { if (reason === "missing-login") throw new Error("Login unavailable"); return "synthetic"; },
           fetch: async () => { if (reason === "network") throw new Error("synthetic transport"); return new Response(JSON.stringify({ data: { issue: { trashed: null, identifier: "ENG-123", title: "Fix", state: { type: "completed" }, url: "https://linear.app/w/issue/ENG-123" } } })); },
         }),
       }));

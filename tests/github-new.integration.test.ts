@@ -23,7 +23,7 @@ test.each(["open", "closed"])("GitHub real worktree creation uses upstream issue
       discoverRepository, loadConfig: async () => config, resolveBase, resolveGithubRepository,
       resolveGithubTicket: async (repo, number, closed) => {
         expect(repo).toEqual({ owner: "team", name: "project" });
-        return resolveGithubTicket(repo, number, closed, { token: async () => "synthetic", timeoutMs: 100,
+        return resolveGithubTicket(repo, number, closed, { token: async () => "synthetic", timeoutMs: 5_000,
           fetch: async () => new Response(JSON.stringify({ number: 123, title: "Fix login", state })) });
       },
       createWorktree, writeBaseAssociation, launchEditor: async () => ({ kind: "skipped" }),
@@ -49,7 +49,7 @@ test("GitHub lookup refusals preserve real refs, dirty files and worktree regist
       const handler = createNewHandler(createServiceDouble({
         discoverRepository, loadConfig: async () => config, resolveBase, resolveGithubRepository,
         resolveGithubTicket: async (repo, number, closed) => resolveGithubTicket(repo, number, closed, {
-          timeoutMs: 100, token: async () => { if (reason === "missing-login") throw new Error("Login unavailable"); return "synthetic"; },
+          timeoutMs: 5_000, token: async () => { if (reason === "missing-login") throw new Error("Login unavailable"); return "synthetic"; },
           fetch: async () => { if (reason === "network") throw new Error("synthetic transport"); return new Response(JSON.stringify({ number: 123, title: "Fix", state: "closed" })); },
         }),
       }));

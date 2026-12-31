@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
-import { expectMode } from "./helpers/platform";
+import { expectMode, portableName, posixRows } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, args: string[], env: Record<string, string> = {}) => execa(process.execPath, ["--no-env-file", entry, ...args], {
@@ -109,7 +109,7 @@ test("an explicit local base is recorded as its canonical ref", async () => {
 test("a paused rebase records every unmerged path, exits nonzero and leaves Git paused", async () => {
   await withRepository(async (primary, directory) => {
     const { publisher, target, output } = await fixture(primary, directory);
-    const odd = "odd \n'\tname";
+    const odd = portableName("odd \n'\tname");
     await writeFile(join(target, "tracked.txt"), "feature\n");
     await writeFile(join(target, odd), "feature\n");
     await git(target, "add", "-A");
@@ -194,7 +194,7 @@ test("ambiguous, missing and unregistered targets are refused without a chooser 
   });
 });
 
-test.each(["fetch", "hook", "interrupt"])("a %s failure is recorded as failed and keeps the branch and files", async scenario => {
+test.each(["hook", ...posixRows("shellScript", ["fetch", "interrupt"])])("a %s failure is recorded as failed and keeps the branch and files", async scenario => {
   await withRepository(async (primary, directory) => {
     const { publisher, target, output } = await fixture(primary, directory);
     const original = await commit(target, "feature.txt", "feature\n");

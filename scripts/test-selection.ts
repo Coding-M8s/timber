@@ -27,17 +27,16 @@ export function filesForOs(files: Files, os: NodeJS.Platform): string[] {
  * Turn typed names into test files. A name or pattern that finds nothing is an error, so a
  * mistyped or empty name can never widen the run.
  */
-export function namedFiles(names: readonly string[], files: Files, os: NodeJS.Platform): string[] {
+export function namedFiles(names: readonly string[], files: Files, os: NodeJS.Platform): { files: string[]; skipped: string[] } {
   const found = new Set<string>();
   for (const name of names) {
     const path = posix.normalize(slashes(name));
     const hits = name.trim() === "" ? [] : [...files].filter(file => isTestFile(file) && (file === path || matches(path, file)));
     if (hits.length === 0) throw new Error(`No test file matches ${JSON.stringify(name)}. Name files such as tests/done.test.ts.`);
-    const runnable = hits.filter(file => skipReason(file, os) === null);
-    if (runnable.length === 0) throw new Error(`${hits[0]} does not run on ${os}: ${skipReason(hits[0]!, os)}`);
-    for (const file of runnable) found.add(file);
+    for (const file of hits) found.add(file);
   }
-  return [...found].sort();
+  const chosen = [...found].sort();
+  return { files: chosen.filter(file => skipReason(file, os) === null), skipped: chosen.filter(file => skipReason(file, os) !== null) };
 }
 
 /** Relative imports of each TypeScript file, static and dynamic, without type-only imports. */
