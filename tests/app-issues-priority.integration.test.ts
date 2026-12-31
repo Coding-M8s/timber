@@ -94,7 +94,8 @@ function githubLinks(init: RequestInit, items: Record<string, unknown> = {}, pul
   return Response.json({ data: { r0: answers } });
 }
 
-const item = (owner: string, number: number, priority: unknown) => ({ project: { number, owner: { login: owner } }, priority });
+const item = (owner: string, number: number, priority: unknown, status: unknown = null) => ({ project: { number, owner: { login: owner } }, status, priority });
+const statuses = (record: AppIssuesRecord) => record.issues.map(issue => [issue.key, issue.projectStatus]);
 
 test("Jira list issues carry the priority name from the search's own fields, and null when none, blank or unreadable", async () => {
   await withFixture(withProject, async ({ primary, directory, all }) => {
@@ -148,6 +149,7 @@ test("without [github].project every GitHub issue has a null priority and the li
     }));
     expect(record.outcome).toBe("found");
     expect(priorities(record)).toEqual([["2", null], ["1", null]]);
+    expect(statuses(record)).toEqual([["2", null], ["1", null]]);
     expect(requests).toEqual(["GET /repos/acme/widgets/issues", "query TimberIssuePullRequests"]);
   });
 });
@@ -187,7 +189,70 @@ test("with [github].project a GitHub REST list reads each issue's Priority in th
   });
 });
 
-test("a GitHub login that cannot read Projects, or any refusal of the project part, still reads pull requests and blockers, with null priorities", async () => {
+test("with [github].project every GitHub issues API list carries each issue's Status from the configured project, adding no request", async () => {
+  await withFixture(withProject, async ({ primary, directory, all }) => {
+    const before = await snapshot(directory, all);
+    const items = {
+      // Beside another project's item, with a Priority too.
+      1: { nodes: [item("other", 5, null, { name: "Done" }), item("acme", 5, { name: "P1" }, { name: "In progress" })] },
+      // Status without Priority, and Priority without Status.
+      2: { nodes: [item("acme", 5, null, { name: "Todo" })] },
+      3: { nodes: [item("acme", 5, { name: "P2" })] },
+      // Only on other projects.
+      4: { nodes: [item("acme", 6, null, { name: "Todo" }), item("other", 5, null, { name: "Todo" })] },
+      // A project with no single select field named Status answers {} for another field type, else null.
+      5: { nodes: [item("acme", 5, null, {})] },
+      6: { nodes: [item("acme", 5, null, { name: " " })] },
+      7: { nodes: "x" },
+    };
+    const expected = [["1", "In progress"], ["2", "Todo"], ["3", null], ["4", null], ["5", null], ["6", null], ["7", null]];
+    const issues = [1, 2, 3, 4, 5, 6, 7].map(restIssue);
+    const link = "query TimberIssuePullRequests";
+    const listing = "GET /repos/acme/widgets/issues";
+    const lists = [
+      { query: "open", options: {}, requests: [listing, link] },
+      { query: "open", options: { milestone: "3" }, requests: [listing, link] },
+      { query: "assigned", options: {}, requests: ["GET /user", listing, link] },
+      { query: "search", options: {}, text: "issue", requests: [listing, link] },
+    ];
+    for (const { query, options, text, requests: expectedRequests } of lists) {
+      const requests: string[] = [];
+      const record = await readAppIssues(primary, query, text, { tracker: "github", ...options }, services(requests, directory, (url, init) => {
+        if (url.pathname !== "/graphql") {
+          return Response.json(issues.map(issue => ({ ...issue, milestone: { number: 3, title: "v1" } })));
+        }
+        expect(graphqlBody(init).query).toContain('status: fieldValueByName(name: "Status")');
+        return githubLinks(init, items);
+      }));
+      expect({ query, outcome: record.outcome }).toEqual({ query, outcome: "found" });
+      expect(statuses(record).sort()).toEqual(expected);
+      expect(Object.fromEntries(priorities(record))).toMatchObject({ 1: { name: "P1" }, 2: null, 3: { name: "P2" } });
+      // The list's own requests and its one link query, nothing for the Status.
+      expect(requests).toEqual(expectedRequests);
+    }
+    expect(await snapshot(directory, all)).toBe(before);
+  });
+});
+
+test("a milestone sprint exists only without [github].project, so its projectStatus is null and no project item is read", async () => {
+  await withFixture(`${withoutProject}[github]
+milestone = "v1"
+`, async ({ primary, directory }) => {
+    const requests: string[] = [];
+    const record = await run(primary, "sprint", {}, services(requests, directory, (url, init) => {
+      if (url.pathname === "/graphql") {
+        expect(graphqlBody(init).query).not.toContain("projectItems");
+        return githubLinks(init);
+      }
+      return Response.json(url.pathname.endsWith("/milestones") ? [{ number: 3, title: "v1" }] : [restIssue(1)]);
+    }));
+    expect(record.outcome).toBe("found");
+    expect(statuses(record)).toEqual([["1", null]]);
+    expect(requests).toEqual(["GET /repos/acme/widgets/milestones", "GET /repos/acme/widgets/issues", "query TimberIssuePullRequests"]);
+  });
+});
+
+test("a GitHub login that cannot read Projects, or any refusal of the project part, still reads pull requests and blockers, with null priorities and statuses", async () => {
   await withFixture(withProject, async ({ primary, directory }) => {
     for (const refusal of [{ errors: [{ type: "INSUFFICIENT_SCOPES", message: "Your token has not been granted the required scopes." }] },
       { data: null, errors: [{ message: "Something else went wrong." }] }]) {
@@ -204,6 +269,7 @@ test("a GitHub login that cannot read Projects, or any refusal of the project pa
       }));
       expect(record.outcome).toBe("found");
       expect(priorities(record)).toEqual([["1", null], ["2", null]]);
+      expect(statuses(record)).toEqual([["1", null], ["2", null]]);
       expect(record.issues.map(issue => [issue.key, issue.pullRequests?.length ?? null, issue.blockedBy])).toEqual([["1", 1, []], ["2", 0, []]]);
       expect(requests).toEqual(["GET /repos/acme/widgets/issues", "query TimberIssuePullRequests", "query TimberIssuePullRequests"]);
     }
@@ -247,6 +313,7 @@ test("an issue missing from the link answer, or a link read cut short, has a nul
       ? new Response(null, { status: 502 }) : Response.json([restIssue(1)])));
     expect(record).toMatchObject({ outcome: "found", reason: null });
     expect(priorities(record)).toEqual([["1", null]]);
+    expect(statuses(record)).toEqual([["1", null]]);
     expect(record.issues[0]!.pullRequests).toBeNull();
   });
 });

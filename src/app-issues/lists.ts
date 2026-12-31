@@ -85,7 +85,7 @@ export type PersonFields = Record<string, PersonField | null>;
 
 /**
  * A listed issue with the tracker's label names; null when they could not be read.
- * `projectStatus` and `personFields` are set only by trackers that read them;
+ * `projectStatus` and `personFields` are set only by lists that read them;
  * the record fills in null for the rest.
  */
 export type ListedSummary = IssueSummary & { labels: string[] | null; projectStatus?: string | null; personFields?: PersonFields;
@@ -93,14 +93,20 @@ export type ListedSummary = IssueSummary & { labels: string[] | null; projectSta
   milestone: IssueMilestone | null;
   /** Open blockers read with the list itself (Jira); absent when a `blockers` reader fills them in, or none does. */
   blockedBy?: Blocker[] | null;
-  /** The priority read with the list itself; absent when the `pullRequests` reader fills it in (GitHub issues lists), or none does. */
+  /**
+   * The priority read with the list itself; absent when the `pullRequests` reader fills it in (GitHub issues lists,
+   * which then fills `projectStatus` too), or none does.
+   */
   priority?: IssuePriority | null };
 
 /** An issue's priority, with the same meaning as `__app-issue --details`. */
 export interface IssuePriority { name: string }
 
-/** Priorities by issue URL; null for an issue with none, or whose priority could not be read. */
-export type PriorityLinks = Map<string, IssuePriority | null>;
+/** The Status and Priority of an issue's item on a GitHub project; each null when it has none or it could not be read. */
+export interface ProjectFields { projectStatus: string | null; priority: IssuePriority | null }
+
+/** Project fields by issue URL; absent for an issue the link query did not read them for. */
+export type ProjectFieldLinks = Map<string, ProjectFields>;
 
 /** A priority from its name; null when the name is missing, not text, or blank. */
 export function priorityNamed(name: unknown): IssuePriority | null {
@@ -131,10 +137,10 @@ export interface IssueList {
    * Reads the open pull requests the tracker links to these issues into `links`
    * as each answer arrives, so a read cut short keeps what it found. Absent when
    * the tracker has no reader. GitHub reads each issue's open blockers in the
-   * same query, into `blockers`, and with `[github].project` the priority of
-   * each issue whose list did not carry one, into `priorities`.
+   * same query, into `blockers`, and with `[github].project` the Status and
+   * Priority of each issue whose list did not carry them, into `fields`.
    */
-  pullRequests?: (issues: readonly IssueSummary[], links: PullRequestLinks, blockers: BlockerLinks, priorities: PriorityLinks) => Promise<void>;
+  pullRequests?: (issues: readonly IssueSummary[], links: PullRequestLinks, blockers: BlockerLinks, fields: ProjectFieldLinks) => Promise<void>;
   /**
    * Reads each issue's open blockers into `links` as each answer arrives, in a
    * request of its own. Absent when the tracker reads them with the list, or
