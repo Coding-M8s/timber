@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { APP_HANDOFF_VARIABLE, folderProblem } from "./app-handoff";
 import { safeDiagnostic, safeDisplay } from "./display";
+import { windowsPrivacyProblem } from "./platform/windows-acl";
 import type { CommandContext, CrewRequest } from "./services";
 
 /**
@@ -146,6 +147,24 @@ async function readRecord<T>(path: string, schema: z.ZodType<T>, limit = RECORD_
   }
 }
 
+/**
+ * Why another Windows account may be able to use the folder, or null. Windows has no user ids or
+ * modes for `folderProblem` to check. The handoff folder is not held to this: the app makes it in
+ * the temporary folder, where other accounts, such as an agent's sandbox users, can have access.
+ */
+async function windowsFolderProblem(directory: string): Promise<string | null> {
+  let reason: string;
+  try {
+    const problem = await windowsPrivacyProblem(directory);
+    if (problem === null) return null;
+    reason = problem === "Unexpected owner" ? "it has another owner"
+      : problem === "Nonprivate ACL" ? "another account has access to it" : "its access list has an entry Timber cannot check";
+  } catch {
+    reason = "its owner and access list could not be read";
+  }
+  return `is not a private folder of this user: ${reason}. On Windows it must be owned by you, with access only for you, SYSTEM and Administrators`;
+}
+
 /** The app's folder for this session, or why there is no app to talk to. */
 async function appFolder(env: CrewDependencies["env"], uid: number | undefined): Promise<string> {
   const directory = env[APP_CREW_VARIABLE];
@@ -163,7 +182,8 @@ async function appFolder(env: CrewDependencies["env"], uid: number | undefined):
     if (errorCode(error) === "ENOENT") throw noApp(APP_GONE);
     throw folderError(directory, error);
   }
-  const problem = await folderProblem(directory, uid);
+  const problem = await folderProblem(directory, uid)
+    ?? (process.platform === "win32" ? await windowsFolderProblem(directory) : null);
   if (problem !== null) throw fail(`${APP_CREW_VARIABLE} ${problem}.`);
   return directory;
 }
