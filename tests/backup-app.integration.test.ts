@@ -230,7 +230,7 @@ test.each([
   ["a backup directory substituted by a link", async (primary: string, id: string, digest: string, _target: string, directory: string) => {
     const moved = join(directory, "moved backup");
     await fs.rename(join(root(primary), id), moved);
-    await fs.symlink(moved, join(root(primary), id));
+    await fs.symlink(moved, join(root(primary), id), "junction");
     return digest;
   }, "it is not usable"],
 ] as const)("__app-backup delete refuses %s and leaves everything untouched", async (_name, change, reason) => {

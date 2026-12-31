@@ -255,7 +255,7 @@ test("a symlink substituted for the backup directory after selection deletes not
     let target: string[] = [];
     const { ask } = prompt([async () => {
       await fs.rename(join(root(primary), id), moved);
-      await fs.symlink(moved, join(root(primary), id));
+      await fs.symlink(moved, join(root(primary), id), "junction");
       target = (await fs.readdir(moved)).sort();
       return "y";
     }]);

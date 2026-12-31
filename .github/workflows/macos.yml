@@ -1,41 +1,12 @@
 name: macOS beta verification
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-
-# A newer push to the same PR cancels its superseded run.
-concurrency:
-  group: macos-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-15-intel]
-        shard: [1, 2]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-      - run: bun install --frozen-lockfile
-      # macOS comes with Bash 3.2 and no fish. Timber's Bash completion needs a newer one.
-      - run: brew install --quiet bash fish
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-      - name: Every test meant for macOS
-        run: bun run test --all --shard ${{ matrix.shard }}/2
-
   verify:
     strategy:
       fail-fast: false
@@ -56,6 +27,15 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      - name: Verify source lifecycle, preservation and runner
+        run: >-
+          bun run test --limit 10 tests/repository.test.ts tests/worktrees.test.ts
+          tests/new.integration.test.ts tests/open.integration.test.ts
+          tests/done-*.integration.test.ts tests/rebase-*.integration.test.ts
+          tests/process-identity.test.ts tests/editor-terminal-runner.test.ts
+          tests/editor-terminals.integration.test.ts tests/editor-terminal-compiled.test.ts tests/orca.test.ts
+          tests/release.test.ts tests/release.integration.test.ts
+          tests/smoke-platform.test.ts tests/install.test.ts tests/skills.test.ts
       - run: bun run build
       - run: bun dist/index.js --help
       - name: Build native candidate

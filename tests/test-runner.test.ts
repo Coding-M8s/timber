@@ -47,8 +47,8 @@ test("a name that finds nothing is an error and never widens the run", () => {
   for (const name of ["", " ", ".", "tests", "tests/nope.test.ts", "tests/helpers/git.ts"]) {
     expect(() => namedFiles([name], files, "linux")).toThrow("No test file matches");
   }
-  expect(namedFiles(["tests\\columns.test.ts", "./tests/columns.test.ts"], files, "win32")).toEqual(["tests/columns.test.ts"]);
-  expect(namedFiles(["tests/done-*.integration.test.ts"], files, "linux").length).toBeGreaterThan(3);
+  expect(namedFiles(["tests\\columns.test.ts", "./tests/columns.test.ts"], files, "win32").files).toEqual(["tests/columns.test.ts"]);
+  expect(namedFiles(["tests/done-*.integration.test.ts"], files, "linux").files.length).toBeGreaterThan(3);
 });
 
 test("a file meant for another OS is left out, and naming it says why", () => {
@@ -58,7 +58,7 @@ test("a file meant for another OS is left out, and naming it says why", () => {
       expect(filesForOs(files, system).includes(file)).toBe(os.includes(system));
       if (os.includes(system)) continue;
       expect(skipReason(file, system)).toBe(reason);
-      expect(() => namedFiles([file], files, system)).toThrow(reason);
+      expect(namedFiles([file], files, system)).toEqual({ files: [], skipped: [file] });
     }
   }
 });

@@ -27,7 +27,7 @@ posixTest("terminal")("real setup saves a pasted token outside Git without echoi
 });
 
 for (const [input, length] of [["SYNTHETIC_TOKEN\r", 15]] as const) {
-  test(`real secret prompt hides paste and restores terminal (result length ${length}, input ${input.at(-1)?.charCodeAt(0)})`, async () => {
+  posixTest("terminal")(`real secret prompt hides paste and restores terminal (result length ${length}, input ${input.at(-1)?.charCodeAt(0)})`, async () => {
     const fixture = fileURLToPath(new URL("./fixtures/setup-secret-parent.ts", import.meta.url));
     let output = ""; let sent = false;
     const child = Bun.spawn([process.execPath, "--no-env-file", fixture], { timeout: 30_000, env: { ...process.env },
@@ -241,7 +241,7 @@ for (const input of ["\u0003", "\u0004"]) {
 }
 
 for (const global of [false, true]) {
-  test(`real Linear setup hides a pasted key and saves it privately (global=${global})`, async () => {
+  posixTest("terminal")(`real Linear setup hides a pasted key and saves it privately (global=${global})`, async () => {
     await withRepository(async (primary, directory) => {
       // Default tracker (4), Linear (2), then replace personal key (2).
       const result = await terminal(primary, directory, global ? ["--global"] : [],

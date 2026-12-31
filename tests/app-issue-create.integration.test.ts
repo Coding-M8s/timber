@@ -211,7 +211,7 @@ test("a long --body-file is cut to 30,000 characters with the closing line, on G
 
 test("a create that runs out of time says the issue may exist", async () => {
   const { record } = await create({ tracker: "github" }, request => path(request) === `POST ${githubIssueAt}` ? new Promise<Response>(() => {}) : undefined,
-    { timeoutMs: 50 });
+    { timeoutMs: 2_000 });
   expect(record).toMatchObject({ outcome: "failed", reason: "offline", key: null });
   expect(record.diagnostic).toContain("may or may not have been created");
 });

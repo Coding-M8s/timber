@@ -50,7 +50,12 @@ Write tests that work on Windows where you can:
 - Use the `git()` helper, which returns paths in the system's own form (Git prints
   `C:/dir`, Timber `C:\dir`).
 - A fake `git` that is a `#!/bin/sh` script cannot start on Windows.
-- Windows allows no newline, tab or other control character in a file name.
+- Windows allows no newline, tab or other control character in a file name:
+  `portableName()` replaces them there.
+- Use `quoted()` for a path in a printed command, `expectPrivate()` instead of
+  comparing mode bits, and `makePrivate()` for private storage that a test writes itself.
+- Link to a folder with `symlink(target, path, "junction")`. Windows allows a link to a
+  file only for administrators and in developer mode.
 
 ## How a run works
 
@@ -118,9 +123,9 @@ are recorded with their results.
 
 ## CI
 
-Every pull request runs all tests meant for Linux, Windows, and macOS, so a failure on
-an OS you do not have shows there. Linux and Windows split them into parts that run
-side by side, and also check types and the build. The slower standalone `.exe`
+Every pull request runs all tests meant for Linux and Windows, so a failure on the
+other one shows there. Both split them into parts that run side by side, and also check
+types and the build. Selected macOS tests run on demand and for releases. The slower standalone `.exe`
 acceptance runs on `main`, on demand, and for releases.
 
 When a change affects an OS you cannot test, open the pull request as a draft, record

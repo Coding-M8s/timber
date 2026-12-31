@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { git, withRepository } from "./helpers/git";
 import { absent, commit, saveBase } from "./helpers/done";
 import { previewCleanup, applyCleanup } from "../src/machine-done";
+import { posixRows } from "./helpers/platform";
 
 const io = { stdout: (_text: string) => {}, stderr: (_text: string) => {} };
 async function setup(primary: string, directory: string) {
@@ -118,7 +119,7 @@ test.each(["files", "base selection"])("apply refuses changed %s after preview w
     expect(await git(primary, "worktree", "list", "--porcelain")).toContain(path);
   });
 });
-test.each(["worktree root", "settings"])("apply refuses a %s replaced by a hook after refreshing the remote base", async change => {
+test.each([...posixRows("openFolder", ["worktree root"]), "settings"])("apply refuses a %s replaced by a hook after refreshing the remote base", async change => {
   await withRepository(async (primary, directory) => {
     const { path, advance, tracked } = await remoteBase(primary, directory, "saved");
     const config = join(primary, ".timber.toml");

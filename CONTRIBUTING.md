@@ -91,7 +91,7 @@ that most often matter in review:
   they printed. Do not claim a platform works unless you tested it.
 - Run `bun run typecheck` and `bun run test` before you push. The second runs only
   the tests close to your change that are meant for your OS; CI runs the rest on
-  Linux, macOS, and Windows. See [running tests](docs/testing.md).
+  Linux and Windows. See [running tests](docs/testing.md).
 - If your change affects an OS you cannot test, open the pull request as a draft.
   Record in it what is still to be checked or changed on which OS, and mark it
   ready only once that is done.

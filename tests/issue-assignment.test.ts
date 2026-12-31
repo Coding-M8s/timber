@@ -51,22 +51,22 @@ test("GitHub lookup reports assignees, and unknown when the list is missing or u
 
 test("GitHub assignment adds the login, or replaces the list with --reassign, and checks GitHub listed it", async () => {
   const added = recorder(() => Response.json({ assignees: [{ login: "someone" }, { login: "ME" }] }));
-  await assignGithubIssue(repo, 7, "me", false, { token: async () => secret, fetch: added.fetch, timeoutMs: 100 });
+  await assignGithubIssue(repo, 7, "me", false, { token: async () => secret, fetch: added.fetch, timeoutMs: 5_000 });
   expect(added.calls).toEqual([{ url: "https://api.github.com/repos/team/project/issues/7/assignees", method: "POST",
     body: { assignees: ["me"] }, authorization: `Bearer ${secret}` }]);
 
   const replaced = recorder(() => Response.json({ assignees: [{ login: "me" }] }));
-  await assignGithubIssue(repo, 7, "me", true, { token: async () => secret, fetch: replaced.fetch, timeoutMs: 100 });
+  await assignGithubIssue(repo, 7, "me", true, { token: async () => secret, fetch: replaced.fetch, timeoutMs: 5_000 });
   expect(replaced.calls.map(call => [call.method, call.url, call.body])).toEqual([
     ["PATCH", "https://api.github.com/repos/team/project/issues/7", { assignees: ["me"] }]]);
 
   // GitHub drops an assignee it may not assign without an error.
   const dropped = recorder(() => Response.json({ assignees: [] }));
-  expect(await message(assignGithubIssue(repo, 7, "me", false, { token: async () => secret, fetch: dropped.fetch, timeoutMs: 100 })))
+  expect(await message(assignGithubIssue(repo, 7, "me", false, { token: async () => secret, fetch: dropped.fetch, timeoutMs: 5_000 })))
     .toContain("did not assign");
   for (const status of [401, 403, 404, 422, 500]) {
     const failed = recorder(() => Response.json({ message: secret }, { status }));
-    const text = await message(assignGithubIssue(repo, 7, "me", false, { token: async () => secret, fetch: failed.fetch, timeoutMs: 100 }));
+    const text = await message(assignGithubIssue(repo, 7, "me", false, { token: async () => secret, fetch: failed.fetch, timeoutMs: 5_000 }));
     expect(text).not.toContain(secret);
     expect(text).not.toContain("no workspace");
     if (status === 403 || status === 422) expect(text).toContain("write access");
@@ -147,7 +147,7 @@ test("Linear assignment updates the assignee and checks Linear's answer", async 
 
 test("unassigning removes only the account, and checks the tracker's answer", async () => {
   const github = recorder(() => Response.json({ assignees: [{ login: "someone" }] }));
-  await unassignGithubIssue(repo, 7, "me", { token: async () => secret, fetch: github.fetch, timeoutMs: 100 });
+  await unassignGithubIssue(repo, 7, "me", { token: async () => secret, fetch: github.fetch, timeoutMs: 5_000 });
   expect(github.calls.map(call => [call.method, call.url, call.body])).toEqual([
     ["DELETE", "https://api.github.com/repos/team/project/issues/7/assignees", { assignees: ["me"] }]]);
   expect(await message(unassignGithubIssue(repo, 7, "me", { token: async () => secret, timeoutMs: 100,

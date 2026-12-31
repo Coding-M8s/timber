@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { parseArgs } from "node:util";
-import { filesForOs, namedFiles, relatedFiles, repositoryRoot as root } from "./test-selection";
+import { filesForOs, namedFiles, relatedFiles, repositoryRoot as root, skipReason } from "./test-selection";
 
 const usage = `Usage: bun run test [options] [test files]
 
@@ -91,7 +91,11 @@ async function main(): Promise<number> {
   for (const path of paths(git("ls-files", "--deleted", "-z"))) tracked.delete(path);
   let files: string[];
   if (values.all) files = filesForOs(tracked, process.platform);
-  else if (positionals.length > 0) files = namedFiles(positionals, tracked, process.platform);
+  else if (positionals.length > 0) {
+    const named = namedFiles(positionals, tracked, process.platform);
+    files = named.files;
+    for (const file of named.skipped) console.log(`${file} does not run on ${process.platform}: ${skipReason(file, process.platform)}.`);
+  }
   else {
     const base = values.base ?? "origin/main";
     const selection = relatedFiles(root, changedFiles(base), tracked, process.platform);
