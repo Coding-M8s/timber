@@ -92,5 +92,5 @@ fresh per call. Use these at command boundaries and temporary real repositories
 from [helpers/git.ts](../tests/helpers/git.ts) for Git mutations. Failure tests
 must assert files and refs remain intact.
 
-Run `bun run typecheck`, `bun test`, and `bun run build` after shared changes.
+Run `bun run typecheck`, `bun run test`, and `bun run build` after shared changes.
 Release checks are in [releases.md](releases.md).
