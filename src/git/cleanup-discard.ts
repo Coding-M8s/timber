@@ -45,9 +45,25 @@ export async function discardFingerprint(tree: Worktree, discardIgnored: boolean
       const run = (args: string[]) => execa(gitCommand(), [...longPathArgs, ...args],
         { cwd, stdin: "ignore", env: { GIT_OPTIONAL_LOCKS: "0" }, timeout: 10_000 });
       field(cwd);
+      // These only read, so they run together; results are judged and hashed in this order.
+      // All are awaited so none is still running in the worktree when this returns.
+      const [statusRead, ignoredRead, entriesRead, ...diffReads] = await Promise.allSettled([
+        run(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]),
+        discardIgnored ? Promise.resolve(null) : run(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]),
+        // Preserve staged contents, modes, conflict stages and index flags, while
+        // allowing Git to refresh stat caches without changing discard permission.
+        run(["ls-files", "--stage", "-v", "-z"]),
+        ...[false, true].map(cached => run([
+          "diff", "--no-ext-diff", "--no-textconv", "--binary", "--ignore-submodules=none", ...(cached ? ["--cached"] : []), "--",
+        ])),
+      ]);
+      const read = <T>(result: PromiseSettledResult<T>): T => {
+        if (result.status === "rejected") throw result.reason;
+        return result.value;
+      };
       // Ignored runtime files are disposable by default. Their path inventory
       // must not turn a successful teardown hook into a changed-state refusal.
-      const status = (await run(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"])).stdout;
+      const status = read(statusRead).stdout;
       field(status);
       const paths = new Set<string>();
       const records = status.split("\0");
@@ -58,18 +74,12 @@ export async function discardFingerprint(tree: Worktree, discardIgnored: boolean
         paths.add(record.slice(3));
         if (code.includes("R") || code.includes("C")) index++;
       }
-      if (!discardIgnored && (await run(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])).stdout) {
+      if (read(ignoredRead)?.stdout) {
         throw new IgnoredContent("Cannot clean up because --keep-ignored preserves ignored files, including files inside submodules.");
       }
-      // Preserve staged contents, modes, conflict stages and index flags, while
-      // allowing Git to refresh stat caches without changing discard permission.
-      const entries = (await run(["ls-files", "--stage", "-v", "-z"])).stdout;
+      const entries = read(entriesRead).stdout;
       field(entries);
-      for (const cached of [false, true]) {
-        field((await run([
-          "diff", "--no-ext-diff", "--no-textconv", "--binary", "--ignore-submodules=none", ...(cached ? ["--cached"] : []), "--",
-        ])).stdout);
-      }
+      for (const diff of diffReads) field(read(diff).stdout);
       const modules = new Set(entries.split("\0").filter(entry => entry.slice(2).startsWith("160000 "))
         .map(entry => entry.slice(entry.indexOf("\t") + 1)));
       for (const path of [...modules].sort()) {

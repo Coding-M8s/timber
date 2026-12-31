@@ -7,6 +7,18 @@ network shares, and case-sensitive Windows directories are outside this scope.
 Windows support is provisional: release builds pass automated Windows checks, but
 clean-machine and interactive testing is still in progress.
 
+## Git
+
+Git for Windows puts `Git\cmd\git.exe` on `PATH`, a wrapper that starts the real
+`git.exe` under `Git\ucrt64` or, in older versions, `Git\mingw64`. Timber starts
+the real one, which saves a process on every Git call. The real one sets `HOME`,
+`PLINK_PROTOCOL` and Git's own folders on `PATH` itself, as the wrapper does, so
+hooks, SSH and credential helpers are found. Two differences: `%HOME%\bin` comes
+before Git's folders on `PATH` instead of after them, so for example an
+`ssh.exe` there is used first, and the `MSYS=` line of `etc\git-bash.config` is
+not read. Timber keeps the wrapper when `MSYSTEM` is set, and uses any other
+layout's `git.exe` as `PATH` gives it.
+
 ## Install
 
 Install [Git for Windows](https://git-scm.com/download/win) first. Then paste this

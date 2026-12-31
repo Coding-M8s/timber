@@ -14,6 +14,7 @@ export async function approvalBase(
 ): Promise<ValidatedBase | null> {
   if (!approved || !current?.ref.startsWith("refs/remotes/") ||
       approved.ref !== current.ref || approved.source !== current.source) return current;
+  if (approved.commit === current.commit) return approved;
   const result = await execa(gitCommand(), ["merge-base", "--is-ancestor", approved.commit, current.commit], {
     cwd: repository.primaryWorktreeRoot, reject: false, stdin: "ignore", timeout: 10_000, env: { GIT_OPTIONAL_LOCKS: "0" },
   });
@@ -42,8 +43,9 @@ export async function refreshCleanupBase(
   });
   const failure = `Could not refresh the selected remote cleanup base. Check branch existence, authentication and network access, then retry. No cached fallback was used; ${retained}.`;
   try {
-    const checked = await run(["check-ref-format", remoteRef]);
-    const symbolic = await run(["symbolic-ref", "--quiet", base.ref]);
+    const [checked, symbolic] = await Promise.all([
+      run(["check-ref-format", remoteRef]), run(["symbolic-ref", "--quiet", base.ref]),
+    ]);
     if (checked.exitCode !== 0 || symbolic.exitCode !== 1) throw new Error("Invalid or symbolic base ref.");
     const advertised = await run(["ls-remote", "--exit-code", "--refs", "--", remote.name, remoteRef]);
     if (advertised.exitCode === 2 && advertised.stdout === "") throw new RemoteBaseGone(failure);

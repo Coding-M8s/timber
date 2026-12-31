@@ -9,7 +9,9 @@ import type { CommandIO } from "../services";
 import { resolveBase } from "./branches";
 import { refreshCleanupBase, RemoteBaseGone } from "./cleanup-base";
 import { hasIntegratedContent, integratedBase } from "./cleanup-integration";
-import { readCleanupEvidence, readCleanupPublication, readCleanupTarget } from "./cleanup-evidence";
+import {
+  addCleanupPublication, readCleanupEvidence, readCleanupPublication, readCleanupTarget, type CleanupEvidence,
+} from "./cleanup-evidence";
 import { discoverRepository } from "./repository";
 import { listWorktreeInventory } from "./worktrees";
 import { gitCommand, longPathArgs } from "../platform/git-command";
@@ -136,10 +138,11 @@ async function deletePreservedBranch(
   beforeDelete?: () => Promise<void>,
 ): Promise<void> {
   const branchName = branchRef.slice("refs/heads/".length);
-  const symbolic = await runGit(repository, ["symbolic-ref", "--quiet", branchRef]);
+  const [symbolic, currentOid] = await Promise.all([
+    runGit(repository, ["symbolic-ref", "--quiet", branchRef]), branchObjectId(repository, branchRef),
+  ]);
   if (symbolic.exitCode === 0) throw new Error(`Local branch ${branchName} is not a direct ref.`);
   if (symbolic.exitCode !== 1) throw new Error(`Could not verify local branch ${branchName}.`);
-  const currentOid = await branchObjectId(repository, branchRef);
   if (currentOid !== expectedOid) throw new Error(`Local branch ${branchName} changed after worktree removal.`);
 
   let base: ValidatedBase | null = null;
@@ -223,44 +226,82 @@ export async function inspectCleanup(
   return (await readCleanupEvidence(repository, worktree, config)).inspection;
 }
 
-/** Remove a linked worktree using current preservation evidence or scoped discard authorization. */
-export async function cleanupWorktree(
-  repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig, options: CleanupOptions,
-  io: CommandIO = { stdout: text => { process.stdout.write(text); }, stderr: text => { process.stderr.write(text); } },
-  confirmDiscard?: ConfirmCleanupDiscard,
-  validateApproval?: () => Promise<void>,
-  policy: CleanupPolicy = {},
-): Promise<CleanupResult> {
-  let primaryRepository: RepositoryContext;
+/** A confirmation bound to a snapshot of the target, given in place of a terminal prompt. */
+export interface CleanupApproval {
+  /** Local evidence the caller has just read from the repository it passes in. */
+  evidence: CleanupEvidence;
+  /** Reads everything again, refuses unless it still matches what was approved, and returns it. */
+  check(): Promise<CleanupEvidence>;
+}
+
+async function verifiedPrimary(repository: RepositoryContext): Promise<RepositoryContext> {
+  let primary: RepositoryContext;
   try {
-    primaryRepository = await discoverRepository(repository.primaryWorktreeRoot);
+    primary = await discoverRepository(repository.primaryWorktreeRoot);
   } catch {
     throw new Error("Cannot verify the primary repository for cleanup; repair it and retry.");
   }
-  if (!samePath(primaryRepository.primaryWorktreeRoot, repository.primaryWorktreeRoot) ||
-      !samePath(primaryRepository.commonGitDir, repository.commonGitDir)) {
+  if (!samePath(primary.primaryWorktreeRoot, repository.primaryWorktreeRoot) ||
+      !samePath(primary.commonGitDir, repository.commonGitDir)) {
     throw new Error("Repository identity changed since selection; rediscover the repository and retry cleanup.");
   }
+  return primary;
+}
+
+/**
+ * Refresh the remote base of evidence just read, replacing a saved base the remote no longer has,
+ * and read the evidence again where the refresh calls for it. `reread` takes that gone base.
+ */
+async function refreshedEvidence(
+  repository: RepositoryContext, options: CleanupOptions, first: CleanupEvidence,
+  reread: (goneBase: string | undefined) => Promise<CleanupEvidence>, approved: boolean,
+): Promise<CleanupEvidence> {
+  let evidence = first;
   let goneBase: string | undefined;
-  const readEvidence = () => readCleanupEvidence(primaryRepository, worktree, config, options.base, goneBase);
-  let evidence = await readEvidence();
   let refreshedBase: ValidatedBase | null;
   try {
-    refreshedBase = await refreshCleanupBase(primaryRepository, evidence.validatedBase);
+    refreshedBase = await refreshCleanupBase(repository, evidence.validatedBase);
   } catch (error) {
     // Only a saved base the remote no longer has is replaced, and only once.
     if (!(error instanceof RemoteBaseGone) || options.base !== undefined || evidence.baseInput === undefined) throw error;
     goneBase = evidence.baseInput;
-    evidence = await readEvidence();
-    refreshedBase = await refreshCleanupBase(primaryRepository, evidence.validatedBase);
+    evidence = await reread(goneBase);
+    refreshedBase = await refreshCleanupBase(repository, evidence.validatedBase);
   }
+  // A refreshed remote base is read again. With an approval, only one that moved needs it:
+  // the check before removal repeats every local read.
+  const unchanged = approved ? refreshedBase?.commit === evidence.validatedBase?.commit : refreshedBase === evidence.validatedBase;
+  if (unchanged) return evidence;
   const selectedBaseInput = evidence.baseInput;
-  if (refreshedBase !== evidence.validatedBase) {
-    evidence = await readEvidence();
-    if (evidence.baseInput !== selectedBaseInput || evidence.validatedBase?.ref !== refreshedBase?.ref || evidence.validatedBase?.commit !== refreshedBase?.commit) {
-      throw new Error("Selected cleanup base changed during refresh; the worktree and branch are retained. Retry cleanup.");
-    }
+  evidence = await reread(goneBase);
+  if (evidence.baseInput !== selectedBaseInput || evidence.validatedBase?.ref !== refreshedBase?.ref || evidence.validatedBase?.commit !== refreshedBase?.commit) {
+    throw new Error("Selected cleanup base changed during refresh; the worktree and branch are retained. Retry cleanup.");
   }
+  return evidence;
+}
+
+/**
+ * Remove a linked worktree using current preservation evidence or scoped discard authorization.
+ * docs/cleanup-checks.md lists what an approval's check replaces; keep it in step.
+ */
+export async function cleanupWorktree(
+  repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig, options: CleanupOptions,
+  io: CommandIO = { stdout: text => { process.stdout.write(text); }, stderr: text => { process.stderr.write(text); } },
+  confirmDiscard?: ConfirmCleanupDiscard,
+  approval?: CleanupApproval,
+  policy: CleanupPolicy = {},
+): Promise<CleanupResult> {
+  // An approval's caller discovered this repository just now; from the primary worktree, that is enough.
+  const primaryRepository = approval && samePath(repository.currentWorktreeRoot, repository.primaryWorktreeRoot)
+    ? repository : await verifiedPrimary(repository);
+  let goneBase: string | undefined;
+  const readTarget = () => readCleanupTarget(primaryRepository, worktree, config, options.base, goneBase);
+  // With an approval, live publication is added once the base is settled.
+  const readEvidence = () => approval ? readTarget()
+    : readCleanupEvidence(primaryRepository, worktree, config, options.base, goneBase);
+  let evidence = await refreshedEvidence(primaryRepository, options, approval?.evidence ?? await readEvidence(),
+    base => { goneBase = base; return readEvidence(); }, approval !== undefined);
+  if (approval) evidence = await addCleanupPublication(primaryRepository, evidence, config);
   if (!options.keepBranch && evidence.branchRef !== null && evidence.branchRef === evidence.validatedBase?.ref) {
     throw new Error("The cleanup target branch is the validated base and cannot be deleted by cleanup.");
   }
@@ -270,23 +311,40 @@ export async function cleanupWorktree(
   const upstreamDeleted = !policy.confirmEveryDiscard && evidence.inspection.publication.kind === "upstream-deleted";
   let discard = upstreamDeleted;
   // Capture before the prompt so an answer cannot authorize newly edited content.
+  // An approval's snapshot already binds the file contents.
   let fingerprint: string | null = null;
   const initialFailure = refusal(evidence.inspection, primaryRepository.remotes);
-  if (discard || (initialFailure && confirmDiscard)) fingerprint = await discardFingerprint(evidence.inspection.worktree, options.discardIgnored);
+  if (!approval && (discard || (initialFailure && confirmDiscard))) fingerprint = await discardFingerprint(evidence.inspection.worktree, options.discardIgnored);
   if (!discard && initialFailure) {
-    if (!confirmDiscard) throw new Error(`${initialFailure} Rerun in an interactive terminal to choose whether to delete anyway.`);
-    if (!await confirmDiscard(initialFailure)) throw new CleanupCancelled();
+    if (!approval) {
+      if (!confirmDiscard) throw new Error(`${initialFailure} Rerun in an interactive terminal to choose whether to delete anyway.`);
+      if (!await confirmDiscard(initialFailure)) throw new CleanupCancelled();
+    }
     discard = true;
   }
   if (upstreamDeleted) io.stdout("The configured upstream branch no longer exists; removing the worktree and discarding local changes.\n");
 
   const hasDeletionHooks = (config.hooks?.preDelete?.length ?? 0) > 0;
-  if (hasDeletionHooks) await runPreDelete(primaryRepository, evidence.inspection.worktree, config, options, io);
+  if (hasDeletionHooks) {
+    // Hooks must not run on a target that no longer matches the approval.
+    await approval?.check();
+    await runPreDelete(primaryRepository, evidence.inspection.worktree, config, options, io);
+  }
+
+  const recheckPublication = async () => upstreamDeleted || (!discard && integratedBase(evidence.inspection) === null)
+    ? readCleanupPublication(primaryRepository, evidence.branchRef, evidence.headCommit, hasDeletionHooks || upstreamDeleted)
+    : null;
 
   // Re-read local status, identity, refs, and the validated base first. When removal
   // depends on live publication rather than proven integration, recheck publication after
   // those local reads and immediately before crossing Git's remove boundary.
-  const finalEvidence = await readCleanupTarget(primaryRepository, worktree, config, options.base, goneBase);
+  // An approval's check is the last read before removal, so publication is read ahead of it and
+  // judged after the comparisons, which name a changed target more precisely. A replaced base
+  // is not what the approved preview resolves, so it is also read separately.
+  const earlyPublication = approval ? await recheckPublication() : null;
+  const separate = !approval || goneBase !== undefined ? await readTarget() : null;
+  const approved = await approval?.check();
+  const finalEvidence = (separate ?? approved)!;
   if (finalEvidence.branchRef !== evidence.branchRef || finalEvidence.headCommit !== evidence.headCommit) {
     throw new Error("Worktree branch or commit changed after cleanup inspection; refresh the selection and retry.");
   }
@@ -301,10 +359,8 @@ export async function cleanupWorktree(
   }
 
   let currentPublication = evidence.inspection.publication;
-  if (upstreamDeleted || (!discard && integratedBase(finalEvidence.inspection) === null)) {
-    const publication = await readCleanupPublication(
-      primaryRepository, finalEvidence.branchRef, finalEvidence.headCommit, hasDeletionHooks || upstreamDeleted,
-    );
+  const publication = approval ? earlyPublication : await recheckPublication();
+  if (publication) {
     currentPublication = publication.state;
     if (upstreamDeleted && (currentPublication.kind !== "upstream-deleted" ||
         evidence.inspection.publication.kind !== "upstream-deleted" ||
@@ -333,8 +389,6 @@ export async function cleanupWorktree(
   if (fingerprint !== null && await discardFingerprint(finalInspection.worktree, options.discardIgnored) !== fingerprint) {
     throw new Error("Local file state changed after discard inspection; worktree and branch retained. Retry cleanup.");
   }
-
-  await validateApproval?.();
 
   const path = finalInspection.worktree.path;
   const branchName = evidence.branchRef?.slice("refs/heads/".length) ?? null;

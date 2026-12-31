@@ -1,4 +1,5 @@
 import type { WorktreeReadPhase } from "./git/worktree-read-phase";
+import type { CleanupApproval } from "./git/cleanup";
 import type { AppHandoff } from "./app-handoff";
 import type { MachineReporter } from "./machine";
 import type { ArenaNewOptions, ArenaResumeOptions, ArenaPickOptions } from "./arena/types";
@@ -127,7 +128,7 @@ export interface CommandServices {
    * Keep options and hard identity/operation failures remain enforced.
    */
   cleanupWorktree(repository: RepositoryContext, worktree: Worktree, config: RepositoryConfig, options: CleanupOptions,
-    io?: CommandIO, confirmDiscard?: ConfirmCleanupDiscard, validateApproval?: () => Promise<void>, policy?: CleanupPolicy): Promise<CleanupResult>;
+    io?: CommandIO, confirmDiscard?: ConfirmCleanupDiscard, approval?: CleanupApproval, policy?: CleanupPolicy): Promise<CleanupResult>;
   /** Executable + args, no shell; null config or disabled means skipped. */
   launchEditor(worktree: Worktree, config: RepositoryConfig, disabled: boolean): Promise<EditorResult>;
   /** Sequential trusted POSIX hooks; rejection retains workspace and blocks launch. */
