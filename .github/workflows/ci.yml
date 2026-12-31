@@ -10,7 +10,7 @@ permissions:
 jobs:
   # The suite is bound by Git and CLI subprocesses, so it splits across runners.
   # tests/timings.json balances the shards by measured file duration; refresh it with
-  # `bun test --parallel --timings tests/timings.json --update-timings` when files move.
+  # `bun run test --all --update-timings` on Linux when files move.
   test:
     name: test (${{ matrix.shard }}/3)
     strategy:
@@ -29,7 +29,7 @@ jobs:
       - name: Install the shells the completion tests start
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zsh fish
       - run: bun install --frozen-lockfile
-      - run: bun run test --shard=${{ matrix.shard }}/3
+      - run: bun run test --all --shard ${{ matrix.shard }}/3
 
   build:
     runs-on: ubuntu-24.04
@@ -53,7 +53,7 @@ jobs:
         run: |
           VERSION="$(bun --no-env-file -p 'require("./package.json").version')"
           TIMBER_COMPLETION_EXECUTABLE="$PWD/dist/release/timber-v$VERSION-linux-x64" \
-            bun test tests/completion-bash.test.ts
+            bun run test tests/completion-bash.test.ts
       - name: Verify standalone checksums
         run: cd dist/release && sha256sum -c SHA256SUMS
       - run: docker build -f tests/release/Dockerfile -t timber-release-smoke .

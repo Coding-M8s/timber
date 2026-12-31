@@ -13,6 +13,7 @@ Without files, runs the tests closest to your change that are meant for this OS.
   --base <ref>       compare with this commit or branch (default: origin/main)
   --all              every test file for this OS; slow, meant for CI
   --shard <n/total>  one part of --all
+  --update-timings   with --all, record how long each file took
   --serial           one file at a time
   --limit <minutes>  stop the whole run after this long (default: 5, with --all 20)
   --list             print the chosen files and run nothing`;
@@ -39,11 +40,11 @@ function runningFiles(markers: string): string[] {
   return readdirSync(markers).map(name => relative(root, readFileSync(join(markers, name), "utf8")).replaceAll("\\", "/")).sort();
 }
 
-async function run(files: string[], minutes: number, serial: boolean, shard: string | undefined): Promise<number> {
+async function run(files: string[], minutes: number, serial: boolean, extra: string[]): Promise<number> {
   const windows = process.platform === "win32";
   const markers = mkdtempSync(join(tmpdir(), "timber-test-run-"));
   const args = ["test", serial ? "--parallel=1" : "--parallel", `--timeout=${windows ? 120_000 : 30_000}`,
-    "--timings", "tests/timings.json", ...(shard ? [`--shard=${shard}`] : []), ...files.map(file => `./${file}`)];
+    "--timings", "tests/timings.json", ...extra, ...files.map(file => `./${file}`)];
   const child = spawn(process.execPath, args, {
     cwd: root, stdio: "inherit", detached: !windows, env: { ...process.env, TIMBER_TEST_RUN: markers },
   });
@@ -73,7 +74,7 @@ async function main(): Promise<number> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
-      base: { type: "string" }, all: { type: "boolean" }, shard: { type: "string" }, serial: { type: "boolean" },
+      base: { type: "string" }, all: { type: "boolean" }, shard: { type: "string" }, "update-timings": { type: "boolean" }, serial: { type: "boolean" },
       limit: { type: "string" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" },
     },
   });
@@ -81,6 +82,7 @@ async function main(): Promise<number> {
   if (values.all && (positionals.length > 0 || values.base !== undefined)) throw new Error("--all takes no files and no --base.");
   if (positionals.length > 0 && values.base !== undefined) throw new Error("Give either test files or --base, not both.");
   if (values.shard !== undefined && !values.all) throw new Error("--shard needs --all.");
+  if (values["update-timings"] && !values.all) throw new Error("--update-timings needs --all.");
   if (values.shard !== undefined && !/^[1-9]\d*\/[1-9]\d*$/u.test(values.shard)) throw new Error("--shard looks like 1/3.");
   const minutes = Number(values.limit ?? (values.all ? 20 : 5));
   if (!(minutes > 0 && minutes <= 600)) throw new Error("--limit is a number of minutes, up to 600.");
@@ -101,7 +103,9 @@ async function main(): Promise<number> {
   if (files.length === 0) throw new Error("No test file to run.");
   if (values.list) { console.log(files.join("\n")); return 0; }
   console.log(`Running ${files.length} test file${files.length === 1 ? "" : "s"} for ${process.platform}${values.shard ? `, part ${values.shard}` : ""}, for at most ${minutes} minutes.`);
-  return run(files, minutes, values.serial ?? false, values.shard);
+  return run(files, minutes, values.serial ?? false, [
+    ...(values.shard ? [`--shard=${values.shard}`] : []), ...(values["update-timings"] ? ["--update-timings"] : []),
+  ]);
 }
 
 try { process.exitCode = await main(); }

@@ -3,8 +3,8 @@ name: Windows CI
 # Windows runs once per PR push and after merge to main, docs-only changes
 # included: the main ruleset requires the "windows" check, and a skipped
 # workflow never reports it, which leaves the PR unable to merge.
-# PRs run typecheck and source tests; the slow standalone .exe acceptance runs on
-# main, on demand, and in the release workflow.
+# PRs run every test meant for Windows (tests/platforms.ts) and a build; the slow
+# standalone .exe acceptance runs on main, on demand, and in the release workflow.
 on:
   push:
     branches: [main]
@@ -20,7 +20,27 @@ permissions:
   contents: read
 
 jobs:
-  windows:
+  test:
+    name: windows test (${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - run: bun run test --all --shard ${{ matrix.shard }}/4
+
+  build:
+    name: windows build
     runs-on: windows-2022
     timeout-minutes: 20
     defaults:
@@ -35,8 +55,6 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - name: Native Windows source coverage
-        run: bun test --timeout 120000 tests/platform-windows.test.ts tests/windows.integration.test.ts tests/update-windows.test.ts tests/release.test.ts tests/windows-acl.test.ts tests/windows-records.integration.test.ts tests/app-crew-windows.integration.test.ts tests/git-command.test.ts tests/ref-format.test.ts tests/list-rounds.integration.test.ts tests/skills.test.ts tests/completion-powershell.test.ts tests/shell-init-powershell.test.ts tests/copy-ignored.integration.test.ts tests/merge.integration.test.ts tests/machine-done-checks.integration.test.ts
       - run: bun run build
       - run: bun dist/index.js --help
       - if: github.event_name != 'pull_request'
@@ -54,10 +72,26 @@ jobs:
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $env:TIMBER_COMPLETION_EXECUTABLE = "dist/release/timber-v$version-windows-x64.exe"
-          bun test --timeout 120000 tests/completion-powershell.test.ts tests/shell-init-powershell.test.ts
+          bun run test tests/completion-powershell.test.ts tests/shell-init-powershell.test.ts
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name != 'pull_request'
         with:
           name: windows-candidate-evidence
           path: windows-candidate-smoke.json
           if-no-files-found: error
+
+  # The main ruleset requires a status named "windows"; it passes only when every
+  # shard and the build pass.
+  windows:
+    needs: [test, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every Windows job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            test "$result" = success || { echo "A required Windows job finished with: $result" >&2; exit 1; }
+          done
