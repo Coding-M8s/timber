@@ -7,6 +7,7 @@ import { git } from "./helpers/git";
 import { evolve, harness, snapshot, withWorker, workerConfig } from "./helpers/arena-resume";
 import { readArena, openArenaForResume } from "../src/arena/storage";
 import type { ArenaResumeOptions } from "../src/arena/types";
+import { posixTest } from "./helpers/platform";
 
 for (const tamper of ["branch", "marker", "recreated"]) test(`${tamper} corruption refuses resume without external actions or recreation`, async () => {
   await withWorker(async f => {
@@ -204,7 +205,7 @@ test("failed ready checkpoint retains uncertain editor intent and refuses implic
   });
 });
 
-test("termination during editor handoff keeps lock/intent and blocks replay without changing work", async () => {
+posixTest("signal")("termination during editor handoff keeps lock/intent and blocks replay without changing work", async () => {
   const { execa } = await import("execa"), { fileURLToPath } = await import("node:url");
   const fixture = fileURLToPath(new URL("./fixtures/arena-resume-interrupt.ts", import.meta.url));
   await withWorker(async f => {

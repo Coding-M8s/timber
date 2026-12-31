@@ -12,6 +12,7 @@ import { readBaseAssociation, writeBaseAssociation } from "../src/git/base-metad
 import { readCodeOwners } from "../src/git/code-owners";
 import { discoverRepository } from "../src/git/repository";
 import { listWorktreeInventory, listWorktrees } from "../src/git/worktrees";
+import { posixTest } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const token = "ghp_SECRET_TOKEN_9b1d";
@@ -234,7 +235,7 @@ test("the saved base decides the code owners and the repository; without one onl
   }, false);
 });
 
-test("code owners: file order, symlinks, missing files, renames and deletions, unrelated history", async () => {
+posixTest("symlink")("code owners: file order, symlinks, missing files, renames and deletions, unrelated history", async () => {
   await withRepository(async primary => {
     const base = await git(primary, "rev-parse", "HEAD");
     const repository = await discoverRepository(primary);

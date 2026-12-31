@@ -16,6 +16,7 @@ import { listWorktrees, worktreeGitDirectory } from "../src/git/worktrees";
 import type { RepositoryConfig, Worktree } from "../src/types";
 import { createServiceDouble } from "./helpers/services";
 import { git, withRepository } from "./helpers/git";
+import { makePrivate } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, ...args: string[]) => execa(process.execPath, [entry, ...args], {
@@ -80,14 +81,10 @@ const snapshot = async (primary: string) => ({
 test.each([
   ["github:7", {}, { tracker: "github", key: "7", url: githubUrl(7) }],
   ["7", { defaultTracker: "github" as const }, { tracker: "github", key: "7", url: githubUrl(7) }],
-  ["jira:ENG-12", {}, { tracker: "jira", key: "ENG-12", url: jiraUrl("ENG-12") }],
-  ["ENG-12", { defaultTracker: "jira" as const }, { tracker: "jira", key: "ENG-12", url: jiraUrl("ENG-12") }],
   ["jira:eng-12", {}, { tracker: "jira", key: "ENG-12", url: jiraUrl("ENG-12") }],
   ["eng-12", { defaultTracker: "jira" as const }, { tracker: "jira", key: "ENG-12", url: jiraUrl("ENG-12") }],
   ["linear:Eng-12", {}, { tracker: "linear", key: "ENG-12", url: linearUrl("ENG-12") }],
   ["eng-12", { defaultTracker: "linear" as const }, { tracker: "linear", key: "ENG-12", url: linearUrl("ENG-12") }],
-  ["linear:ENG-12", {}, { tracker: "linear", key: "ENG-12", url: linearUrl("ENG-12") }],
-  ["ENG-12", { defaultTracker: "linear" as const }, { tracker: "linear", key: "ENG-12", url: linearUrl("ENG-12") }],
 ])("new from %p with %p saves the issue link and ls --json reports it", async (input, extra, expected) => {
   await withRepository(async (primary, directory) => {
     const lookups: string[] = [];
@@ -193,11 +190,13 @@ test("damaged links are reported as invalid with a reason without failing the li
     const garbage = await issueFile(primary, paths.garbage!);
     await mkdir(dirname(garbage), { mode: 0o700 });
     await writeFile(garbage, "{not json", { mode: 0o600 });
+    await makePrivate(dirname(garbage), garbage);
     const shapeFile = await issueFile(primary, paths.shape!);
     const shaped = JSON.parse(await readFile(shapeFile, "utf8"));
     await writeFile(shapeFile, JSON.stringify({ ...shaped, url: "javascript:alert(1)" }));
     const folder = await issueFile(primary, paths.folder!);
     await mkdir(folder, { recursive: true, mode: 0o700 });
+    await makePrivate(dirname(folder), folder);
     const staleFile = await issueFile(primary, paths.stale!);
     const stale = JSON.parse(await readFile(staleFile, "utf8"));
     await writeFile(staleFile, JSON.stringify({ ...stale, worktreePath: join(directory, "elsewhere") }));

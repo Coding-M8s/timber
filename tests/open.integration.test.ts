@@ -14,6 +14,7 @@ import { discoverRepository } from "../src/git/repository";
 import { runSetup } from "../src/hooks";
 import type { CommandContext } from "../src/services";
 import { git, withRepository as withGitRepository } from "./helpers/git";
+import { posixTest } from "./helpers/platform";
 
 /** A local main gives open a default base to save, so creation reports no missing-base warning. */
 async function withRepository(run: (primary: string, directory: string) => Promise<void>): Promise<void> {
@@ -538,7 +539,7 @@ test("editor startup failure returns success, retains the worktree, and absolute
   });
 });
 
-test("open safely displays a real control-character worktree path on success, editor failure, and ambiguity", async () => {
+posixTest("fileName")("open safely displays a real control-character worktree path on success, editor failure, and ambiguity", async () => {
   await withRepository(async (primary, directory) => {
     const marker = join(directory, "retry-injection-marker");
     const controlPath = join(directory, `linked-\u001b[2JFAKE\nROW\u007f\u0085\u009b\u2028\u2029 $(touch ${marker}) 'quoted' \\path`);

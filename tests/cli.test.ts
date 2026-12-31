@@ -5,9 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { version } from "../package.json";
+import { runCli } from "../src/cli";
+import { posixTest } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
-const cli = (...args: string[]) => execa(process.execPath, [entry, ...args], {
+/** The parser and its help in this process: no handler, repository or child process is involved. */
+async function cli(...args: string[]) {
+  let stdout = "", stderr = "";
+  const exitCode = await runCli(args, { context: { cwd: tmpdir(), io: {
+    stdout: text => { stdout += text; }, stderr: text => { stderr += text; } } } });
+  return { exitCode, stdout, stderr };
+}
+const spawned = (...args: string[]) => execa(process.execPath, [entry, ...args], {
   reject: false, timeout: 30_000, env: { CI: "true" },
 });
 
@@ -31,7 +40,7 @@ test("help succeeds on stdout and describes all implemented commands", async () 
 });
 
 test("no arguments displays help without waiting for input", async () => {
-  const result = await cli();
+  const result = await spawned();
   expect(result.exitCode).toBe(0);
   expect(result.stdout).toContain("Usage: timber");
   expect(result.stderr).toBe("");
@@ -141,7 +150,14 @@ for (const args of [
   });
 }
 
-test("unhandled command failures render control characters safely", async () => {
+test("the installed entry point reports an invalid command on stderr", async () => {
+  const result = await spawned("unknown");
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("error:");
+});
+
+posixTest("fileName")("unhandled command failures render control characters safely", async () => {
   const directory = await mkdtemp(join(tmpdir(), "timber-cli-"));
   try {
     const cwd = join(directory, "outside \u001b[2J\nrow\u009b");
@@ -165,15 +181,15 @@ test("new help documents explicit provider selectors and the common closed optio
 });
 
 test("skills get prints the shipped guide and refuses an unknown topic", async () => {
-  const guide = await cli("skills", "get", "timber");
+  const guide = await spawned("skills", "get", "timber");
   expect(guide.exitCode).toBe(0);
   expect(guide.stdout).toStartWith("# Timber guide for coding agents");
   expect(guide.stderr).toBe("");
-  const unknown = await cli("skills", "get", "nope");
+  const unknown = await spawned("skills", "get", "nope");
   expect(unknown.exitCode).toBe(1);
   expect(unknown.stdout).toBe("");
   expect(unknown.stderr).toContain("Unknown topic nope. Topics: timber, review.");
-  const review = await cli("skills", "get", "review", "--json");
+  const review = await spawned("skills", "get", "review", "--json");
   expect(review.exitCode).toBe(0);
   expect(JSON.parse(review.stdout)).toMatchObject({ schemaVersion: 1, topic: "review" });
   expect(JSON.parse(review.stdout).markdown).toStartWith("# Timber review guide for coding agents");

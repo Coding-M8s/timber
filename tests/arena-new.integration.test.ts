@@ -22,6 +22,7 @@ import { JiraLookupFailure } from "../src/jira/client";
 import { GithubLookupFailure } from "../src/github/client";
 import type { RepositoryConfig } from "../src/types";
 import type { ArenaServices } from "../src/arena/services";
+import { posixTest } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const config: RepositoryConfig = {
@@ -556,7 +557,7 @@ test("worktree replaced during editor startup never receives an arena agent", as
   });
 });
 
-test("failed atomic manifest publication preserves previous intent and created worktree", async () => {
+posixTest("fileMode")("failed atomic manifest publication preserves previous intent and created worktree", async () => {
   const { chmod } = await import("node:fs/promises");
   const { createArenaNewHandler } = await import("../src/commands/arena-new");
   await fixture(async ({ primary, taskFile, services, context }) => {

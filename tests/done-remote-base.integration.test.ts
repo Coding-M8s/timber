@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
 import { absent, cli, commit, entry, removed, retained, saveBase, snapshot, target, upstream } from "./helpers/done";
+import { posixRows } from "./helpers/platform";
 
 test.each(["saved", "default"])("done refreshes a stale remote base automatically: %s", async selection => {
   await withRepository(async (primary, directory) => {
@@ -65,7 +66,7 @@ test("done retains integrated work when its remote base cannot refresh: explicit
   });
 });
 
-test.each(["deleted", "fetch-fails", "remote-moves", "tracking-moves", "symbolic"])("done preserves local work on remote base refresh failure: %s", async scenario => {
+test.each(["deleted", "symbolic", ...posixRows("shellScript", ["fetch-fails", "remote-moves", "tracking-moves"])])("done preserves local work on remote base refresh failure: %s", async scenario => {
   await withRepository(async (primary, directory) => {
     const path = await target(primary, directory);
     const remote = await upstream(primary, directory, path);

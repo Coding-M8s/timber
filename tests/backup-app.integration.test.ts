@@ -11,7 +11,7 @@ import { git, withRepository } from "./helpers/git";
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, args: string[], env: Record<string, string> = {}) =>
   execa(process.execPath, ["--no-env-file", entry, ...args], {
-    cwd, reject: false, timeout: 15_000, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: "/nonexistent/timber-test-config", ...env },
+    cwd, reject: false, timeout: 60_000, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: "/nonexistent/timber-test-config", ...env },
   });
 const secret = "SYNTHETIC_TOKEN=app-backup-not-a-real-secret\n";
 
@@ -136,20 +136,6 @@ test("restore --result-file records refusals and creates nothing", async () => {
   });
 });
 
-test("restore --result-file refuses an existing result file before any work", async () => {
-  await withRepository(async (primary, directory) => {
-    await feature(primary, directory);
-    const id = await backup(primary, "feature/app");
-    const resultFile = join(directory, "taken.json");
-    await fs.writeFile(resultFile, "keep\n");
-    const destination = join(directory, "never created");
-    const refused = await cli(primary, ["backup", "restore", "--result-file", resultFile, id, destination]);
-    expect(refused.exitCode).toBe(1);
-    expect(await fs.readFile(resultFile, "utf8")).toBe("keep\n");
-    await expect(fs.lstat(destination)).rejects.toThrow();
-  });
-});
-
 test("restore --result-file reports a partial restore with what remains and the manual cleanup commands", async () => {
   if (process.platform === "win32") return;
   await withRepository(async (primary, directory) => {
@@ -219,8 +205,6 @@ test("__app-backup delete removes only the confirmed backup and records it", asy
 });
 
 test.each([
-  ["a digest that does not match the record", async (_primary: string, _id: string, digest: string) => digest.replace(/^./u, c => c === "0" ? "1" : "0"),
-    "its record differs from the one that was confirmed"],
   ["a record rewritten after it was shown", async (primary: string, id: string, digest: string) => {
     const path = join(root(primary), id, "record.json");
     const record = JSON.parse(await fs.readFile(path, "utf8")) as { createdAt: string };

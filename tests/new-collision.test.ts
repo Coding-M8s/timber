@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { decideNewBranchCollision, type NewBranchInspection, type RemoteCollision } from "../src/git/new-collision";
+import { quoted } from "./helpers/platform";
 
 const a = "a".repeat(40);
 const b = "b".repeat(40);
@@ -19,7 +20,7 @@ test("local branch refuses with open guidance, naming the worktree path when che
   expect((plain as { message: string }).message).toContain("timber open -- 'feature/x'");
   const checked = decideNewBranchCollision({ name: "feature/x", local: { commit: a, checkedOutAt: "/w/it's" }, remotes: [] }, { interactive: true });
   expect((checked as { message: string }).message).toContain("is already checked out at /w/it's");
-  expect((checked as { message: string }).message).toContain("timber open -- '/w/it'\\''s'");
+  expect((checked as { message: string }).message).toContain(`timber open -- ${quoted("/w/it's")}`);
 });
 
 test("single live match offers open interactively and refuses otherwise", () => {

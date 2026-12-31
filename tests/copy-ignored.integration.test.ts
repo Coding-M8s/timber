@@ -231,13 +231,15 @@ test("with a hook that links it, the failure names the file and the copy stays",
 });
 
 test("repository patterns that leave the repository or name Git's folder are refused", async () => {
+  for (const pattern of ["/etc/passwd", "../up", "apps/../../up", ".", "./.env", ".git/config", "C:/x", "a\\b", " "]) {
+    const source = `[copy_ignored]\nenabled = true\nfiles = [${JSON.stringify(pattern)}]\n`;
+    expect(() => parseConfigSource(source, "test")).toThrow("copy_ignored.files.0 is invalid");
+  }
   await withCopyRepository(async primary => {
-    for (const pattern of ["/etc/passwd", "../up", "apps/../../up", ".", "./.env", ".git/config", "C:/x", "a\\b", " "]) {
-      await configure(primary, [pattern]);
-      const result = await cli(primary, "new", "refused");
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr).toContain("copy_ignored.files.0 is invalid");
-    }
+    await configure(primary, ["../up"]);
+    const result = await cli(primary, "new", "refused");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("copy_ignored.files.0 is invalid");
     expect(await git(primary, "branch", "--list", "refused")).toBe("");
   });
 });

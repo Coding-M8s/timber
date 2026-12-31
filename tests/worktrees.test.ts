@@ -6,6 +6,7 @@ import {
   assertOpenableWorktree, assertWorktreeIdentity, listWorktrees, mapWithLimit, WORKTREE_INSPECTION_LIMIT,
 } from "../src/git/worktrees";
 import { git, withRepository } from "./helpers/git";
+import { portableName } from "./helpers/platform";
 
 test("reads all Git worktrees, counts filenames once, and preserves stale entries and repository state", async () => {
   await withRepository(async (primary, directory) => {
@@ -20,8 +21,8 @@ test("reads all Git worktrees, counts filenames once, and preserves stale entrie
     await writeFile(join(linked, "tracked.txt"), "staged\n");
     await git(linked, "add", "tracked.txt");
     await writeFile(join(linked, "tracked.txt"), "unstaged\n");
-    await git(linked, "mv", "old name.txt", "new\nname.txt");
-    await writeFile(join(linked, "untracked\tfile.txt"), "keep\n");
+    await git(linked, "mv", "old name.txt", portableName("new\nname.txt"));
+    await writeFile(join(linked, portableName("untracked\tfile.txt")), "keep\n");
     await writeFile(join(linked, ".env"), "fixture only\n");
 
     const repository = await discoverRepository(linked);
@@ -38,7 +39,7 @@ test("reads all Git worktrees, counts filenames once, and preserves stale entrie
     });
     expect(worktrees.find(tree => tree.path === linked)).toMatchObject({
       branch: "feature/ticket", isPrimary: false, locked: { reason: "in use" },
-      status: { kind: "known", modified: ["new\nname.txt", "tracked.txt"], untracked: ["untracked\tfile.txt"], ignored: [".env"] },
+      status: { kind: "known", modified: [portableName("new\nname.txt"), "tracked.txt"], untracked: [portableName("untracked\tfile.txt")], ignored: [".env"] },
     });
     expect(worktrees.find(tree => tree.path === detached)).toMatchObject({ branch: null, pathExists: true });
     expect(worktrees.find(tree => tree.path === stale)).toMatchObject({
@@ -49,7 +50,7 @@ test("reads all Git worktrees, counts filenames once, and preserves stale entrie
     expect(await git(primary, "show-ref")).toBe(refsBefore);
     expect(await readFile(indexPath)).toEqual(indexBefore);
     expect(await readFile(join(linked, "tracked.txt"), "utf8")).toBe("unstaged\n");
-    expect(await readFile(join(linked, "untracked\tfile.txt"), "utf8")).toBe("keep\n");
+    expect(await readFile(join(linked, portableName("untracked\tfile.txt")), "utf8")).toBe("keep\n");
     expect(await readFile(join(linked, ".env"), "utf8")).toBe("fixture only\n");
   });
 });
@@ -78,7 +79,7 @@ for (const replacement of ["symlink", "copied gitfile"] as const) {
       await git(primary, "worktree", "add", "-b", "stale", stale);
       await git(primary, "worktree", "add", "-b", "healthy", healthy);
       await rm(stale, { recursive: true });
-      if (replacement === "symlink") await symlink(healthy, stale);
+      if (replacement === "symlink") await symlink(healthy, stale, "junction");
       else {
         await mkdir(stale);
         await writeFile(join(stale, ".git"), await readFile(join(healthy, ".git")));
@@ -137,7 +138,7 @@ test("unborn HEAD has a named branch, null commit, and real untracked counts", a
 
 test("NUL-delimited inventory retains control characters in paths and lock reasons", async () => {
   await withRepository(async (primary, directory) => {
-    const linked = join(directory, "linked\nwith\ttabs");
+    const linked = join(directory, portableName("linked\nwith\ttabs"));
     await git(primary, "worktree", "add", "-b", "controls", linked);
     await git(primary, "worktree", "lock", linked, "--reason", "line one\nline two");
     const worktrees = await listWorktrees(await discoverRepository(primary));
@@ -213,7 +214,7 @@ for (const replacement of ["unrelated repository", "symlink", "copied gitfile", 
         await git(stale, "init", "-b", "unrelated");
         await writeFile(join(stale, "keep.txt"), "preserve replacement\n");
       } else if (replacement === "symlink") {
-        await symlink(sibling, stale);
+        await symlink(sibling, stale, "junction");
       } else if (replacement === "copied gitfile") {
         await mkdir(stale);
         await writeFile(join(stale, ".git"), await readFile(join(sibling, ".git")));

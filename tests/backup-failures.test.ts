@@ -7,6 +7,7 @@ import { createBackup } from "../src/backup/service";
 import { discoverRepository } from "../src/git/repository";
 import { listWorktrees } from "../src/git/worktrees";
 import { git, withRepository } from "./helpers/git";
+import { posixTest } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const secret = "SYNTHETIC_TOKEN=before-copy\n";
@@ -76,11 +77,11 @@ test("concurrent source edits during backup remove all incomplete storage withou
   });
 });
 
-test("restore failure after creating a recovery worktree retains it and permits retry after explicit cleanup", async () => {
+posixTest("shellScript")("restore failure after creating a recovery worktree retains it and permits retry after explicit cleanup", async () => {
   await withRepository(async (primary, directory) => {
     const { target, indexPath, index } = await sourceFixture(primary, directory);
     const cli = (...args: string[]) => execa(process.execPath, ["--no-env-file", entry, ...args], {
-      cwd: primary, reject: false, timeout: 15_000, env: { CI: "true", XDG_CONFIG_HOME: "/nonexistent/timber-test-config" },
+      cwd: primary, reject: false, timeout: 60_000, env: { CI: "true", XDG_CONFIG_HOME: "/nonexistent/timber-test-config" },
     });
     const created = await cli("backup", "create", target);
     expect(created.exitCode).toBe(0);
@@ -110,7 +111,7 @@ test("restore failure after creating a recovery worktree retains it and permits 
     await fs.chmod(join(bin, "git"), 0o755);
     const marker = join(directory, "read-tree failed");
     const failed = await execa(process.execPath, ["--no-env-file", entry, "backup", "restore", id!, destination], {
-      cwd: primary, reject: false, timeout: 15_000,
+      cwd: primary, reject: false, timeout: 60_000,
       env: { CI: "true", XDG_CONFIG_HOME: "/nonexistent/timber-test-config", PATH: bin + delimiter + process.env.PATH,
         TIMBER_REAL_GIT: (await execa("which", ["git"])).stdout, TIMBER_TEST_FAILURE_MARKER: marker },
     });

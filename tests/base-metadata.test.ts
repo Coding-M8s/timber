@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { copyFile, lstat, readFile, rename, writeFile, symlink } from "node:fs/promises";
+import { copyFile, readFile, rename, writeFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { discoverRepository } from "../src/git/repository";
 import { listWorktrees } from "../src/git/worktrees";
 import { readBaseAssociation, relocateBaseAssociation, writeBaseAssociation, type BaseAssociationRead } from "../src/git/base-metadata";
 import { git, withRepository } from "./helpers/git";
+import { canLink, expectPrivate } from "./helpers/platform";
 
 test("associations are private to each Git worktree and vanish with its admin directory", async () => {
   await withRepository(async (primary, directory) => {
@@ -21,7 +22,7 @@ test("associations are private to each Git worktree and vanish with its admin di
     expect(await git(linked, "status", "--porcelain")).toBe("");
     const admin = await git(linked, "rev-parse", "--absolute-git-dir");
     const metadata = join(admin, "timber", "base.json");
-    expect((await lstat(metadata)).mode & 0o777).toBe(0o600);
+    await expectPrivate(metadata);
     await git(primary, "worktree", "remove", linked);
     await git(primary, "worktree", "add", linked, "review");
     const recreated = (await listWorktrees(repository)).find(tree => tree.path === linked)!;
@@ -57,7 +58,9 @@ test("invalid metadata fails closed and an explicit assignment repairs it", asyn
     }
     await writeFile(metadata, JSON.stringify(record));
     await rename(metadata, join(admin, "timber", "record-backup"));
-    await symlink(join(admin, "timber", "record-backup"), metadata);
+    // A link to a file, or to a folder where Windows does not allow that, is never followed.
+    if (canLink()) await symlink(join(admin, "timber", "record-backup"), metadata);
+    else await symlink(join(admin, "timber"), metadata, "junction");
     expect(await readBaseAssociation(repository, tree)).toEqual({ kind: "invalid", reason: "malformed" });
     await expect(writeBaseAssociation(repository, tree, "refs/heads/trunk")).rejects.toThrow(/malformed/);
     expect(await git(linked, "status", "--porcelain")).toBe("");

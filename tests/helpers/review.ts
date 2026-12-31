@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { git } from "./git";
 import { fakeAuthorship } from "./github-pr";
 import { listBranches } from "../../src/git/branches";
@@ -13,6 +14,7 @@ import type { CommandContext } from "../../src/services";
 
 export const branch = "feature/login";
 export const examplePath = new URL("../../docs/review/example-review.json", import.meta.url);
+export const exampleFile = fileURLToPath(examplePath);
 export const example = async () => JSON.parse(await readFile(examplePath, "utf8"));
 
 interface ReviewFixture { directory: string; remote: string; a: string; b: string }

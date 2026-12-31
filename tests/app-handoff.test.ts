@@ -52,7 +52,7 @@ function recorder(setupInApp = false) {
 test("the IDE contract workflow example matches a new handoff", async () => {
   const doc = await Bun.file(new URL("../docs/ide-contract.md", import.meta.url)).text();
   const section = doc.slice(doc.indexOf("## Handing off from app terminals"));
-  const example = JSON.parse(section.match(/```json\n([\s\S]*?)\n```/u)![1]!);
+  const example = JSON.parse(section.replaceAll("\r\n", "\n").match(/```json\n([\s\S]*?)\n```/u)![1]!);
   const { handoff, records } = recorder();
   const loaded = { ...config, workflows: { web: { postCreate: [] } } };
   expect((await invoke("new", handoff, { loaded, flags: ["-w", "web"] })).exitCode).toBe(0);

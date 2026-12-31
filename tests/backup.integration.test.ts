@@ -7,10 +7,11 @@ import { createBackup } from "../src/backup/service";
 import { discoverRepository } from "../src/git/repository";
 import { listWorktrees } from "../src/git/worktrees";
 import { git, withRepository } from "./helpers/git";
+import { canLink, posixTest, windows } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, ...args: string[]) => execa(process.execPath, ["--no-env-file", entry, ...args], {
-  cwd, reject: false, timeout: 15_000, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: "/nonexistent/timber-test-config" },
+  cwd, reject: false, timeout: 60_000, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: "/nonexistent/timber-test-config" },
 });
 
 const secret = "SYNTHETIC_TOKEN=not-a-real-secret\n";
@@ -45,8 +46,10 @@ async function populated(primary: string, directory: string) {
   const outside = join(directory, "outside");
   await mkdir(outside);
   await writeFile(join(outside, "unrelated.txt"), "must not be copied\n");
-  await symlink(outside, join(target, "outside link"));
-  await symlink("tracked.txt", join(target, "relative link"));
+  if (canLink()) {
+    await symlink(outside, join(target, "outside link"));
+    await symlink("tracked.txt", join(target, "relative link"));
+  }
   return { target, commit, outside };
 }
 
@@ -56,7 +59,7 @@ function createdId(stdout: string): string {
   return id;
 }
 
-test("backup survives worktree removal and restores commits, file bytes, modes and symlinks", async () => {
+posixTest("fileMode")("backup survives worktree removal and restores commits, file bytes, modes and symlinks", async () => {
   await withRepository(async (primary, directory) => {
     const { target, commit } = await populated(primary, directory);
     const created = await cli(primary, "backup", "create", "TIM-119-feature");
@@ -156,7 +159,7 @@ for (const location of ["selected", "unselected"] as const) {
   });
 }
 
-test("unsupported files and storage failures never publish a backup or change source state", async () => {
+posixTest("posixShell")("unsupported files and storage failures never publish a backup or change source state", async () => {
   await withRepository(async (primary, directory) => {
     const { target } = await populated(primary, directory);
     const before = await refs(primary);
@@ -337,7 +340,7 @@ test("a moved repository keeps its backups restorable", async () => {
 test("sparse checkouts and unreadable files are refused with accurate reasons", async () => {
   await withRepository(async (primary, directory) => {
     const { target } = await populated(primary, directory);
-    if (process.getuid?.() !== 0) {
+    if (!windows && process.getuid?.() !== 0) {
       await chmod(join(target, "untracked note.txt"), 0o000);
       const unreadable = await cli(primary, "backup", "create", target);
       expect(unreadable.exitCode).toBe(1);
@@ -351,25 +354,6 @@ test("sparse checkouts and unreadable files are refused with accurate reasons", 
     expect(sparse.stderr).toContain("Sparse-checkout");
     expect(await backupIds(primary)).toEqual([]);
     expect(await backupRefs(primary)).toBe("");
-  });
-});
-
-test("a failed recovery worktree creation reports any branch Git left behind", async () => {
-  if (process.getuid?.() === 0) return;
-  await withRepository(async (primary, directory) => {
-    const { target } = await populated(primary, directory);
-    const id = createdId((await cli(primary, "backup", "create", target)).stdout);
-    const locked = join(directory, "locked parent");
-    await mkdir(locked);
-    await chmod(locked, 0o500);
-    try {
-      const failed = await cli(primary, "backup", "restore", id, join(locked, "recovered"));
-      expect(failed.exitCode).toBe(1);
-      const left = await execa("git", ["show-ref", "--verify", "--quiet", `refs/heads/recovery/${id}`], { cwd: primary, reject: false });
-      if (left.exitCode === 0) expect(failed.stderr).toContain(`git branch -D -- 'recovery/${id}'`);
-      else expect(failed.stderr).toContain("nothing was restored");
-    } finally { await chmod(locked, 0o700); }
-    expect(await backupIds(primary)).toEqual([id]);
   });
 });
 

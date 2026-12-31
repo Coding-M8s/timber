@@ -9,6 +9,7 @@ import { discoverRepository } from "../src/git/repository";
 import { listWorktrees } from "../src/git/worktrees";
 import type { TerminalTextPrompt } from "../src/selection";
 import { git, withRepository } from "./helpers/git";
+import { expectPrivate, windows } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const day = 24 * 60 * 60 * 1000;
@@ -18,7 +19,7 @@ const identity = ["-c", "user.name=Timber Test", "-c", "user.email=test@example.
 /** Each test gets its own global config directory so a developer's config never leaks in. */
 function cliFor(configHome: string) {
   return (cwd: string, ...args: string[]) => execa(process.execPath, ["--no-env-file", entry, ...args], {
-    cwd, reject: false, timeout: 15_000, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: configHome },
+    cwd, reject: false, timeout: 60_000, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: configHome },
   });
 }
 
@@ -194,7 +195,7 @@ test("expired backups of an active or uncertain rebase are protected from cleanu
     await git(target, "rebase", "--abort");
     // Auto-maintenance would prune this link in the background; withRepository turns it off.
     expect(await git(primary, "config", "maintenance.auto")).toBe("false");
-    await fs.symlink(directory, join(primary, ".git/worktrees/linked"));
+    await fs.symlink(directory, join(primary, ".git/worktrees/linked"), "junction");
     const uncertain = await cleanup(primary, far);
     expect(uncertain.stdout).toContain(`Kept expired backup ${id}: it is protected, rebase state in this repository cannot be inspected (uncertain rebase).`);
     expect(await entries(primary)).toEqual([id]);
@@ -249,8 +250,7 @@ test("keep and unkeep change only the record, invalidate an app confirmation, an
     expect(await readRecord(primary, id)).toMatchObject({ keep: true, retentionDays: 7 });
     expect((await fs.readdir(join(root(primary), id))).sort()).toEqual(blobsBefore);
     expect(await entries(primary)).toEqual([legacy.id, id].sort());
-    const mode = (await fs.lstat(join(root(primary), id, "record.json"))).mode & 0o777;
-    expect(mode).toBe(0o600);
+    await expectPrivate(join(root(primary), id, "record.json"));
     const far = new Date(Date.now() + 30 * day);
     expect((await cleanup(primary, far)).stdout).toBe("No expired backups; nothing was deleted.\n");
 
@@ -378,7 +378,7 @@ test("timber backup cleanup runs without a terminal, deletes expired backups and
     expect(nothing.exitCode).toBe(0);
     expect(nothing.stdout).toBe("No expired backups; nothing was deleted.");
 
-    if (process.getuid?.() === 0) return; // Root ignores directory permissions.
+    if (windows || process.getuid?.() === 0) return; // Root ignores directory permissions; Windows has none.
     await fs.chmod(root(primary), 0o770);
     try {
       const refused = await cli(primary, "backup", "cleanup");

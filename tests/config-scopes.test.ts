@@ -56,7 +56,7 @@ test("an invalid overwritten global value still fails without printing source va
     await writeFile(join(root, ".timber.toml"), 'remote = "origin"\n');
     const failure = await loadRepositoryConfig(repositoryFixture({ primaryWorktreeRoot: root }), env).catch(e => e);
     expect(failure).toBeInstanceOf(Error);
-    expect(failure.message).toContain("timber/config.toml");
+    expect(failure.message).toContain(join("timber", "config.toml"));
     expect(failure.message).toContain("remote");
     expect(failure.message).not.toContain("1234567");
   });

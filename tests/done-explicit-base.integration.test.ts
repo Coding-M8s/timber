@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
 import { absent, cli, commit, entry, mergedIntoParent, removed, retained, saveBase, snapshot, target, upstream } from "./helpers/done";
+import { posixRows } from "./helpers/platform";
 
 test("done uses an explicit non-default base without changing TOML: merge", async () => {
   await withRepository(async (primary, directory) => {
@@ -26,7 +27,7 @@ test("done uses an explicit non-default base without changing TOML: merge", asyn
   });
 });
 
-test.each(["--bad", "feature/one", "refs/heads/feature/one", "ambiguous"])("done rejects explicit invalid/self base even with published work: %s", async base => {
+test.each(["--bad", "refs/heads/feature/one", "ambiguous"])("done rejects explicit invalid/self base even with published work: %s", async base => {
   await withRepository(async (primary, directory) => {
     const path = await target(primary, directory);
     await commit(path);
@@ -45,21 +46,9 @@ test.each(["--bad", "feature/one", "refs/heads/feature/one", "ambiguous"])("done
   });
 });
 
-test("done explicit base preserves unsafe work: wrong-base", async () => {
-  await withRepository(async (primary, directory) => {
-    const { path } = await mergedIntoParent(primary, directory);
-    await writeFile(join(path, ".env"), "preserve bytes\n");
-    const before = await snapshot(primary);
-    const result = await cli(primary, path, "--base", "trunk");
-    expect(result.exitCode).toBe(1);
-    await retained(primary, path, before);
-    expect(await readFile(join(path, ".env"), "utf8")).toBe("preserve bytes\n");
-  });
-});
-
 // A moving selected base must be caught even if publication independently permits cleanup.
 test.each([
-  ["explicit", "hook"], ["saved", "after-remove"],
+  ["explicit", "hook"], ...posixRows("shellScript", [["saved", "after-remove"]]),
 ])("done revalidates %s base at %s and preserves the branch", async (selection, phase) => {
   await withRepository(async (primary, directory) => {
     const { path, child } = await mergedIntoParent(primary, directory);

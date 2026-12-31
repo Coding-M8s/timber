@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RepositoryConfig } from "../src/types";
 import type { SetupPrompt } from "../src/setup/types";
+import { windows } from "./helpers/platform";
 const config: RepositoryConfig = {
   baseBranch: null,
   remote: null,
@@ -34,8 +35,9 @@ test("task input preserves valid bytes and rejects missing, blank, binary, inval
       await expect(readArenaTask(name, dir)).rejects.toThrow(/task/i);
     }
     await mkdir(join(dir, "directory"));
-    await symlink(join(dir, "good"), join(dir, "link"));
-    for (const name of ["missing", "directory", "link"])
+    // Windows cannot refuse a link while it opens the file.
+    if (!windows) await symlink(join(dir, "good"), join(dir, "link"));
+    for (const name of ["missing", "directory", ...(windows ? [] : ["link"])])
       await expect(readArenaTask(name, dir)).rejects.toThrow(/task/i);
   } finally {
     await rm(dir, { recursive: true, force: true });

@@ -9,6 +9,7 @@ import { listWorktrees } from "../src/git/worktrees";
 import type { RepositoryConfig, Worktree } from "../src/types";
 import type { CommandServices } from "../src/services";
 import { git, withRepository } from "./helpers/git";
+import { portableName } from "./helpers/platform";
 
 const config = (baseBranch: string | null = "trunk", remote: string | null = null): RepositoryConfig => ({
   baseBranch, remote, worktreeDir: null, editor: null, agent: null,
@@ -54,13 +55,13 @@ test("inspection reads fresh file classes without changing refs or files", async
     const path = join(directory, "manual linked");
     await addTarget(primary, path, "feature/status");
     await writeFile(join(path, "tracked.txt"), "modified\n");
-    await writeFile(join(path, "new\nfile.txt"), "untracked\n");
+    await writeFile(join(path, portableName("new\nfile.txt")), "untracked\n");
     await writeFile(join(path, ".env"), "never print this\n");
     const repository = await discoverRepository(primary);
     const tree = await selectedTree(primary, path);
     const refsBefore = await refSnapshot(primary);
     const trackedBefore = await readFile(join(path, "tracked.txt"), "utf8");
-    const untrackedBefore = await readFile(join(path, "new\nfile.txt"), "utf8");
+    const untrackedBefore = await readFile(join(path, portableName("new\nfile.txt")), "utf8");
     const ignoredBefore = await readFile(join(path, ".env"), "utf8");
 
     const result = await inspectCleanup(repository, tree, config());
@@ -69,11 +70,11 @@ test("inspection reads fresh file classes without changing refs or files", async
     expect(result.worktree.status).toMatchObject({ kind: "known" });
     if (result.worktree.status.kind !== "known") throw new Error("expected known status");
     expect(result.worktree.status.modified).toContain("tracked.txt");
-    expect(result.worktree.status.untracked).toContain("new\nfile.txt");
+    expect(result.worktree.status.untracked).toContain(portableName("new\nfile.txt"));
     expect(result.worktree.status.ignored).toContain(".env");
     expect(await refSnapshot(primary)).toBe(refsBefore);
     expect(await readFile(join(path, "tracked.txt"), "utf8")).toBe(trackedBefore);
-    expect(await readFile(join(path, "new\nfile.txt"), "utf8")).toBe(untrackedBefore);
+    expect(await readFile(join(path, portableName("new\nfile.txt")), "utf8")).toBe(untrackedBefore);
     expect(await readFile(join(path, ".env"), "utf8")).toBe(ignoredBefore);
   });
 });

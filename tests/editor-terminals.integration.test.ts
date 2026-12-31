@@ -68,7 +68,7 @@ test("claimed runner death is detected while its editor shell remains alive", as
     const request = await createTerminalRequest({ kind: "setup", cwd: primary, repositoryRoot: primary, branch: "trunk",
       hooks: ['kill -KILL "$PPID"'], workflowHooks: [] }, { executable: process.execPath, entry: resolve("src/index.ts") });
     // The shell is deliberately alive after runner death: terminal-exit-only polling would hang.
-    const terminal = execa("/bin/sh", ["-c", `${request.bootstrap}; sleep 2`], { reject: false });
+    const terminal = execa("/bin/sh", ["-c", `${request.bootstrap}; exec sleep 2`], { reject: false });
     let exited = false;
     void terminal.then(() => { exited = true; });
     try {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
+import { posixTest } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 
@@ -113,7 +114,7 @@ test("editor startup failure retains created worktree and gives retry command", 
   });
 });
 
-test("new editor failure safely renders and executes retry for a control-character path", async () => {
+posixTest("fileName")("new editor failure safely renders and executes retry for a control-character path", async () => {
   await withRepository(async (primary, directory) => {
     const worktreeRoot = join(directory, "worktrees \u001b[2J\npath");
     await writeFile(join(primary, ".timber.toml"), [

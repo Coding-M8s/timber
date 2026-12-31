@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
-import { access, appendFile, chmod, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { access, appendFile, chmod, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
+import { expectMode } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, args: string[], env: Record<string, string> = {}) => execa(process.execPath, ["--no-env-file", entry, ...args], {
-  cwd, reject: false, timeout: 10_000, env: { CI: "true", GIT_EDITOR: "false", GIT_SEQUENCE_EDITOR: "false", ...env },
+  cwd, reject: false, timeout: 60_000, env: { CI: "true", GIT_EDITOR: "false", GIT_SEQUENCE_EDITOR: "false", ...env },
 });
 const record = async (path: string) => JSON.parse(await readFile(path, "utf8"));
 const exists = (path: string) => access(path).then(() => true, () => false);
@@ -75,7 +76,7 @@ test("a completed rebase records the base, pinned commit and original tip, then 
       rebase: { result: "rebased", base: "refs/remotes/origin/main", baseCommit: incoming, originalTip: original,
         conflicts: [], baseSaved: true } });
     expect(data).not.toHaveProperty("worktrees");
-    expect((await stat(output)).mode & 0o777).toBe(0o600);
+    await expectMode(output, 0o600);
     expect(await git(target, "rev-parse", "HEAD^")).toBe(incoming);
     expect(await savedBase(target)).toBe("refs/remotes/origin/main");
 

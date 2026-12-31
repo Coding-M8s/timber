@@ -4,34 +4,26 @@ import { join } from "node:path";
 import { constants } from "node:os";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
+import { waitForProcessExit } from "./helpers/process";
 import { advance, cli, commit, entry, fixture, gitWrapper, paused } from "./helpers/rebase";
+import { posixTest } from "./helpers/platform";
 
-test.each(["staged", "detached", "missing", "merge"])("rebase refuses %s targets before fetching", async scenario => {
+// Staged, detached and in-progress targets are covered in machine-rebase.integration.test.ts.
+test("rebase refuses a missing target before fetching", async () => {
   await withRepository(async (primary, directory) => {
     const { publisher, target } = await fixture(primary, directory);
     const before = await git(primary, "show-ref");
-    const initial = await git(target, "rev-parse", "HEAD");
-    const gitDir = await git(target, "rev-parse", "--absolute-git-dir");
-    if (scenario === "staged") {
-      await writeFile(join(target, "tracked.txt"), "preserve me\n");
-      await git(target, "add", "tracked.txt");
-    } else if (scenario === "detached") await git(target, "checkout", "--detach");
-    else if (scenario === "missing") await rm(target, { recursive: true });
-    else await writeFile(join(gitDir, "MERGE_HEAD"), initial + "\n");
+    await rm(target, { recursive: true });
     await advance(publisher);
     const result = await cli(primary, "rebase", target);
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toMatch(scenario === "staged"
-      ? /clean index/ : scenario === "detached" ? /detached/ : scenario === "missing" ? /missing|stale/ : /in progress/);
+    expect(result.stderr).toMatch(/missing|stale/);
     expect(await git(primary, "show-ref")).toBe(before);
-    if (scenario === "staged") {
-      expect(await readFile(join(target, "tracked.txt"), "utf8")).toBe("preserve me\n");
-      expect(await git(target, "rev-parse", "HEAD")).toBe(initial);
-    }
   });
 });
 
-test.each([".env", "ignored-dir", "intermediate"])("rebase preserves ignored collision: %s", async scenario => {
+// An exact file collision is covered in rebase-ignored.integration.test.ts.
+test.each(["ignored-dir", "intermediate"])("rebase preserves ignored collision: %s", async scenario => {
   await withRepository(async (primary, directory) => {
     const { publisher, target } = await fixture(primary, directory);
     if (scenario === "ignored-dir") {
@@ -63,14 +55,14 @@ test.each([".env", "ignored-dir", "intermediate"])("rebase preserves ignored col
   });
 });
 
-test.each(["fetch-fails", "branch-moves", "files-change", "git-startup", "interrupt"])("rebase preserves work on boundary failure: %s", async scenario => {
+// A failed fetch, a rejecting hook and an interrupted rebase are covered in machine-rebase.integration.test.ts.
+posixTest("shellScript").each(["branch-moves", "files-change", "git-startup"])("rebase preserves work on boundary failure: %s", async scenario => {
   await withRepository(async (primary, directory) => {
     const { publisher, target } = await fixture(primary, directory);
     const original = await commit(target, "feature.txt", "feature\n");
     await advance(publisher);
     const cached = await git(primary, "rev-parse", "origin/main");
-    const body = scenario === "fetch-fails" ? 'if [ "$1" = fetch ]; then exit 19; fi' :
-      scenario === "branch-moves" || scenario === "files-change" ? [
+    const body = scenario !== "git-startup" ? [
         'if [ "$1" = fetch ]; then',
         '  "$TIMBER_TEST_GIT" "$@" || exit $?',
         scenario === "branch-moves" ? '  "$TIMBER_TEST_GIT" -C "$TIMBER_TEST_TARGET" -c user.name="Timber Test" -c user.email=test@example.invalid commit --allow-empty -m concurrent' :
@@ -78,7 +70,7 @@ test.each(["fetch-fails", "branch-moves", "files-change", "git-startup", "interr
         '  exit 0', 'fi',
       ].join("\n") : [
         'case " $* " in',
-        '  *" rebase "*) ' + (scenario === "git-startup" ? 'printf "RAW_PRIVATE_ERROR" >&2; exit 42' : 'kill -TERM $$') + ' ;;',
+        '  *" rebase "*) printf "RAW_PRIVATE_ERROR" >&2; exit 42 ;;',
         'esac',
       ].join("\n");
     const env = await gitWrapper(directory, body);
@@ -96,7 +88,6 @@ test.each(["fetch-fails", "branch-moves", "files-change", "git-startup", "interr
     if (scenario === "files-change") expect(await readFile(join(target, "new.txt"), "utf8")).toBe("concurrent bytes\n");
     expect(await git(primary, "rev-parse", "origin/main")).toBe(cached);
     expect(await readFile(join(target, "feature.txt"), "utf8")).toBe("feature\n");
-    if (scenario === "interrupt") { expect(result.exitCode).toBe(143); expect(result.stderr).toContain("SIGTERM"); }
     if (scenario === "git-startup") expect(result.exitCode).toBe(42);
   });
 });
@@ -132,14 +123,14 @@ test("an already integrated base leaves ignored files at previously tracked path
   });
 });
 
-test("interrupting Timber stops its owned Git hook descendants without later side effects", async () => {
+posixTest("signal")("interrupting Timber stops its owned Git hook descendants without later side effects", async () => {
   await withRepository(async (primary, directory) => {
     const { publisher, target } = await fixture(primary, directory);
     const original = await commit(target, "feature.txt", "feature\n"); await advance(publisher);
     const started = join(directory, "started"), escaped = join(directory, "escaped");
     const release = join(directory, "release");
     const hook = join(primary, ".git/hooks/pre-rebase");
-    await writeFile(hook, '#!/bin/sh\nexec >/dev/null 2>&1\n: > "$TIMBER_TEST_STARTED"\nwhile [ ! -e "$TIMBER_TEST_RELEASE" ]; do sleep 0.01; done\n: > "$TIMBER_TEST_ESCAPED"\n');
+    await writeFile(hook, '#!/bin/sh\nexec >/dev/null 2>&1\necho $$ > "$TIMBER_TEST_STARTED"\nwhile [ ! -e "$TIMBER_TEST_RELEASE" ]; do sleep 0.01; done\n: > "$TIMBER_TEST_ESCAPED"\n');
     await chmod(hook, 0o755);
     const child = execa(process.execPath, ["--no-env-file", entry, "rebase", target], {
       cwd: primary, reject: false, timeout: 30_000, env: { CI: "true", TIMBER_TEST_STARTED: started, TIMBER_TEST_ESCAPED: escaped, TIMBER_TEST_RELEASE: release },
@@ -174,7 +165,8 @@ test("interrupting Timber stops its owned Git hook descendants without later sid
       // A surviving hook would now continue and write escaped. Keep it blocked
       // until Timber exits so runner load cannot let it finish before interruption.
       await writeFile(release, "release\n");
-      await new Promise(resolve => setTimeout(resolve, 1200));
+      const hookPid = Number((await readFile(started, "utf8")).trim());
+      expect(await waitForProcessExit(hookPid, 5_000)).toBe(true);
       expect(await Bun.file(escaped).exists()).toBe(false);
       expect(await git(target, "rev-parse", "HEAD")).toBe(original);
       expect(await paused(target)).toBe(false);

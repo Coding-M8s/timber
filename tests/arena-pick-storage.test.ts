@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { withArena } from "./helpers/arena";
 import { openArenaForPick, readArenaPick } from "../src/arena/storage";
+import { posixRows } from "./helpers/platform";
 
 test("pick storage binds winner to manifest and preserves manifest/task bytes", async () => {
   await withArena(async f => {
@@ -38,7 +39,7 @@ test("pick rejects changed review snapshots and leaves existing locks untouched"
   });
 });
 
-for (const unsafe of ["symlink", "permissions", "foreign", "malformed"] as const)
+for (const unsafe of [...posixRows("symlink", ["symlink"]), "permissions", "foreign", "malformed"] as const)
 test(`pick rejects unsafe ${unsafe} sidecar without overwriting it`, async () => {
   await withArena(async f => {
     const path = join(dirname(f.manifestPath), "pick.json");

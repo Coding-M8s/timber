@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, realpath, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { execa } from "execa";
 import type { EditorResult, ExecutableCommand, RepositoryConfig } from "../src/types";
 import { worktreeFixture } from "./helpers/services";
 import { launchEditor } from "../src/editor";
+import { posixTest, quoted, removeDirectory, windows } from "./helpers/platform";
 
 const editorStubPath = fileURLToPath(new URL("./fixtures/editor-stub.ts", import.meta.url));
 const editorParentPath = fileURLToPath(new URL("./fixtures/editor-launch-parent.ts", import.meta.url));
@@ -16,10 +17,6 @@ function config(editor: ExecutableCommand | null, agent: RepositoryConfig["agent
   enabled = true): RepositoryConfig {
   return { baseBranch: null, remote: null, worktreeDir: null,
     editor: editor === null ? null : { ...editor, enabled }, agent };
-}
-
-function quotePosix(value: string): string {
-  return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -58,7 +55,7 @@ async function waitForFileContent(path: string, expected: string, timeoutMs = 30
 
 function expectFailedResult(result: EditorResult, worktreePath: string): Extract<EditorResult, { kind: "failed" }> {
   if (result.kind !== "failed") throw new Error(`Expected editor failure, received ${result.kind}`);
-  const retryCommand = `timber open --editor -- ${quotePosix(worktreePath)}`;
+  const retryCommand = `timber open --editor -- ${quoted(worktreePath)}`;
   expect(result.message).toContain(worktreePath);
   expect(result.message.toLowerCase()).toContain("fix");
   expect(result.message).toContain("PATH");
@@ -132,12 +129,12 @@ test("explicit disable skips both the editor and an enabled agent", async () => 
     expect(await exists(editorCapture)).toBe(false);
     expect(await exists(agentCapture)).toBe(false);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await removeDirectory(directory);
   }
 });
 
 test("passes configured arguments and the selected worktree path literally", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "timber-editor-argv-"));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "timber-editor-argv-")));
   const markerPath = join(directory, "shell-marker");
   const capturePath = join(directory, "capture.json");
   const heartbeatPath = join(directory, "heartbeat");
@@ -176,7 +173,7 @@ test("passes configured arguments and the selected worktree path literally", asy
       ...extraArgs,
     ]);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await removeDirectory(directory);
   }
 });
 
@@ -208,19 +205,19 @@ test("returns a safe retry result and preserves a dirty real worktree when the e
 
     expect(result.message).toContain("not found");
     expect(result.message).not.toContain(missingExecutable);
-    expect(result.retryCommand).toBe(String.raw`timber open --editor -- '${directory}/linked worktree '\'' snapshot'`);
+    expect(result.retryCommand).toBe(`timber open --editor -- ${quoted(worktreePath)}`);
     expect(await snapshotRepository(primaryPath, worktreePath)).toEqual(before);
   } finally {
     stdoutSpy.mockRestore();
     stderrSpy.mockRestore();
-    await rm(directory, { recursive: true, force: true });
+    await removeDirectory(directory);
   }
 
   expect(stdoutSpy).not.toHaveBeenCalled();
   expect(stderrSpy).not.toHaveBeenCalled();
 });
 
-test("returns a safe permission diagnostic for a non-executable editor file", async () => {
+posixTest("fileMode")("returns a safe permission diagnostic for a non-executable editor file", async () => {
   const directory = await mkdtemp(join(tmpdir(), "timber-editor-eacces-"));
   const worktreePath = join(directory, "worktree");
   const editorPath = join(directory, "editor");
@@ -234,7 +231,7 @@ test("returns a safe permission diagnostic for a non-executable editor file", as
 
     expect(result.message).toContain("Permission was denied");
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await removeDirectory(directory);
   }
 });
 
@@ -253,7 +250,7 @@ test("returns a safe retry result when the worktree directory has been deleted",
     expect(result.message).toContain("Check whether the worktree still exists");
     expect(result.message).not.toContain("retained at");
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await removeDirectory(directory);
   }
 });
 
@@ -266,9 +263,9 @@ test("maps a non-directory worktree cwd to a fixed diagnostic", async () => {
 
     const result = await launchExpectedFailure(worktreePath, process.execPath, [secretMarker]);
 
-    expect(result.message).toContain("not a directory");
+    expect(result.message).toContain(windows ? "The editor executable or wo" : "not a directory");
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await removeDirectory(directory);
   }
 });
 
@@ -284,7 +281,7 @@ test("returns a generic safe retry result for invalid subprocess arguments", asy
     expect(result.message).not.toContain("\0");
     expect(result.message).not.toContain("ERR_INVALID_ARG_VALUE");
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await removeDirectory(directory);
   }
 });
 
@@ -310,7 +307,7 @@ test("parent exits before the long-lived editor heartbeat and the editor survive
     }));
 
     parentInvoked = true;
-    const parent = await execa(process.execPath, [editorParentPath, payloadPath], { timeout: 1000 });
+    const parent = await execa(process.execPath, [editorParentPath, payloadPath], { timeout: 10_000 });
     const result = JSON.parse(parent.stdout);
     expect(result).toEqual({ kind: "launched" });
     expect(parent.stderr).toBe("");
@@ -318,13 +315,13 @@ test("parent exits before the long-lived editor heartbeat and the editor survive
     // The stub writes the heartbeat once, then the finished marker. Waiting for
     // the marker first avoids reading the heartbeat after creation but before
     // its content is written.
-    await waitForFileContent(`${heartbeatPath}.finished`, "finished", 3000);
+    await waitForFileContent(`${heartbeatPath}.finished`, "finished", 10_000);
     expect(await readFile(heartbeatPath, "utf8")).toBe("parent-exited");
   } finally {
     if (parentInvoked) {
-      await waitForFileContent(`${heartbeatPath}.finished`, "finished", 3000).catch(() => {});
+      await waitForFileContent(`${heartbeatPath}.finished`, "finished", 10_000).catch(() => {});
     }
-    await rm(directory, { recursive: true, force: true });
+    await removeDirectory(directory);
   }
 });
 
@@ -361,6 +358,6 @@ test("late nonzero editor exit does not reject or disclose configured arguments"
     expect(await readFile(heartbeatPath, "utf8")).toBe("late-failure-exited");
   } finally {
     if (parentInvoked) await waitForFileContent(heartbeatPath, "late-failure-exited", 4000).catch(() => {});
-    await rm(directory, { recursive: true, force: true });
+    await removeDirectory(directory);
   }
 });

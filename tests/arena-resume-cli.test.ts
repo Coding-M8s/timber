@@ -9,6 +9,7 @@ import { candidates } from "./helpers/completion";
 import { withArena, arenaConfig } from "./helpers/arena";
 import { git, withRepository } from "./helpers/git";
 import { readArena } from "../src/arena/storage";
+import { posixTest } from "./helpers/platform";
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const runner = fileURLToPath(new URL("./helpers/pty-runner.py", import.meta.url));
 const stub = fileURLToPath(new URL("./fixtures/arena-agent-stub.ts", import.meta.url));
@@ -34,7 +35,7 @@ test("resume help/completion advertise exact selection and explicit setup withou
   expect(result.stdout).toContain("--setup"); expect(result.stdout).toContain("conversation");
 });
 
-test("real unattended/manual resume and picker cancellation preserve records, refs, task and content", async () => {
+posixTest("terminal")("real unattended/manual resume and picker cancellation preserve records, refs, task and content", async () => {
   await withArena(async f => {
     const a = f.manifest.attempts[0]!;
     await writeFile(join(a.path, "tracked.txt"), "changed"); await writeFile(join(a.path, "untracked"), "untracked"); await writeFile(join(a.path, ".env"), "ignored");
@@ -56,7 +57,7 @@ test("real unattended/manual resume and picker cancellation preserve records, re
 });
 
 for (const [mode, code] of [["success", 0], ["interrupt", 130]] as const)
-test(`real resumed wrapper ${mode} uses foreground task/argv/cwd and retains files`, async () => {
+posixTest("terminal")(`real resumed wrapper ${mode} uses foreground task/argv/cwd and retains files`, async () => {
   const preset = { tool: "wrapper" as const, command: process.execPath, args: [stub, "literal ; $(never)", mode] };
   const config = { ...arenaConfig, arena: { agents: { worker: preset } } };
   await withArena(async f => {
@@ -83,7 +84,7 @@ test(`real resumed wrapper ${mode} uses foreground task/argv/cwd and retains fil
   }, config, [{ kind: "preset", preset: "worker", count: 2 }]);
 });
 
-test("resumed Claude receives exact model/effort and synchronized child environment without discovery", async () => {
+posixTest("terminal")("resumed Claude receives exact model/effort and synchronized child environment without discovery", async () => {
   await withArena(async f => {
     const bin = join(f.directory, "bin"); await mkdir(bin);
     const executable = join(bin, "claude");

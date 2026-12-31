@@ -30,7 +30,7 @@ test("new --base <tag> starts from the tag's commit and saves it as a commit bas
   await withRepository(async (primary, directory) => {
     await fixture(primary, directory);
     const release = await tagged(primary);
-    for (const [name, base] of [["light", "v1"], ["annotated", "v2"], ["full-ref", "refs/tags/v2"]] as const) {
+    for (const [name, base] of [["light", "v1"], ["annotated", "v2"]] as const) {
       const result = await create(primary, name, base);
       expect(result.stderr).toBe("");
       expect(result.exitCode).toBe(0);

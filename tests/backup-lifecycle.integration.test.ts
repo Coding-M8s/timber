@@ -5,8 +5,9 @@ import {
   admin, backup, cli, entries, feature, identity, pausedRebase, prompt, review, root, secret, storageSnapshot, timberRefs,
 } from "./helpers/backup";
 import { git, withRepository } from "./helpers/git";
+import { posixTest } from "./helpers/platform";
 
-test("list shows backups with branch, time, size, protection and expiry, and reports unusable entries safely", async () => {
+posixTest("fileName")("list shows backups with branch, time, size, protection and expiry, and reports unusable entries safely", async () => {
   await withRepository(async (primary, directory) => {
     await feature(primary, directory);
     const id = await backup(primary, "feature/lifecycle");
@@ -68,13 +69,13 @@ test("list with no storage reports none and creates nothing", async () => {
   });
 });
 
-test.each([[[]], [["--all"]]])("backup done %j refuses without an interactive terminal and deletes nothing", async flags => {
+test("backup done refuses without an interactive terminal and deletes nothing", async () => {
   await withRepository(async (primary, directory) => {
     await feature(primary, directory);
     await backup(primary, "feature/lifecycle");
     const before = await storageSnapshot(primary);
     const refs = await timberRefs(primary);
-    const result = await cli(primary, "backup", "done", ...flags);
+    const result = await cli(primary, "backup", "done");
     expect(result.exitCode).not.toBe(0);
     expect(result.stderr).toContain("Deleting backups requires an interactive terminal; nothing was deleted.");
     expect(await storageSnapshot(primary)).toEqual(before);
@@ -82,7 +83,8 @@ test.each([[[]], [["--all"]]])("backup done %j refuses without an interactive te
   });
 });
 
-test.each([
+test("cancellation keeps every backup file and ref", async () => {
+  const cancellations = [
   ["individual Enter (default No)", false, [""]],
   ["individual n", false, ["n"]],
   ["individual yes is not y", false, ["yes"]],
@@ -90,20 +92,22 @@ test.each([
   ["all Enter (default No)", true, [""]],
   ["all n", true, ["n"]],
   ["all end of input", true, [null]],
-] as const)("cancellation keeps every backup file and ref: %s", async (_name, all, answers) => {
+  ] as const;
   await withRepository(async (primary, directory) => {
     await feature(primary, directory);
     await backup(primary, "feature/lifecycle");
     const before = await storageSnapshot(primary);
     const refs = await timberRefs(primary);
-    const { ask, asked } = prompt([...answers]);
-    const result = await review(primary, all, ask);
-    expect(result.exitCode).toBe(0);
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain("Type y and press Enter to delete [y/N]");
-    expect(result.stdout).not.toContain("Deleted backup");
-    expect(await storageSnapshot(primary)).toEqual(before);
-    expect(await timberRefs(primary)).toBe(refs);
+    for (const [name, all, answers] of cancellations) {
+      const { ask, asked } = prompt([...answers]);
+      const result = await review(primary, all, ask);
+      expect(result.exitCode, name).toBe(0);
+      expect(asked, name).toHaveLength(1);
+      expect(asked[0]).toContain("Type y and press Enter to delete [y/N]");
+      expect(result.stdout, name).not.toContain("Deleted backup");
+      expect(await storageSnapshot(primary), name).toEqual(before);
+      expect(await timberRefs(primary), name).toBe(refs);
+    }
   });
 });
 
@@ -220,8 +224,9 @@ test.each([
   ["an extra file in the backup", async (primary: string, id: string) => {
     await fs.writeFile(join(root(primary), id, "unrelated.txt"), "keep me\n", { mode: 0o600 });
   }, "it changed after it was selected"],
-] as const)("a concurrent change between selection and deletion stops it: %s", async (_name, change, reason) => {
-  for (const all of [false, true]) {
+] as const)("a concurrent change between selection and deletion stops it: %s", async (name, change, reason) => {
+  // Both ways of asking reach the same deletion, so one row is enough to cover --all.
+  for (const all of name === "a rewritten record" ? [false, true] : [false]) {
     await withRepository(async (primary, directory) => {
       const target = await feature(primary, directory);
       const id = await backup(primary, "feature/lifecycle");

@@ -13,6 +13,7 @@ import { rebaseWorktree, resolveRebaseTarget } from "../src/git/rebase";
 import type { CommandContext, CommandServices } from "../src/services";
 import { git, withRepository } from "./helpers/git";
 import { advance, cli, commit, fixture, paused } from "./helpers/rebase";
+import { posixTest } from "./helpers/platform";
 
 interface Setup { primary: string; directory: string; publisher: string; target: string; agent: string }
 
@@ -71,7 +72,7 @@ async function finishByHand(primary: string, target: string, args: string[]): Pr
 }
 const taskFile = async (target: string) => Bun.file(join(await git(target, "rev-parse", "--absolute-git-dir"), "timber-rebase-resolve-task.txt")).exists();
 
-test("assistant resolves, stages and continues; task carries config then CLI note; backup made first", async () => {
+posixTest("shellScript")("assistant resolves, stages and continues; task carries config then CLI note; backup made first", async () => {
   await withRepository(async (primary, directory) => {
     const s = await conflicted(primary, directory, [
       `cp "$TIMBER_TASK_FILE" ${JSON.stringify(join(directory, "task-copy.txt"))}`,
@@ -126,7 +127,7 @@ test("the recovery backup gets terminal progress in an interactive run", async (
   });
 });
 
-test.each([["y", 0], ["", 1]] as const)("staged-only assistant: continue answer %j returns %d and never continues on no", async (answer, code) => {
+posixTest("shellScript").each([["y", 0], ["", 1]] as const)("staged-only assistant: continue answer %j returns %d and never continues on no", async (answer, code) => {
   await withRepository(async (primary, directory) => {
     const s = await conflicted(primary, directory, "printf 'merged\\n' > tracked.txt\ngit add -- tracked.txt");
     const result = await invoke(primary, [s.target, "--resolve"], { answers: [answer] });
@@ -144,7 +145,7 @@ test.each([["y", 0], ["", 1]] as const)("staged-only assistant: continue answer 
   });
 });
 
-test("assistant failure and termination keep the paused rebase, files and index intact", async () => {
+posixTest("shellScript")("assistant failure and termination keep the paused rebase, files and index intact", async () => {
   for (const [script, code] of [["exit 3", 3], ["kill -TERM $$", 143]] as const) {
     await withRepository(async (primary, directory) => {
       const s = await conflicted(primary, directory, script);
@@ -171,7 +172,7 @@ test("assistant failure and termination keep the paused rebase, files and index 
   }
 });
 
-test("changes outside the conflict set are listed with the backup before the continue offer", async () => {
+posixTest("shellScript")("changes outside the conflict set are listed with the backup before the continue offer", async () => {
   await withRepository(async (primary, directory) => {
     const s = await conflicted(primary, directory, "printf 'x\\n' > tracked.txt\ngit add -- tracked.txt\nprintf 'oops\\n' > 'old name.txt'\nprintf 'new\\n' > stray.txt");
     const result = await invoke(primary, [s.target, "--resolve"], { answers: ["n"] });
@@ -186,7 +187,7 @@ test("changes outside the conflict set are listed with the backup before the con
   });
 });
 
-test("a later conflict after the continue prompt stops with guidance; rerunning --resolve attaches", async () => {
+posixTest("shellScript")("a later conflict after the continue prompt stops with guidance; rerunning --resolve attaches", async () => {
   await withRepository(async (primary, directory) => {
     const s = await conflicted(primary, directory, "printf 'first\\n' > tracked.txt\ngit add -- tracked.txt");
     await commit(s.target, "second.txt", "feature second\n");
@@ -205,7 +206,7 @@ test("a later conflict after the continue prompt stops with guidance; rerunning 
   });
 });
 
-test("attach backs up a partial manual resolution and leaves it untouched when the assistant does nothing", async () => {
+posixTest("shellScript")("attach backs up a partial manual resolution and leaves it untouched when the assistant does nothing", async () => {
   await withRepository(async (primary, directory) => {
     const s = await conflicted(primary, directory, "exit 0");
     expect((await cli(primary, "rebase", s.target)).exitCode).toBe(1);
@@ -310,7 +311,7 @@ test("--resolve refuses other in-progress operations without launching", async (
   });
 });
 
-test("an assistant that aborts, or leaves stray edits after completing, is reported; a skip warns about lost commits", async () => {
+posixTest("shellScript")("an assistant that aborts, or leaves stray edits after completing, is reported; a skip warns about lost commits", async () => {
   await withRepository(async (primary, directory) => {
     const s = await conflicted(primary, directory, "git rebase --abort");
     const tip = await git(s.target, "rev-parse", "HEAD");
@@ -335,7 +336,7 @@ test("an assistant that aborts, or leaves stray edits after completing, is repor
   });
 });
 
-test("unstaged conflict edits and ref moves are seen; odd conflict names render safely", async () => {
+posixTest("shellScript")("unstaged conflict edits and ref moves are seen; odd conflict names render safely", async () => {
   await withRepository(async (primary, directory) => {
     const { publisher, target } = await fixture(primary, directory);
     const name = "odd \"name\"\n.txt";

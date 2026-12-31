@@ -8,6 +8,7 @@ import { resolveBase } from "../src/git/branches";
 import { discoverRepository } from "../src/git/repository";
 import type { RepositoryConfig, RemoteBranch } from "../src/types";
 import { git, withRepository } from "./helpers/git";
+import { posixTest } from "./helpers/platform";
 
 const config = (worktreeDir: string | null = null): RepositoryConfig => ({
   baseBranch: null, remote: null, worktreeDir, editor: null, agent: null,
@@ -162,7 +163,7 @@ test("checked-out local branch reports existing path without changing work", asy
 test("configured directory cannot target primary repository through direct or symlink path", async () => {
   await withRepository(async (primary, directory) => {
     const link = join(directory, "linked primary");
-    await symlink(primary, link);
+    await symlink(primary, link, "junction");
     const repository = await discoverRepository(primary);
     const base = await resolveBase(repository, config(), "trunk");
     const refs = await git(primary, "show-ref");
@@ -180,7 +181,7 @@ test("external symlink worktree directory creates a verifiable worktree", async 
     const physicalRoot = join(directory, "external worktrees");
     const linkedRoot = join(directory, "linked worktrees");
     await mkdir(physicalRoot);
-    await symlink(physicalRoot, linkedRoot);
+    await symlink(physicalRoot, linkedRoot, "junction");
     const repository = await discoverRepository(primary);
     const base = await resolveBase(repository, config(), "trunk");
     const result = await createWorktree(repository, { kind: "new", branch: "feature/external", base }, config(linkedRoot));
@@ -291,7 +292,7 @@ test("concurrent duplicate creation has one winner and preserves its worktree", 
   });
 });
 
-test("directory created after preflight is rejected without adopting it", async () => {
+posixTest("shellScript")("directory created after preflight is rejected without adopting it", async () => {
   await withRepository(async (primary, directory) => {
     const root = join(directory, "targets");
     await mkdir(root);
@@ -307,7 +308,7 @@ test("directory created after preflight is rejected without adopting it", async 
   });
 });
 
-test("directory replaced by primary symlink after preflight cannot redirect creation", async () => {
+posixTest("shellScript")("directory replaced by primary symlink after preflight cannot redirect creation", async () => {
   await withRepository(async (primary, directory) => {
     const root = join(directory, "late symlink");
     const refs = await git(primary, "show-ref");

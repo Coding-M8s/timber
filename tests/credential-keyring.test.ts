@@ -19,6 +19,7 @@ import { SetupCancelled, SetupVisibilityError } from "../src/setup/types";
 import type { SetupPrompt, SetupTarget } from "../src/setup/types";
 import { fakeKeyring } from "./helpers/keyring";
 import { repositoryFixture } from "./helpers/services";
+import { posixTest } from "./helpers/platform";
 
 const repoA = "/synthetic/repo-a/.git";
 const jira = { siteUrl: "https://example.atlassian.net" };
@@ -280,7 +281,7 @@ test("a locked file delays nothing and leaves no item behind", async () => {
   });
 });
 
-test("an incomplete rollback keeps the new item, and an unremovable old one is reported", async () => {
+posixTest("fileMode")("an incomplete rollback keeps the new item, and an unremovable old one is reported", async () => {
   await fixture(async (env, files) => {
     await seed(env);
     const keyring = use(fakeKeyring(() => ({ delete: async () => false })));
@@ -428,7 +429,7 @@ test("setup without a keyring says where the keys are and why", async () => {
     const session = createLinearSetupSession({ ...env, SSH_CONNECTION: "synthetic" });
     await session.edit(prompt(["keep", false]), out.io);
     expect(out.output()).toContain(files.linear);
-    expect(out.output()).toContain("plaintext");
+    expect(out.output()).toMatch(/plaintext/iu);
     expect(out.output()).toContain("This is an SSH session");
     const unreachable = capture();
     await createLinearSetupSession(env).edit(prompt(["keep", false]), unreachable.io);

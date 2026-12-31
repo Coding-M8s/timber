@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
+import { posixTest } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, ...args: string[]) => execa(process.execPath, [entry, ...args], {
@@ -17,7 +18,7 @@ async function configure(primary: string, hooks: readonly string[], extra = "") 
     `base_branch = "trunk"\n${extra}\n[hooks]\npost_create = ${JSON.stringify(hooks)}\n`);
 }
 
-test("new runs sequential hooks before editor with cwd and ticket context", async () => {
+posixTest("posixShell")("new runs sequential hooks before editor with cwd and ticket context", async () => {
   await withRepository(async (primary, directory) => {
     const target = join(directory, "primary repo-worktrees", "TIM-7-setup");
     const editorCapture = join(directory, "editor capture");
@@ -115,7 +116,7 @@ test("open creates a tracking worktree and retains it when setup fails", async (
   });
 });
 
-test("explicit setup reads only primary config and treats hostile paths/branches as environment data", async () => {
+posixTest("fileName")("explicit setup reads only primary config and treats hostile paths/branches as environment data", async () => {
   await withRepository(async (primary, directory) => {
     const marker = join(directory, "injected");
     const branch = "TIM-8-$(touch${IFS}injected);'quoted";

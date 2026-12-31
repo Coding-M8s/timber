@@ -5,7 +5,35 @@
  */
 export type Os = "linux" | "darwin" | "win32";
 
-export const platformFiles: Record<string, { os: readonly Os[]; reason: string }> = {};
+const posix: readonly Os[] = ["linux", "darwin"];
+const editorTerminals = "Timber does not open editor terminals (Orca and VS Code) on Windows";
+const terminal = "the tests drive a POSIX pseudo-terminal or check its exact output";
+const posixShell = "the tests run POSIX shells or tools that Windows does not have";
+const windowsOnly = "the tests cover Windows itself: PowerShell, access lists, long paths and programs";
+
+export const platformFiles: Record<string, { os: readonly Os[]; reason: string }> = {
+  "tests/agent.integration.test.ts": { os: posix, reason: terminal },
+  "tests/app-crew-windows.integration.test.ts": { os: ["win32"], reason: windowsOnly },
+  "tests/cleanup-races.test.ts": { os: posix, reason: "a fake Git written as a #!/bin/sh script changes the repository at an exact step" },
+  "tests/completion-bash.test.ts": { os: posix, reason: posixShell },
+  "tests/completion-shells.test.ts": { os: posix, reason: posixShell },
+  "tests/done-preservation.integration.test.ts": { os: posix, reason: terminal },
+  "tests/editor-terminal-compiled.test.ts": { os: posix, reason: editorTerminals },
+  "tests/editor-terminal-runner.test.ts": { os: posix, reason: editorTerminals },
+  "tests/editor-terminals.integration.test.ts": { os: posix, reason: editorTerminals },
+  "tests/orca.test.ts": { os: posix, reason: editorTerminals },
+  "tests/pty-runner.test.ts": { os: ["linux"], reason: "it checks the tests' own terminal helper through /proc and Linux terminal behavior" },
+  "tests/release-tag.test.ts": { os: posix, reason: "a fake gh written as a #!/bin/sh script answers the release script, which only Linux runs" },
+  "tests/release.integration.test.ts": { os: posix, reason: "it builds the Linux and macOS program; smoke-release-windows.ps1 checks the Windows one" },
+  "tests/selection.integration.test.ts": { os: posix, reason: terminal },
+  "tests/uninstall.test.ts": { os: posix, reason: "timber uninstall is refused on Windows" },
+  "tests/vscode-bridge.test.ts": { os: posix, reason: editorTerminals },
+  "tests/vscode-session.test.ts": { os: posix, reason: editorTerminals },
+  "tests/vscode-spool-watch.test.ts": { os: posix, reason: editorTerminals },
+  "tests/vscode-terminals.integration.test.ts": { os: posix, reason: editorTerminals },
+  "tests/windows-records.integration.test.ts": { os: ["win32"], reason: windowsOnly },
+  "tests/windows.integration.test.ts": { os: ["win32"], reason: windowsOnly },
+};
 
 /** Tests of a change too shared to run every test near it: one pass over the real commands. */
 export const smokeFiles: readonly string[] = [
@@ -15,6 +43,7 @@ export const smokeFiles: readonly string[] = [
 /** Test files (glob) that reach source through the CLI, and the source (globs) they are closest to. */
 export const coverage: Record<string, readonly string[]> = {
   "tests/agent.integration.test.ts": ["src/agent.ts"],
+  "tests/app-crew-commands.test.ts": ["src/app-crew-commands.ts"],
   "tests/app-crew.integration.test.ts": ["src/app-crew.ts", "src/app-crew-commands.ts"],
   "tests/app-handoff.integration.test.ts": ["src/app-handoff.ts"],
   "tests/arena-result-file.integration.test.ts": ["src/arena/report.ts", "src/commands/arena-new.ts"],
@@ -25,6 +54,7 @@ export const coverage: Record<string, readonly string[]> = {
   "tests/commit-base.integration.test.ts": ["src/git/commit-base.ts"],
   "tests/completion-*.test.ts": ["src/completion/*.ts"],
   "tests/completion.integration.test.ts": ["src/completion/*.ts"],
+  "tests/contracts.test.ts": ["src/services.ts", "src/types.ts"],
   "tests/credential-keyring.integration.test.ts": ["src/platform/keyring*.ts", "src/platform/stored-secret.ts"],
   "tests/dependencies.test.ts": ["package.json"],
   "tests/done-*.integration.test.ts": ["src/commands/done.ts", "src/git/cleanup*.ts"],

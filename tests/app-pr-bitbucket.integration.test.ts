@@ -12,6 +12,7 @@ import { loadRepositoryConfig } from "../src/config";
 import { listBranches } from "../src/git/branches";
 import { discoverRepository } from "../src/git/repository";
 import { listWorktreeInventory } from "../src/git/worktrees";
+import { makePrivate } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const email = "dev@example.invalid";
@@ -525,6 +526,7 @@ test("the CLI on a Bitbucket remote reports a missing login and offline with no 
     await mkdir(join(saved, "timber", "credentials"), { recursive: true, mode: 0o700 });
     await chmod(join(saved, "timber", "credentials"), 0o700);
     await writeFile(join(saved, "timber", "credentials", "bitbucket.json"), JSON.stringify({ version: 1, email, token }), { mode: 0o600 });
+    await makePrivate(join(saved, "timber", "credentials"), join(saved, "timber", "credentials", "bitbucket.json"));
     const before = await snapshot(directory, paths);
     const signedOut = await cli(primary, home, {});
     const savedOffline = await cli(primary, saved, { HTTPS_PROXY: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9" });

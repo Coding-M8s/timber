@@ -2,6 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
+import { nativePath } from "./platform";
 
 const entry = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
 export type TraceEvent = { event: string; sid: string; argv?: string[]; worktree?: string };
@@ -15,5 +16,5 @@ export async function traced(cwd: string, directory: string, args: string[]) {
   });
   const events: TraceEvent[] = (await readFile(trace, "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
   const statuses = new Set(events.filter(event => event.event === "start" && event.argv?.includes("status")).map(event => event.sid));
-  return { result, events, statusPaths: events.filter(event => event.event === "def_repo" && statuses.has(event.sid)).map(event => event.worktree) };
+  return { result, events, statusPaths: events.filter(event => event.event === "def_repo" && statuses.has(event.sid)).map(event => event.worktree === undefined ? undefined : nativePath(event.worktree)) };
 }

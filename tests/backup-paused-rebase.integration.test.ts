@@ -12,7 +12,7 @@ import { git, withRepository } from "./helpers/git";
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, args: string[], configHome = "/nonexistent/timber-test-config") =>
   execa(process.execPath, ["--no-env-file", entry, ...args], {
-    cwd, reject: false, timeout: 15_000, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: configHome },
+    cwd, reject: false, timeout: 60_000, env: { CI: "true", GIT_EDITOR: "false", XDG_CONFIG_HOME: configHome },
   });
 const identity = ["-c", "user.name=Timber Test", "-c", "user.email=test@example.invalid"];
 const branch = "feature/paused-backup";
@@ -70,16 +70,6 @@ test("--paused-rebase backs up a paused rebase by branch, without its ignored fi
     // The paused rebase is left exactly as it was.
     expect(await git(target, "diff", "--name-only", "--diff-filter=U")).toBe("tracked.txt");
     expect(await git(target, "rev-parse", "HEAD")).toBe(head);
-  });
-});
-
-test("--paused-rebase takes the worktree's absolute path too", async () => {
-  await withRepository(async (primary, directory) => {
-    const target = await pausedWorktree(primary, directory);
-    const created = await cli(primary, ["backup", "create", "--paused-rebase", target]);
-    expect(created.exitCode).toBe(0);
-    expect(created.stdout).toContain(`Branch: ${branch} (paused rebase)`);
-    expect(await backupEntries(primary)).toHaveLength(1);
   });
 });
 

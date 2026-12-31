@@ -37,6 +37,10 @@ const root = mkdtempSync(join(tmpdir(), "timber-test-machine-"));
 process.env.XDG_CONFIG_HOME = join(root, "config");
 process.env.XDG_STATE_HOME = join(root, "state");
 process.env.XDG_DATA_HOME = join(root, "data");
+// Git must not read the person's own settings: they change what Git prints, and another program can
+// lock that file for a moment on Windows. Tests give the author of a commit themselves.
+process.env.GIT_CONFIG_GLOBAL = join(root, "gitconfig");
+writeFileSync(process.env.GIT_CONFIG_GLOBAL, "");
 // Inside a Timber app terminal this names the app's real handoff folder; PTY
 // tests running `new` would otherwise hand their worktrees to the live app.
 delete process.env.TIMBER_APP_HANDOFF;

@@ -43,7 +43,7 @@ function runningFiles(markers: string): string[] {
 async function run(files: string[], minutes: number, serial: boolean, extra: string[]): Promise<number> {
   const windows = process.platform === "win32";
   const markers = mkdtempSync(join(tmpdir(), "timber-test-run-"));
-  const args = ["test", serial ? "--parallel=1" : "--parallel", `--timeout=${windows ? 120_000 : 30_000}`,
+  const args = ["test", serial ? "--parallel=1" : "--parallel", `--timeout=${process.platform === "linux" ? 30_000 : 120_000}`,
     "--timings", "tests/timings.json", ...extra, ...files.map(file => `./${file}`)];
   const child = spawn(process.execPath, args, {
     cwd: root, stdio: "inherit", detached: !windows, env: { ...process.env, TIMBER_TEST_RUN: markers },

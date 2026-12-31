@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { git, withRepository } from "./helpers/git";
 import { absent, cli, removed, retained, snapshot, target, upstream } from "./helpers/done";
+import { posixTest } from "./helpers/platform";
 
 test("done selects a merged manual worktree by ticket and preserves unrelated work and remote refs", async () => {
   await withRepository(async (primary, directory) => {
@@ -30,7 +31,7 @@ test("done selects a merged manual worktree by ticket and preserves unrelated wo
   });
 });
 
-test("done from its own nested worktree uses primary config and keeps the branch explicitly", async () => {
+posixTest("openFolder")("done from its own nested worktree uses primary config and keeps the branch explicitly", async () => {
   await withRepository(async (primary, directory) => {
     const path = await target(primary, directory);
     const nested = join(path, "nested");
@@ -85,8 +86,8 @@ test("done refuses ambiguous prefixes, unchecked branches, and unknown paths wit
       expect(result.stdout).toBe("");
       expect(result.stderr).toMatch(diagnostic);
       if (input === "TIM-42") {
-        expect(result.stderr).toContain(first);
-        expect(result.stderr).toContain(second);
+        expect(result.stderr).toContain(JSON.stringify(first).slice(1, -1));
+        expect(result.stderr).toContain(JSON.stringify(second).slice(1, -1));
         expect(result.stderr).toContain("exact branch name or absolute worktree path");
       }
       await retained(primary, first, before);

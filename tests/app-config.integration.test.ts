@@ -5,10 +5,12 @@ import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
 import { checkAppIntegration } from "../src/app-config/check";
-import { knownSecrets, safeAppDiagnostic } from "../src/app-config/input";
+import { AppConfigInvalid, knownSecrets, safeAppDiagnostic } from "../src/app-config/input";
 import type { AppConfigInput } from "../src/app-config/input";
+import { draftConfig } from "../src/app-config/settings";
 import { configFileSchema, parseConfigSource } from "../src/config";
 import { renderConfig } from "../src/setup/render";
+import { makePrivate } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const exists = (path: string) => access(path).then(() => true, () => false);
@@ -41,7 +43,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>): Promise<vo
     let files = 0;
     const cli: Fixture["cli"] = async (...args) => {
       const result = await execa(process.execPath, ["--no-env-file", entry, "__app-config", ...args], {
-        cwd: primary, reject: false, timeout: 20_000, stdin: "ignore",
+        cwd: primary, reject: false, timeout: 60_000, stdin: "ignore",
         env: { ...env, JIRA_EMAIL: undefined, JIRA_API_TOKEN: undefined, LINEAR_API_KEY: undefined, BITBUCKET_EMAIL: undefined, BITBUCKET_API_TOKEN: undefined, GH_TOKEN: undefined, GITHUB_TOKEN: undefined },
       });
       return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, args };
@@ -70,6 +72,7 @@ test("read reports scope values, inherited effective values and the destination 
   await withFixture(async fixture => {
     // Setup creates these private; mirror that so the result does not depend on umask.
     await mkdir(join(fixture.globalConfig, ".."), { recursive: true, mode: 0o700 });
+    await makePrivate(join(fixture.globalConfig, ".."));
     await writeFile(fixture.globalConfig, 'remote = "upstream"\nbase_branch = "main"\n[agent]\ncommand = "claude"\n');
     const source = 'base_branch = "trunk"\nagent = false\n';
     await writeFile(fixture.config, source);
@@ -160,7 +163,7 @@ test("apply to the global scope works outside a repository and creates the desti
   });
 });
 
-test.each([
+const invalidDrafts = [
   ["a wrong type", { ...draft, editor: { command: 7 } }, "editor.command is invalid"],
   ["an unsupported key", { ...draft, colour: "PRIVATE-VALUE" }, "colour is not supported"],
   ["a non-Atlassian Jira site", { ...draft, jira: { site_url: "https://PRIVATE-VALUE.example.com" } }, "jira.site_url is invalid"],
@@ -176,7 +179,19 @@ test.each([
   ["a non-table workflows", { ...draft, workflows: ["PRIVATE-VALUE"] }, "workflows is invalid"],
   ["an edited arena", { ...draft, arena: false }, "arena cannot be changed here"],
   ["an edited backup retention", { ...draft, backup_retention_days: 3 }, "backup_retention_days cannot be changed here"],
-])("apply with %s names the field, prints no value, and changes nothing", async (_name, values, field) => {
+] as const;
+
+test.each(invalidDrafts)("a draft with %s names the field and no value", (_name, values, field) => {
+  let refused: unknown;
+  try { draftConfig(values as Record<string, unknown>, parseConfigSource('base_branch = "trunk"\n', "saved")); }
+  catch (error) { refused = error; }
+  expect(refused).toBeInstanceOf(AppConfigInvalid);
+  expect((refused as AppConfigInvalid).fields).toEqual([field]);
+  expect((refused as Error).message).not.toContain("PRIVATE-VALUE");
+});
+
+// One draft for each way draftConfig refuses: its own name check, the schema, and the kept settings.
+test.each(invalidDrafts.filter(([name]) => ["a __proto__ workflow name", "an unsupported key", "an edited arena"].includes(name)))("apply with %s names the field, prints no value, and changes nothing", async (_name, values, field) => {
   await withFixture(async fixture => {
     const source = 'base_branch = "trunk"\n\n[workflows.review]\npost_create = ["bun test"]\n';
     await writeFile(fixture.config, source);

@@ -6,6 +6,7 @@ import { inspectSetupTarget, saveSetupConfig } from "../src/setup/storage";
 import { renderConfig } from "../src/setup/render";
 import { createSetupPrompt } from "../src/setup/terminal";
 import { git, withRepository } from "./helpers/git";
+import { posixTest } from "./helpers/platform";
 
 const env = (directory: string) => ({ HOME: directory, XDG_CONFIG_HOME: join(directory, "config") });
 
@@ -129,7 +130,7 @@ test("no-clobber publication preserves a config created after the final recheck"
   });
 });
 
-test("symlink settings are refused without altering their target", async () => {
+posixTest("symlink")("symlink settings are refused without altering their target", async () => {
   await withRepository(async (primary, directory) => {
     const elsewhere = join(directory, "keep.toml");
     await writeFile(elsewhere, 'remote = "keep"\n');
@@ -197,7 +198,7 @@ test("a cooperating writer lock prevents a second setup without altering files",
   });
 });
 
-test("failed save preserves a concurrent exclusion permission edit during rollback", async () => {
+posixTest("fileMode")("failed save preserves a concurrent exclusion permission edit during rollback", async () => {
   await withRepository(async (primary, directory) => {
     const target = await inspectSetupTarget(false, primary, env(directory));
     await expect(saveSetupConfig(target, renderConfig({}), false, undefined, {

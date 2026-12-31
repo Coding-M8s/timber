@@ -1,10 +1,11 @@
-import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
+import { nativeOutput, removeDirectory } from "./platform";
 
 export async function git(cwd: string, ...args: string[]): Promise<string> {
-  return (await execa("git", args, { cwd, env: { GIT_OPTIONAL_LOCKS: "0" } })).stdout;
+  return nativeOutput(args, (await execa("git", args, { cwd, env: { GIT_OPTIONAL_LOCKS: "0" } })).stdout);
 }
 
 export async function withRepository(run: (primary: string, directory: string) => Promise<void>): Promise<void> {
@@ -24,6 +25,6 @@ export async function withRepository(run: (primary: string, directory: string) =
     await git(primary, "-c", "user.name=Timber Test", "-c", "user.email=test@example.invalid", "commit", "-m", "initial");
     await run(primary, directory);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await removeDirectory(directory);
   }
 }

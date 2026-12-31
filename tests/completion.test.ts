@@ -4,6 +4,7 @@ import { createCli, runCli } from "../src/cli";
 import { parseBashCompletion } from "../src/completion/bash";
 import { completionCandidates } from "../src/completion/candidates";
 import { candidates } from "./helpers/completion";
+import { posixTest } from "./helpers/platform";
 
 test("completion discovers commands and filters their prefix outside Git", async () => {
   expect(await candidates("timber ")).toEqual(["arena", "backup", "base", "branch", "completion", "crew", "done", "help", "ls", "merge", "new", "open", "pr", "publish", "rebase", "review", "setup", "shell-init", "skills", "uninstall", "update"]);
@@ -112,7 +113,7 @@ test("Fish argv transport matches shared candidate requests", async () => {
   expect(conflict.stderr).toContain("Cannot combine --bash and --fish");
 });
 
-test("Fish transport omits tab paths instead of suggesting a truncated selector", async () => {
+posixTest("fileName")("Fish transport omits tab paths instead of suggesting a truncated selector", async () => {
   const { withRepository, git } = await import("./helpers/git");
   const { join } = await import("node:path");
   await withRepository(async (primary, directory) => {
@@ -167,7 +168,7 @@ test("shell line continuations do not introduce empty arguments", async () => {
   expect(await candidates("timber \\\n open --no-")).toEqual(["--no-agent", "--no-editor", "--no-setup"]);
 });
 
-test("Bash transport declines retained prefixes with active shell expansion", async () => {
+posixTest("fileName")("Bash transport declines retained prefixes with active shell expansion", async () => {
   const { withRepository, git } = await import("./helpers/git");
   const { join } = await import("node:path");
   await withRepository(async (primary, directory) => {

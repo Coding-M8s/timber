@@ -8,6 +8,7 @@ import { placeholderHandlers, runCli } from "../src/cli";
 import { candidates } from "./helpers/completion";
 import { withArena } from "./helpers/arena";
 import { git } from "./helpers/git";
+import { posixTest } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const runner = fileURLToPath(new URL("./helpers/pty-runner.py", import.meta.url));
@@ -49,7 +50,7 @@ test("real CLI inspection and exact winner selection work unattended without lau
 });
 
 for (const selection of ["chooser-cancel", "confirm-cancel", "confirm-pick"] as const)
-test(`real interactive pick ${selection} restores terminal and respects confirmation`, async () => {
+posixTest("terminal")(`real interactive pick ${selection} restores terminal and respects confirmation`, async () => {
   await withArena(async f => {
     const [winner, loser] = f.manifest.attempts;
     const manifest = await readFile(f.manifestPath), refs = await git(f.primary, "show-ref");

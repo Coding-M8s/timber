@@ -18,7 +18,7 @@ import { git, withRepository } from "./helpers/git";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, ...args: string[]) => execa(process.execPath, ["--no-env-file", entry, ...args], {
-  cwd, reject: false, timeout: 15_000, env: { CI: "true", XDG_CONFIG_HOME: "/nonexistent/timber-test-config" },
+  cwd, reject: false, timeout: 60_000, env: { CI: "true", XDG_CONFIG_HOME: "/nonexistent/timber-test-config" },
 });
 const config: RepositoryConfig = { baseBranch: null, remote: null, worktreeDir: null, editor: null, agent: null };
 
@@ -39,8 +39,8 @@ async function created(primary: string): Promise<string> {
 }
 
 describe.skipIf(process.platform === "win32")("Timber folders that other users can read", () => {
-  test.each(["timber", "backups", "timber backups"])("backup commands repair %s at 0755", async label => {
-    const names = label.split(" ") as (keyof ReturnType<typeof folders>)[];
+  test("backup commands repair both folders at 0755", async () => {
+    const names = ["timber", "backups"] as const;
     await withRepository(async (primary, directory) => {
       await linked(primary, directory);
       await created(primary);
@@ -59,7 +59,8 @@ describe.skipIf(process.platform === "win32")("Timber folders that other users c
     });
   });
 
-  test.each([0o775, 0o777, 0o720])("folders others can write to (%d) are refused and left unchanged", async bits => {
+  test("folders others can write to are refused and left unchanged", async () => {
+    const bits = 0o775;
     await withRepository(async (primary, directory) => {
       await linked(primary, directory);
       await created(primary);
@@ -71,6 +72,11 @@ describe.skipIf(process.platform === "win32")("Timber folders that other users c
         expect(result.stderr).toContain(`Unsafe Timber folder ${backups}: others can write to it.`);
         expect(result.stderr).toContain(`chmod 700 '${backups}'`);
         expect(await mode(backups)).toBe(bits);
+      }
+      for (const other of [0o777, 0o720]) {
+        await fs.chmod(backups, other);
+        await expect(ensurePrivateFolder(backups)).rejects.toThrow("others can write to it");
+        expect(await mode(backups)).toBe(other);
       }
     });
   });

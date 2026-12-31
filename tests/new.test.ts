@@ -4,6 +4,7 @@ import { JiraLookupFailure } from "../src/jira/client";
 import { createServiceDouble, repositoryFixture, worktreeFixture } from "./helpers/services";
 import type { CommandContext } from "../src/services";
 import type { RepositoryConfig, ValidatedBase } from "../src/types";
+import { quoted } from "./helpers/platform";
 
 const config: RepositoryConfig = {
   baseBranch: "trunk", remote: null, worktreeDir: null, editor: null, agent: null,
@@ -396,7 +397,7 @@ test("new refuses noninteractively with a safely quoted open command", async () 
     await expect(g.handler(name, {}, g.h.value)).rejects.toThrow(
       `Branch ${name} already exists on origin. Did you mean timber open? No worktree was created.`);
     await expect(g.handler(name, {}, g.h.value)).rejects.toThrow(
-      `timber open -- '${("origin/" + name).replaceAll("'", "'\\''")}'`);
+      `timber open -- ${quoted("origin/" + name)}`);
     expect(g.opened).toEqual([]);
     expect(g.calls).toEqual([]);
   }

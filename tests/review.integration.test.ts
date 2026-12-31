@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { git } from "./helpers/git";
-import { branch, capture, example, examplePath, offline, refs, services, withReviewRepositories } from "./helpers/review";
+import { branch, capture, example, exampleFile, offline, refs, services, withReviewRepositories } from "./helpers/review";
 import { runReviewDecide, runReviewDecisions, runReviewPublish, runReviewShow, runReviewSync } from "../src/commands/review";
 import { ReviewSession } from "../src/review/service";
 import { readAppReview } from "../src/commands/app-review";
@@ -35,7 +35,7 @@ const decisionsOf = async (cwd: string) => {
 test("publish pushes a round to the hidden ref only; show reads it on another machine; normal fetch and push are unchanged", async () => {
   await withReviewRepositories(async ({ directory, remote, a, b }) => {
     const fetchConfig = await git(a, "config", "--get-all", "remote.origin.fetch");
-    const published = await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    const published = await publish(a, exampleFile, { shot: [await shot(directory)] });
     expect(published).toMatchObject({ code: 0, stderr: [] });
     expect(published.stdout.join("")).toBe(`Published round 1 of ${branch} to origin (${ref}).\n`);
     expect(await git(remote, "ls-tree", "-r", "--name-only", ref)).toBe("rounds/1/review.json\nrounds/1/shots/sync-output.png");
@@ -66,22 +66,22 @@ test("a refused or offline publish changes no ref, index or file", async () => {
   await withReviewRepositories(async ({ directory, remote, a }) => {
     const before = [await refs(a), await refs(remote), await git(a, "status", "--porcelain")];
     // Evidence names a shot that was not passed.
-    await expect(publish(a, examplePath.pathname)).rejects.toThrow('evidence names "sync-output.png"; pass it with --shot.');
+    await expect(publish(a, exampleFile)).rejects.toThrow('evidence names "sync-output.png"; pass it with --shot.');
     const wrong = await example();
     wrong.target.branch = "main";
     await writeFile(join(directory, "wrong.json"), JSON.stringify(wrong));
     await expect(publish(a, join(directory, "wrong.json"))).rejects.toThrow('target.branch is "main"');
     await expect(publish(a, join(directory, "wrong.json"), { round: "2" })).rejects.toThrow('target.branch is "main"');
-    await expect(offline(a, async () => publish(a, examplePath.pathname, { shot: [await shot(directory)] })))
+    await expect(offline(a, async () => publish(a, exampleFile, { shot: [await shot(directory)] })))
       .rejects.toThrow('Could not read the remote "origin"');
     expect([await refs(a), await refs(remote), await git(a, "status", "--porcelain")]).toEqual(before);
-    await expect(publish(a, examplePath.pathname, { shot: [await shot(directory)], round: "2" })).rejects.toThrow("There is no round 2 to replace; the review has no rounds.");
+    await expect(publish(a, exampleFile, { shot: [await shot(directory)], round: "2" })).rejects.toThrow("There is no round 2 to replace; the review has no rounds.");
   });
 });
 
 test("two logins decide at once with no conflict; one login on two machines merges per finding", async () => {
   await withReviewRepositories(async ({ directory, remote, a, b }) => {
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await publish(a, exampleFile, { shot: [await shot(directory)] });
     // Alice decides on machine A while offline: saved locally, not pushed.
     const local = await offline(a, () => decide(a, "alice", { finding: "push-moves-ref", pick: "fix" }));
     expect(local.code).toBe(1);
@@ -117,7 +117,7 @@ test("two logins decide at once with no conflict; one login on two machines merg
 test("a new round warns about slugs that vanished, naming who decided on them; a replaced round keeps its number", async () => {
   await withReviewRepositories(async ({ directory, a, b }) => {
     const shotPath = await shot(directory);
-    await publish(a, examplePath.pathname, { shot: [shotPath] });
+    await publish(a, exampleFile, { shot: [shotPath] });
     await decide(b, "bob", { finding: "long-name", pick: "leave" });
     const next = await example();
     next.findings = next.findings.filter((item: { slug: string }) => item.slug !== "long-name");
@@ -136,7 +136,7 @@ test("a new round warns about slugs that vanished, naming who decided on them; a
     const json = capture(a);
     await runReviewDecisions({ json: true }, json.context, services());
     expect(JSON.parse(json.stdout.join("")).decisions[0]).toMatchObject({ login: "bob", orphaned: ["long-name"] });
-    const replaced = await publish(b, examplePath.pathname, { shot: [shotPath], round: "2" });
+    const replaced = await publish(b, exampleFile, { shot: [shotPath], round: "2" });
     expect(replaced.stdout.join("")).toContain("Published round 2 of");
     expect(replaced.stderr).toEqual([]);
     const shown = capture(a);
@@ -152,7 +152,7 @@ test("a new round warns about slugs that vanished, naming who decided on them; a
 
 test("damaged content on the ref is skipped with a warning, not trusted", async () => {
   await withReviewRepositories(async ({ directory, a }) => {
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await publish(a, exampleFile, { shot: [await shot(directory)] });
     const session = new ReviewSession(a, branch, "origin");
     const tree = new Map([...(await session.git.tree((await session.git.resolve(ref))!))].map(([path, entry]) => [path, entry.id]));
     tree.set("decisions/mallory.json", await session.git.hash("{\"version\":1}"));
@@ -172,7 +172,7 @@ test("damaged content on the ref is skipped with a warning, not trusted", async 
 // Timber 0.5.5 and older meet a deduction's `finding` as this Timber meets a key it does not know.
 test("a deduction key this Timber does not know makes only that round unreadable, and publish refuses it", async () => {
   await withReviewRepositories(async ({ directory, a }) => {
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await publish(a, exampleFile, { shot: [await shot(directory)] });
     const newer = await example();
     newer.score.deductions[0].later = "x";
     const file = join(directory, "newer.json");
@@ -205,7 +205,7 @@ test("a deduction key this Timber does not know makes only that round unreadable
 
 test("a push over a remote that moved meanwhile is rejected, not forced, and changes nothing", async () => {
   await withReviewRepositories(async ({ directory, remote, a, b }) => {
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await publish(a, exampleFile, { shot: [await shot(directory)] });
     const session = new ReviewSession(a, branch, "origin");
     const stale = (await session.git.resolve(ref))!;
     await decide(b, "bob", { finding: "long-name", pick: "fix" });
@@ -250,14 +250,14 @@ test("hostile text on the ref reaches the terminal escaped, and unknown paths ar
     expect(record.problem).toContain("\\u001b[31mEVIL\\nfake");
     await expect(decide(a, "alice", { finding: "long-name", pick: "fix" })).rejects.toThrow("Round 2 cannot be read");
     // A rewrite carries only the paths Timber reads.
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)], round: "2" });
+    await publish(a, exampleFile, { shot: [await shot(directory)], round: "2" });
     expect(await git(a, "ls-tree", "--name-only", ref)).toBe("rounds");
   });
 });
 
 test("a push the remote refuses for another reason fails with the remote's reason, not a retry loop", async () => {
   await withReviewRepositories(async ({ directory, remote, a }) => {
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await publish(a, exampleFile, { shot: [await shot(directory)] });
     const hook = join(remote, "hooks", "pre-receive");
     await writeFile(hook, "#!/bin/sh\necho 'review refs are frozen' >&2\nexit 1\n", { mode: 0o755 });
     const before = await refs(a);
@@ -270,7 +270,7 @@ test("a push the remote refuses for another reason fails with the remote's reaso
 
 test("--branch names another branch; a detached HEAD needs it; --round shows one round", async () => {
   await withReviewRepositories(async ({ directory, a }) => {
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await publish(a, exampleFile, { shot: [await shot(directory)] });
     await git(a, "checkout", "-q", "--detach");
     await expect(runReviewShow({}, capture(a).context, services())).rejects.toThrow("This worktree has a detached HEAD; name the branch with --branch <branch>.");
     const shown = capture(a);
@@ -285,7 +285,7 @@ test("--branch names another branch; a detached HEAD needs it; --round shows one
 
 test("a review deleted on the remote stays deleted: sync, decide and show in a clone that fetched it drop its local refs", async () => {
   await withReviewRepositories(async ({ directory, remote, a, b }) => {
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await publish(a, exampleFile, { shot: [await shot(directory)] });
     expect((await decide(b, "bob", { finding: "push-moves-ref", pick: "retry" })).code).toBe(0);
     // An unsynced decision in B: its local ref is ahead of the fetched copy.
     await offline(b, () => decide(b, "bob", { question: "offline-mode", answer: "Keep it." }));
@@ -309,14 +309,14 @@ test("a review deleted on the remote stays deleted: sync, decide and show in a c
     expect(await git(a, "for-each-ref", "refs/timber")).toBe("");
 
     // A new publish starts a fresh review at round 1.
-    expect((await publish(b, examplePath.pathname, { shot: [await shot(directory)] })).code).toBe(0);
+    expect((await publish(b, exampleFile, { shot: [await shot(directory)] })).code).toBe(0);
     expect(await git(remote, "ls-tree", "-r", "--name-only", ref)).toBe("rounds/1/review.json\nrounds/1/shots/sync-output.png");
   });
 });
 
 test("a review show in a clone that fetched a deleted review drops its local refs too", async () => {
   await withReviewRepositories(async ({ directory, remote, a }) => {
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await publish(a, exampleFile, { shot: [await shot(directory)] });
     await git(remote, "update-ref", "-d", ref);
     const state = await new ReviewSession(a, branch, "origin").read();
     expect(state.rounds).toEqual([]);
@@ -327,7 +327,7 @@ test("a review show in a clone that fetched a deleted review drops its local ref
 
 test("a local review that was never pushed, with no fetched copy, is still pushed by sync", async () => {
   await withReviewRepositories(async ({ directory, remote, a }) => {
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await publish(a, exampleFile, { shot: [await shot(directory)] });
     const commit = await git(a, "rev-parse", ref);
     await git(remote, "update-ref", "-d", ref);
     await git(a, "update-ref", "-d", `refs/timber/review-remotes/origin/${branch}`);
@@ -340,11 +340,11 @@ test("a local review that was never pushed, with no fetched copy, is still pushe
 
 test("a review deleted and published again before a clone syncs drops that clone's old review instead of merging it in", async () => {
   await withReviewRepositories(async ({ directory, remote, a, b }) => {
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await publish(a, exampleFile, { shot: [await shot(directory)] });
     expect((await decide(b, "bob", { finding: "push-moves-ref", pick: "retry" })).code).toBe(0);
     const old = await git(b, "rev-parse", ref);
     await git(remote, "update-ref", "-d", ref);
-    expect((await publish(a, examplePath.pathname, { shot: [await shot(directory)] })).code).toBe(0);
+    expect((await publish(a, exampleFile, { shot: [await shot(directory)] })).code).toBe(0);
     const fresh = await git(remote, "rev-parse", ref);
     const out = capture(b);
     expect(await runReviewSync({}, out.context, services())).toBe(0);
@@ -357,10 +357,10 @@ test("a review deleted and published again before a clone syncs drops that clone
 
 test("show and decide in a clone that fetched a review deleted and published again drop the old review, then work on the new one", async () => {
   await withReviewRepositories(async ({ directory, remote, a, b }) => {
-    await publish(a, examplePath.pathname, { shot: [await shot(directory)] });
+    await publish(a, exampleFile, { shot: [await shot(directory)] });
     expect((await decide(b, "bob", { finding: "push-moves-ref", pick: "retry" })).code).toBe(0);
     await git(remote, "update-ref", "-d", ref);
-    expect((await publish(a, examplePath.pathname, { shot: [await shot(directory)] })).code).toBe(0);
+    expect((await publish(a, exampleFile, { shot: [await shot(directory)] })).code).toBe(0);
     const fresh = await git(remote, "rev-parse", ref);
     const state = await new ReviewSession(b, branch, "origin").read();
     expect(state.warnings.join(" ")).toContain("was deleted on origin and published again");

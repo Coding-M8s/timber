@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
+import { hookDirectory } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const cli = (cwd: string, ...args: string[]) => execa(process.execPath, [entry, ...args], {
-  cwd, reject: false, timeout: 10_000, env: { CI: "true" },
+  cwd, reject: false, timeout: 60_000, env: { CI: "true" },
 });
 
 async function absent(path: string): Promise<boolean> {
@@ -33,7 +34,7 @@ test("new, setup retry, open, ls, and safe cleanup work across one real reposito
       "commit", "-m", "prepare workflow fixtures");
     await git(primary, "branch", "-m", "main");
 
-    const hook = "printf \"%s\\n%s\\n%s\\n%s\\n%s\\n\" \"$PWD\" \"$TIMBER_REPO\" \"$TIMBER_WORKTREE\" \"$TIMBER_BRANCH\" \"$TIMBER_TASK_ID\" >> .setup-log";
+    const hook = "printf \"%s\\n%s\\n%s\\n%s\\n%s\\n\" \"" + hookDirectory + "\" \"$TIMBER_REPO\" \"$TIMBER_WORKTREE\" \"$TIMBER_BRANCH\" \"$TIMBER_TASK_ID\" >> .setup-log";
     await writeFile(join(primary, ".timber.toml"), [
       'base_branch = "main"',
       'worktree_dir = "../primary repo-worktrees"',

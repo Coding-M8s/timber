@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 import { git, withRepository } from "./helpers/git";
+import { hookDirectory, portableName, posixTest, windows } from "./helpers/platform";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const exists = (path: string) => access(path).then(() => true, () => false);
 const cli = (cwd: string, path: string, flags: string[] = [], env: NodeJS.ProcessEnv = {}) =>
   execa(process.execPath, [entry, "done", ...flags, "--", path], {
-    cwd, reject: false, timeout: 10_000, env: { CI: "true", ...env },
+    cwd, reject: false, timeout: 60_000, env: { CI: "true", ...env },
   });
 
 async function configure(primary: string, hooks: string[]) {
@@ -37,14 +38,15 @@ test("pre_delete runs in order with literal context before removal; keepBranch=f
   await withRepository(async (primary, directory) => {
     const branch = "TIM-63-'literal;$value";
     const path = await target(primary, directory, [
-      'printf "%s\\0" "$PWD" "$TIMBER_REPO" "$TIMBER_WORKTREE" "$TIMBER_BRANCH" "$TIMBER_TASK_ID" "${TIMBER_WORKFLOW-unset}" > "$TIMBER_TEST_REPORT"; printf "hook one\\n"',
+      'printf "%s\\0" "' + hookDirectory + '" "$TIMBER_REPO" "$TIMBER_WORKTREE" "$TIMBER_BRANCH" "$TIMBER_TASK_ID" "${TIMBER_WORKFLOW-unset}" > "$TIMBER_TEST_REPORT"; printf "hook one\\n"',
       'test -s "$TIMBER_TEST_REPORT" || exit 88; if read value; then exit 89; fi; printf "hook two\\n"; printf "hook stderr\\n" >&2',
-    ], branch, "linked ' $(touch injected) `touch injected` !\n\u001b\u009b\u2028");
+    ], branch, portableName("linked ' $(touch injected) `touch injected` !\n\u001b\u009b\u2028"));
     // A linked config is ignored and never read, even when invoking from that worktree.
     await writeFile(join(primary, ".git/info/exclude"), ".timber.toml\n");
     await writeFile(join(path, ".timber.toml"), "invalid [ config");
     const report = join(directory, "context");
-    const result = await cli(path, path, [], {
+    // Windows does not remove the folder a program runs in.
+    const result = await cli(windows ? primary : path, path, [], {
       TIMBER_TEST_REPORT: report, TIMBER_WORKFLOW: "stale", TIMBER_TASK_ID: "stale",
     });
     expect(result.exitCode).toBe(0);
@@ -60,14 +62,14 @@ test("pre_delete runs in order with literal context before removal; keepBranch=f
   });
 });
 
-test("failed deletion hook stops later steps and retains files/refs: exit 7", async () => {
+posixTest("posixShell")("failed deletion hook stops later steps and retains files/refs: exit 7", async () => {
   const source = "exit 7";
   await withRepository(async (primary, directory) => {
     const report = join(directory, "ran");
     const path = await target(primary, directory, [
       'printf first >> "$TIMBER_TEST_REPORT"', `${source} # SECRET_HOOK_SOURCE`,
       'printf later >> "$TIMBER_TEST_REPORT"',
-    ], "no-ticket", "linked ' $(touch injected) !\n\u001b\u009b\u2028");
+    ], "no-ticket", portableName("linked ' $(touch injected) !\n\u001b\u009b\u2028"));
     const base = "parent-'literal;$value\u009b\u2028";
     await git(primary, "branch", base);
     const before = await snapshot(primary);

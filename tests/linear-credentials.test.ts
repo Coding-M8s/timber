@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readLinearCredentialStore, loadSavedLinearKey, withLinearCredentialSave } from "../src/linear/credentials";
 import { git, withRepository } from "./helpers/git";
+import { expectPrivate, posixRows } from "./helpers/platform";
 
 async function fixture(run: (env: NodeJS.ProcessEnv, root: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "timber-linear-"));
@@ -21,8 +22,8 @@ test("Linear storage is private, shared, versioned and independent of other prov
     store.set("SYNTHETIC_KEY");
     await withLinearCredentialSave(store, async () => {});
     expect(store.path).toBe(join(env.XDG_CONFIG_HOME!, "timber/credentials/linear.json"));
-    expect((await lstat(store.path)).mode & 0o777).toBe(0o600);
-    expect((await lstat(dirname(store.path))).mode & 0o777).toBe(0o700);
+    await expectPrivate(store.path);
+    await expectPrivate(dirname(store.path));
     expect(JSON.parse(await readFile(store.path, "utf8"))).toEqual({ version: 1, token: "SYNTHETIC_KEY" });
     expect(await loadSavedLinearKey(env)).toBe("SYNTHETIC_KEY");
     const jira = join(dirname(store.path), "jira.json");
@@ -68,7 +69,8 @@ test("Linear cancellation, locks and concurrent edits preserve existing credenti
   });
 });
 
-for (const kind of ["schema", "version", "blank", "permissions", "symlink", "hardlink", "directory-link"] as const) {
+for (const kind of ["schema", "version", "blank", "hardlink",
+  ...posixRows("fileMode", ["permissions"]), ...posixRows("symlink", ["symlink", "directory-link"])] as const) {
   test(`Linear rejects unsafe or malformed storage: ${kind}`, async () => {
     await fixture(async (env, root) => {
       const store = await readLinearCredentialStore(env); store.set("KEY"); await withLinearCredentialSave(store, async () => {});
@@ -92,7 +94,7 @@ test("Linear uses HOME for relative XDG and refuses credential paths inside Git 
   await withRepository(async (primary, root) => {
     await expect(readLinearCredentialStore({ XDG_CONFIG_HOME: primary })).rejects.toThrow("outside all Git");
     await git(primary, "status", "--porcelain");
-    const shortcut = join(root, "linked"); await symlink(primary, shortcut);
+    const shortcut = join(root, "linked"); await symlink(primary, shortcut, "junction");
     await expect(readLinearCredentialStore({ XDG_CONFIG_HOME: join(shortcut, "config") })).rejects.toThrow("outside all Git");
   });
 });

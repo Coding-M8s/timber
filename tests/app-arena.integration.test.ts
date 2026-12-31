@@ -19,6 +19,7 @@ import { archiveArenaAttempt } from "../src/arena/archive";
 import type { CommandContext } from "../src/services";
 import type { ArenaAttemptGroup } from "../src/arena/types";
 import type { ExecutableCommand } from "../src/types";
+import { makePrivate } from "./helpers/platform";
 
 const SENTINEL = "PRIVATE_TASK_SENTINEL";
 
@@ -178,7 +179,7 @@ test("list maps recorded stages to states and keeps the raw stage", async () => 
       if (stage === "exited") { saved.attempts[0].exitCode = 3; saved.attempts[0].signal = null; }
       else { delete saved.attempts[0].exitCode; delete saved.attempts[0].signal; }
       await rm(f.manifestPath);
-      await writeFile(f.manifestPath, JSON.stringify(saved), { mode: 0o600 });
+      await writeFile(f.manifestPath, JSON.stringify(saved), { mode: 0o600 }); await makePrivate(f.manifestPath);
       const attempt = (await app(f.primary).run("list")).record.arenas[0].attempts[0];
       expect([stage, attempt.state]).toEqual([stage, expected]);
       expect(attempt.stage).toBe(stage);
@@ -263,7 +264,7 @@ test("launch refuses what resume refuses, with a failed record and nothing chang
       const saved = JSON.parse(await readFile(f.manifestPath, "utf8"));
       change(saved.attempts[0]);
       await rm(f.manifestPath);
-      await writeFile(f.manifestPath, JSON.stringify(saved), { mode: 0o600 });
+      await writeFile(f.manifestPath, JSON.stringify(saved), { mode: 0o600 }); await makePrivate(f.manifestPath);
     };
     const fingerprint = f.manifest.attempts[0]!.configFingerprint;
     await edit(a => { a.configFingerprint = "0".repeat(64); });

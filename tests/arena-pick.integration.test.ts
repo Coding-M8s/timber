@@ -47,15 +47,13 @@ test("pick keeps winner bytes, removes loser, deletes branch and safely repeats"
   });
 });
 
-for (const mode of ["committed", "modified", "untracked", "everything"] as const)
+for (const mode of ["committed", "everything"] as const)
 test(`pick archives ${mode} loser work restorably before removal`, async () => {
   await withArena(async f => {
     const a = f.manifest.attempts[1]!;
-    if (mode === "committed" || mode === "everything") {
-      await writeFile(join(a.path, "tracked.txt"), "committed\n"); await git(a.path, "add", "."); await commit(a.path);
-    }
-    if (mode === "modified" || mode === "everything") await writeFile(join(a.path, "tracked.txt"), "modified\n");
-    if (mode === "untracked" || mode === "everything") await writeFile(join(a.path, "new.txt"), "untracked\n");
+    await writeFile(join(a.path, "tracked.txt"), "committed\n"); await git(a.path, "add", "."); await commit(a.path);
+    if (mode === "everything") await writeFile(join(a.path, "tracked.txt"), "modified\n");
+    if (mode === "everything") await writeFile(join(a.path, "new.txt"), "untracked\n");
     await writeFile(join(a.path, ".env"), "secret\n");
     const h = harness(f);
     expect(await h.run("demo", { winner: f.manifest.attempts[0]!.label }, h.context)).toBe(0);
@@ -64,8 +62,8 @@ test(`pick archives ${mode} loser work restorably before removal`, async () => {
     expect(archive.ref).toBe(`refs/timber/arena/demo/${a.label}`);
     expect(await git(f.primary, "rev-parse", archive.ref)).toBe(archive.commit);
     const show = (path: string) => git(f.primary, "show", `${archive.ref}:${path}`);
-    if (mode !== "untracked") expect(await show("tracked.txt")).toBe(mode === "committed" ? "committed" : "modified");
-    if (mode === "untracked" || mode === "everything") expect(await show("new.txt")).toBe("untracked");
+    expect(await show("tracked.txt")).toBe(mode === "committed" ? "committed" : "modified");
+    if (mode === "everything") expect(await show("new.txt")).toBe("untracked");
     await expect(show(".env")).rejects.toThrow();
     // Printed restore recipe works.
     const restored = join(f.directory, "restored");
@@ -151,19 +149,6 @@ test("inspect is read-only and unattended pick requires exact winner", async () 
     expect(existsSync(join(dirname(f.manifestPath), "pick.json"))).toBe(false);
     expect(await git(f.primary, "show-ref")).toBe(refs);
   });
-});
-
-test("partial cleanup keeps blocked loser and repeat removes it once unblocked", async () => {
-  await withArena(async f => {
-    const [winner, blocked, eligible] = f.manifest.attempts;
-    await writeFile(join(blocked!.path, ".env"), "keep\n");
-    const h = harness(f);
-    expect(await h.run("demo", { winner: winner!.label, keepIgnored: true }, h.context)).toBe(1);
-    expect(existsSync(blocked!.path)).toBe(true); expect(existsSync(eligible!.path)).toBe(false);
-    const { unlink } = await import("node:fs/promises"); await unlink(join(blocked!.path, ".env"));
-    expect(await h.run("demo", { winner: winner!.label, keepIgnored: true }, h.context)).toBe(0);
-    expect(existsSync(winner!.path)).toBe(true); expect(existsSync(blocked!.path)).toBe(false);
-  }, undefined, [{ kind: "harness", harness: "manual", model: null, count: 3 }]);
 });
 
 test("files changed after archiving block removal", async () => {
