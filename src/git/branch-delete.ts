@@ -249,7 +249,11 @@ export function deletionEvidence(deletion: BranchDeletion): string {
 
 /** The command that recreates the branch. Git keeps a commit nothing else holds only until it prunes it. */
 export function restoreCommand(deletion: Pick<BranchDeletion, "branch" | "commit">): string {
-  return `git branch -- ${shellQuoteForDisplay(deletion.branch)} ${deletion.commit}`;
+  // cmd takes single quotes as part of the name, so Windows gets double quotes, which PowerShell reads
+  // the same way, unless the name holds a character that one of the two would expand or end the text at.
+  const quoted = process.platform === "win32" && !/["$`%\u201c-\u201e]/u.test(deletion.branch)
+    ? `"${deletion.branch}"` : shellQuoteForDisplay(deletion.branch);
+  return `git branch -- ${quoted} ${deletion.commit}`;
 }
 
 /** The delete failed after the ref was already gone; the message says how to restore it. */
